@@ -1,21 +1,27 @@
-// @ts-nocheck
 "use client";
 
 /**
  * Live Finance dashboard.
- * - Aggregate trip totals (booked + paid)
- * - VAT recoverable across all trips
- * - List of trips needing expense reconciliation (status=completed, no journal entry yet)
+ * - Aggregate simulated payments
+ * - Simulated eligible VAT across the saved demo invoices
+ * - Expense reconciliations still in progress, and completed ones
  */
 
-import { useEffect, useState } from "react";
-import { Chip, Icon, Rand, RunDot } from "./atoms";
+import { useEffect, useState, type ReactNode } from "react";
+import type { Receipt, Trip, VatInvoice } from "@/lib/db/schema";
+import { Chip, Icon, Rand } from "./atoms";
 import { apiJson } from "./demo-context";
+import { stageLabel } from "@/lib/travel/workflow-display";
+import { PageError, PageHeader, PageLoading } from "./page-chrome";
 
-export const LiveFinanceDashboard = ({ onOpenTrip }) => {
-  const [trips, setTrips] = useState(null);
-  const [expenses, setExpenses] = useState(null);
-  const [error, setError] = useState(null);
+type ExpensesPayload = { receipts?: Receipt[]; vatInvoices?: VatInvoice[] };
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+export const LiveFinanceDashboard = ({ onOpenTrip }: { onOpenTrip: (id: string) => void }) => {
+  const [trips, setTrips] = useState<Trip[] | null>(null);
+  const [expenses, setExpenses] = useState<ExpensesPayload | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
@@ -24,22 +30,29 @@ export const LiveFinanceDashboard = ({ onOpenTrip }) => {
     setTrips(null);
     setExpenses(null);
     Promise.all([
-      apiJson("/api/trips"),
-      apiJson("/api/expenses"),
+      apiJson<{ trips?: Trip[] }>("/api/trips"),
+      apiJson<ExpensesPayload>("/api/expenses"),
     ]).then(([tj, ej]) => {
       if (dead) return;
       setTrips(tj.trips ?? []);
-      setExpenses(ej ?? null);
-    }).catch((e) => !dead && setError(e.message || "Unable to load finance view."));
+      setExpenses(ej ?? {});
+    }).catch((e) => { if (!dead) setError(e?.message || "Unable to load finance view."); });
     return () => { dead = true; };
   }, [reload]);
 
-  if (error) return <div role="alert" style={{padding: 24, color: "var(--rose)", fontSize: 13}}>{error} <button className="btn btn--secondary" onClick={() => setReload((n) => n + 1)}>Retry</button></div>;
+  const header = (
+    <PageHeader section="Finance" title="Expenses & VAT">
+      <Chip tone="savanna" dot>Simulated finance</Chip>
+    </PageHeader>
+  );
 
-  if (!trips || !expenses) {
+  if (error || !trips || !expenses) {
     return (
-      <div style={{flex: 1, display: "grid", placeItems: "center", color: "var(--text-3)", fontSize: 13}}>
-        <RunDot/> Loading finance view…
+      <div className="page">
+        {header}
+        <div className="page-scroll"><div className="page-content">
+          {error ? <PageError message={error} onRetry={() => setReload((n) => n + 1)}/> : <PageLoading label="Loading finance view…"/>}
+        </div></div>
       </div>
     );
   }
@@ -53,93 +66,74 @@ export const LiveFinanceDashboard = ({ onOpenTrip }) => {
   const totalVat = validVat.reduce((s, v) => s + v.vatZar, 0);
   const flaggedCount = (expenses.receipts ?? []).filter((r) => r.status === "flag").length;
 
+  const groups = [
+    { title: "Reconciliation queue", rows: queuedTrips, done: false, empty: "Nothing to reconcile right now. Finish a booking and select Reconcile expenses to start one." },
+    { title: "Completed reconciliations", rows: completedTrips, done: true, empty: "No completed reconciliations yet." },
+  ];
+
   return (
-    <div style={{flex: 1, display: "flex", flexDirection: "column", overflow: "hidden"}}>
-      <header style={{height: 52, padding: "0 24px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", gap: 12, background: "var(--bg)"}}>
-        <span className="section-label">Finance</span>
-        <span style={{fontSize: 13, fontWeight: 500, color: "var(--text-strong)"}}>Expenses & VAT</span>
-        <Chip tone="savanna" dot>Simulated finance</Chip>
-      </header>
-
-      <div style={{flex: 1, overflowY: "auto", padding: 24}}>
-        <div style={{maxWidth: 1080, margin: "0 auto"}}>
-
-          {/* KPI row */}
-          <div style={{display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 14, marginBottom: 24}}>
+    <div className="page">
+      {header}
+      <div className="page-scroll">
+        <div className="page-content">
+          <div className="kpi-grid">
             <Kpi label="Simulated payments" value={String(bookedTrips.length)}/>
             <Kpi label="Simulated payment total" value={<Rand amount={totalCharged}/>} mono/>
             <Kpi label="Simulated eligible VAT" value={<Rand amount={totalVat}/>} mono tone="savanna"/>
-            <Kpi label="Flagged receipts" value={String(flaggedCount)} tone={flaggedCount > 0 ? "rose" : undefined}/>
+            <Kpi label="Flagged receipts" value={String(flaggedCount)} tone={flaggedCount > 0 ? "rose" : undefined} hint={flaggedCount > 0 ? "Need a business or personal decision" : "Nothing to review"}/>
           </div>
 
-          {/* Expense pipeline queue */}
-          {[{ title: "Reconciliation queue", rows: queuedTrips, done: false }, { title: "Completed reconciliations", rows: completedTrips, done: true }].map((group) => <div key={group.title} className="card" style={{padding: 18, marginBottom: 20}}>
-            <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 14}}>
+          {groups.map((group) => <section key={group.title} className="card finance-section" aria-label={group.title}>
+            <div className="finance-section-heading">
               <Icon name="receipt" size={16} color="var(--brand)"/>
-              <div className="section-label">{group.title}</div>
-              <Chip>{group.rows.length} trips</Chip>
+              <h2 className="section-label">{group.title}</h2>
+              <Chip>{plural(group.rows.length, "reconciliation")}</Chip>
             </div>
-            {group.rows.length === 0 && (
-              <div style={{padding: 12, color: "var(--text-3)", fontSize: 12}}>
-                {group.done ? "No completed reconciliations yet." : "Nothing to reconcile right now."}
-              </div>
-            )}
-            {group.rows.map((trip, i) => (
-              <div
-                key={trip.id}
-                role="button"
-                tabIndex={0}
-                aria-label={`Open ${trip.destination || "reconciliation"} ${trip.id}`}
-                onClick={() => onOpenTrip(trip.id)}
-                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpenTrip(trip.id); } }}
-                style={{
-                  padding: "10px 12px",
-                  borderTop: i > 0 ? "1px solid var(--divider)" : "none",
-                  display: "grid", gridTemplateColumns: "minmax(0, 2fr) 120px 100px 100px", gap: 12,
-                  alignItems: "center", cursor: "pointer",
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "var(--hover)")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-              >
-                <div>
-                  <div style={{fontSize: 13, color: "var(--text-strong)"}}>{trip.destination}</div>
-                  <div className="mono" style={{fontSize: 10, color: "var(--text-3)"}}>{trip.id}</div>
-                </div>
-                <Chip tone={group.done ? "savanna" : "amber"} dot={!group.done}>{trip.stage || trip.status}</Chip>
-                <span className="mono tnum" style={{fontSize: 12, color: "var(--text-strong)"}}>
-                  <Rand amount={trip.totalZar}/>
-                </span>
-                <Icon name="chevron" size={14} color="var(--text-3)"/>
-              </div>
-            ))}
-          </div>)}
+            {group.rows.length === 0 && <p className="finance-empty">{group.empty}</p>}
+            {group.rows.length > 0 && <div className="list-card">
+              {group.rows.map((trip) => (
+                <button
+                  key={trip.id}
+                  type="button"
+                  className="list-row list-row--compact"
+                  aria-label={`Open ${trip.destination || "reconciliation"} ${trip.id}`}
+                  onClick={() => onOpenTrip(trip.id)}
+                >
+                  <div className="list-row-main">
+                    <div className="list-row-title">{trip.destination || "Expense claim"}</div>
+                    <div className="list-row-sub mono">{trip.id}</div>
+                  </div>
+                  <div className="list-row-meta">
+                    <Chip tone={group.done ? "savanna" : "amber"} dot={!group.done}>{group.done ? "Reconciled" : stageLabel(trip)}</Chip>
+                    <span className="list-row-amount"><Rand amount={trip.totalZar}/></span>
+                    <Icon name="chevron" size={14} color="var(--text-3)"/>
+                  </div>
+                </button>
+              ))}
+            </div>}
+          </section>)}
 
-          {/* VAT batch */}
-          <div className="card" style={{padding: 18}}>
-            <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 14}}>
+          <section className="card finance-section" aria-label="Simulated VAT summary">
+            <div className="finance-section-heading">
               <Icon name="wallet" size={16} color="var(--brand)"/>
-              <div className="section-label">Simulated VAT summary</div>
-              <Chip tone="savanna" dot>{validVat.length} eligible demo invoices</Chip>
-              <div style={{flex: 1}}/>
-              <span className="mono tnum" style={{fontSize: 18, color: "var(--savanna)"}}>
-                <Rand amount={totalVat}/>
-              </span>
+              <h2 className="section-label">Simulated VAT summary</h2>
+              <Chip tone="savanna" dot>{plural(validVat.length, "eligible demo invoice")}</Chip>
+              <span className="finance-vat-total mono tnum"><Rand amount={totalVat}/></span>
             </div>
-            <div style={{fontSize: 11, color: "var(--text-3)", lineHeight: 1.55}}>
+            <p className="finance-empty">
               Totals come from the saved demo invoices. Eligibility follows demonstration rules; no tax return or payment has been submitted to SARS.
-            </div>
-          </div>
+            </p>
+          </section>
         </div>
       </div>
     </div>
   );
 };
 
-const Kpi = ({ label, value, mono, tone }) => (
-  <div className="card" style={{padding: 14}}>
+const Kpi = ({ label, value, mono, tone, hint }: { label: string; value: ReactNode; mono?: boolean; tone?: "savanna" | "rose"; hint?: string }) => (
+  <div className="card kpi">
     <div className="section-label">{label}</div>
-    <div className={mono ? "mono tnum" : undefined} style={{fontSize: 22, color: tone === "savanna" ? "var(--savanna)" : tone === "rose" ? "var(--rose)" : "var(--text-strong)", marginTop: 4}}>
-      {value}
-    </div>
+    <div className={"kpi-value" + (mono ? " mono tnum" : "")} style={{ color: tone ? `var(--${tone})` : undefined }}>{value}</div>
+    {hint && <div className="kpi-hint">{hint}</div>}
   </div>
 );

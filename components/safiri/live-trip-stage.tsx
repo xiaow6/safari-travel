@@ -1,4 +1,3 @@
-// @ts-nocheck
 "use client";
 
 /**
@@ -23,21 +22,31 @@
  * The human pane never waits for AI; the AI never blocks the human.
  */
 
-import { useEffect, useMemo, useState } from "react";
-import { Avatar, Chip, Icon, RunDot } from "./atoms";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Chip, Icon, Rand, RunDot } from "./atoms";
 import { SafiriDSLRenderer } from "./dsl-renderer";
 import { STAGE_VIEWS } from "./stage-views";
 import { apiJson, useDemoConfig } from "./demo-context";
 import { TripItinerary } from "./trip-itinerary";
 import { ApprovalRoute } from "./approval-route";
 import { currentReviewer, stageLabel, tripProgress, workflowLabel } from "@/lib/travel/workflow-display";
+import type { StageOutput, Trip } from "@/lib/db/schema";
+import type { OperationSpec, StageSpec } from "@/lib/pipeline/stages";
+import type { DSLNode } from "@/lib/parser/dsl";
 
-export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
-  const [trip, setTrip] = useState(null);
-  const [stages, setStages] = useState(null);
-  const [error, setError] = useState(null);
+/** Slim stage spec returned by /api/stages. */
+type StageInfo = Pick<StageSpec, "key" | "title" | "humanView"> & { operations: Pick<OperationSpec, "key" | "label" | "tone">[] };
+type StageMap = Record<string, StageInfo>;
+type LiveTrip = Trip & { travellers?: { id: string; firstName: string; lastName: string }[] };
+const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
+
+
+export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; onBack: () => void; onOpenTrip?: (id: string) => void }) => {
+  const [trip, setTrip] = useState<LiveTrip | null>(null);
+  const [stages, setStages] = useState<StageMap | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [pendingOpKey, setPendingOpKey] = useState(null);
+  const [pendingOpKey, setPendingOpKey] = useState<string | null>(null);
   const [agentCollapsed, setAgentCollapsed] = useState(false);
   const [userToggledAgent, setUserToggledAgent] = useState(false);
 
@@ -58,19 +67,20 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
         setTrip(tj.trip);
         if (sj?.stages) setStages(sj.stages);
       })
-      .catch((e) => !dead && setError(String(e?.message ?? e)));
+      .catch((e) => { if (!dead) setError(errorText(e)); });
     return () => { dead = true; };
   }, [tripId]);
 
   useEffect(() => {
-    const handler = (e) => {
-      if (e?.detail?.id === tripId) setTrip(e.detail);
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<LiveTrip>).detail;
+      if (detail?.id === tripId) setTrip(detail);
     };
     window.addEventListener("safiri:trip-updated", handler);
     return () => window.removeEventListener("safiri:trip-updated", handler);
   }, [tripId]);
 
-  const advance = async (opKey, note) => {
+  const advance = async (opKey: string, note?: string) => {
     if (pending || !trip) return;
     setPending(true);
     setPendingOpKey(opKey);
@@ -88,7 +98,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
         setTrip(fresh.trip);
       }
     } catch (e) {
-      setError(String(e?.message ?? e));
+      setError(errorText(e));
     } finally {
       setPending(false);
       setPendingOpKey(null);
@@ -108,7 +118,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
       if (!r.ok) setError(j.error || `HTTP ${r.status}`);
       else if (j.trip) setTrip(j.trip);
     } catch (e) {
-      setError(String(e?.message ?? e));
+      setError(errorText(e));
     } finally {
       setPending(false);
       setPendingOpKey(null);
@@ -119,12 +129,12 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
   // After Approve, the AI runs SEARCH → BOOK → PAY → DISTRIBUTE in one shot, so
   // we tell the user that's happening (otherwise the request looks frozen for
   // ~4-8 seconds).
-  const cascadeCopy = (opKey) => {
+  const cascadeCopy = (opKey: string) => {
     switch (opKey) {
       case "confirm-plan":
         return { title: "Submitting for approval", detail: "Safiri is drafting the routing memo and policy verdict." };
       case "approve":
-        return trip.approvalWorkflow?.kind === "dual"
+        return trip?.approvalWorkflow?.kind === "dual"
           ? { title: "Sending to finance", detail: "Department decision recorded. Reservations and payment await the CFO's decision." }
           : { title: "Preparing your booking", detail: "Preparing simulated reservations and payment." };
       case "finance-approve":
@@ -189,26 +199,23 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
   const totalZar = trip.pipeline === "expense" ? trip.totalZar : trip.bookings.reduce((s, b) => s + (b.amountZar ?? 0), 0);
   const progress = tripProgress(trip);
   const progressIndex = currentStageKey === "done" ? progress.length : progress.findIndex(([key]) => key === currentStageKey);
+  const waitingOn = !isTerminal ? currentReviewer(trip) : undefined;
 
   return (
     <div style={{flex: 1, display: "flex", flexDirection: "column", overflow: "hidden"}}>
       {/* Top bar */}
-      <header style={{
-        height: 52, padding: "0 24px",
-        borderBottom: "1px solid var(--border)",
-        display: "flex", alignItems: "center", gap: 12,
-        background: "var(--bg)", flexShrink: 0,
-      }}>
-        <button className="btn btn--ghost" onClick={onBack} style={{padding: "4px 8px"}}>
+      <header className="trip-header">
+        <button type="button" className="btn btn--ghost btn--icon" onClick={onBack} aria-label="Back">
           <Icon name="arrowL" size={14}/>
         </button>
-        <span className="section-label">{trip.id}</span>
-        <Chip tone={isTerminal ? (trip.status === "cancelled" ? "rose" : "savanna") : "brand"} dot={!isTerminal}>
-          {currentStageKey} · {trip.status}
+        <span className="section-label trip-header-id">{trip.id}</span>
+        <Chip tone={isTerminal ? (trip.status === "cancelled" ? "rose" : "savanna") : waitingOn ? "amber" : "brand"} dot={!isTerminal}>
+          <span title={`${currentStageKey} · ${trip.status}`}>{isTerminal ? (trip.status === "cancelled" ? "Cancelled" : "Completed") : stageLabel(trip)}</span>
         </Chip>
         <div style={{flex: 1}}/>
         {agentCollapsed && (
           <button
+            type="button"
             className="btn btn--secondary"
             style={{fontSize: 12}}
             onClick={() => { setAgentCollapsed(false); setUserToggledAgent(true); }}
@@ -218,22 +225,13 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
         )}
       </header>
 
-      {/* Live order banner */}
-      <div style={{
-        padding: "10px 28px",
-        background: "var(--surface-2)",
-        borderBottom: "1px solid var(--border)",
-        display: "grid",
-        gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
-        gap: 14,
-      }}>
-        <Kv l="Trip" v={trip.id} mono/>
+      {/* Trip summary: what, who decides next, how much */}
+      <div className="trip-summary">
+        <Kv l={trip.pipeline === "expense" ? "Expense claim" : "Trip"} v={`${trip.origin && trip.pipeline !== "expense" ? `${trip.origin} → ` : ""}${trip.destination || "—"}`}/>
         <Kv l="Workflow" v={workflowLabel(trip)}/>
-        <Kv l="Destination" v={trip.destination || "—"}/>
         <Kv l="Travellers" v={String(trip.travellerIds?.length ?? 0)}/>
-        <Kv l={trip.pipeline === "expense" ? "Claim (ZAR)" : "Total (ZAR)"} v={`R ${Math.round(totalZar).toLocaleString("en-ZA").replace(/,/g, " ")}`} mono/>
-        <Kv l="Status" v={trip.status}/>
-        <Kv l="Stage" v={stageLabel(trip)}/>
+        <Kv l={isTerminal ? "Status" : waitingOn ? "Waiting on" : "Next step"} v={isTerminal ? (trip.status === "cancelled" ? "Cancelled" : trip.pipeline === "expense" ? "Reconciled" : "Completed") : waitingOn ? `${waitingOn.actorName} · ${waitingOn.roleLabel}` : stageLabel(trip)} strong={Boolean(waitingOn)}/>
+        <Kv l={trip.pipeline === "expense" ? "Claim total" : "Trip total"} v={<Rand amount={totalZar}/>} mono total/>
       </div>
 
       <nav className="trip-progress" aria-label="Trip progress">
@@ -288,10 +286,10 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
           const wideStages = new Set(["booking-search", "distribution-card"]);
           const wide = currentSpec && wideStages.has(currentSpec.humanView);
           return (
-        <div data-testid="human-pane" style={{overflowY: "auto", padding: wide ? "16px 16px" : "24px 28px", background: "var(--bg)"}}>
+        <div data-testid="human-pane" className={"trip-human-pane" + (wide ? " is-wide" : "")}>
           <div style={{maxWidth: wide ? "none" : 900, margin: "0 auto"}}>
             {error && (
-              <div style={{
+              <div role="alert" style={{
                 padding: 12, marginBottom: 16,
                 background: "var(--rose-tint)",
                 border: "1px solid var(--rose)", borderRadius: 8,
@@ -307,10 +305,10 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
                 background: trip.status === "cancelled" ? "var(--rose-tint)" : "var(--savanna-tint)",
                 border: `1px solid ${trip.status === "cancelled" ? "var(--rose)" : "var(--savanna)"}`,
                 borderRadius: 12,
-                display: "flex", alignItems: "center", gap: 10,
+                display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
               }}>
                 <Icon name={trip.status === "cancelled" ? "x" : "check"} size={18} color={trip.status === "cancelled" ? "var(--rose)" : "var(--savanna)"}/>
-                <div style={{flex: 1, fontSize: 13, color: "var(--text-strong)"}}>
+                <div style={{flex: "1 1 200px", fontSize: 13, color: "var(--text-strong)"}}>
                   {trip.status === "cancelled" ? "Trip cancelled" : trip.pipeline === "expense" ? "Expenses reconciled" : "Booking complete"}
                   <span className="mono" style={{marginLeft: 6, fontSize: 11, color: "var(--text-3)"}}>{trip.id}</span>
                 </div>
@@ -361,8 +359,8 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
                 <View
                   key={`${trip.id}:${currentStageKey}:${trip.approvalWorkflow?.round ?? 1}`}
                   trip={trip}
-                  operations={currentSpec.operations}
-                  onAdvance={(opKey, note) => advance(opKey, note)}
+                  operations={currentSpec?.operations ?? []}
+                  onAdvance={(opKey: string, note?: string) => { void advance(opKey, note); }}
                   pending={pending}
                 />
               );
@@ -379,8 +377,8 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
             stages={stages}
             currentStageKey={currentStageKey}
             pending={pending}
-            onAction={(call) => advance(call)}
-            onChoose={(_, value) => advance(value)}
+            onAction={(call) => { void advance(call); }}
+            onChoose={(_, value) => { void advance(value); }}
             onCollapse={() => setAgentCollapsed(true)}
             onRetry={retryStage}
           />
@@ -394,7 +392,18 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
 /* AI Agent Panel (right rail)                                   */
 /* ============================================================ */
 
-const AIAgentPanel = ({ trip, stages, currentStageKey, pending, onAction, onChoose, onCollapse, onRetry }) => {
+type AIAgentPanelProps = {
+  trip: LiveTrip;
+  stages: StageMap | null;
+  currentStageKey: string;
+  pending: boolean;
+  onAction: (call: string) => void;
+  onChoose: (prompt: string, value: string) => void;
+  onCollapse: () => void;
+  onRetry: () => void;
+};
+
+const AIAgentPanel = ({ trip, stages, currentStageKey, pending, onAction, onChoose, onCollapse, onRetry }: AIAgentPanelProps) => {
   const { mode } = useDemoConfig();
   // Chronologically ordered stage outputs.
   const bubbles = useMemo(() => trip.stageOutputs ?? [], [trip.stageOutputs]);
@@ -431,7 +440,8 @@ const AIAgentPanel = ({ trip, stages, currentStageKey, pending, onAction, onChoo
         <button
           className="btn btn--ghost btn--icon"
           onClick={onCollapse}
-          title="Hide agent"
+          title="Hide Safiri"
+          aria-label="Hide Safiri"
         >
           <Icon name="x" size={14}/>
         </button>
@@ -493,9 +503,19 @@ const AIAgentPanel = ({ trip, stages, currentStageKey, pending, onAction, onChoo
   );
 };
 
-const StageBubble = ({ bubble, trip, actionTones, onAction, onChoose, onRetry, pending }) => {
+type StageBubbleProps = {
+  bubble: StageOutput;
+  trip: LiveTrip;
+  actionTones: Record<string, OperationSpec["tone"]>;
+  onAction: (call: string) => void;
+  onChoose: (prompt: string, value: string) => void;
+  onRetry?: () => void;
+  pending: boolean;
+};
+
+const StageBubble = ({ bubble, trip, actionTones, onAction, onChoose, onRetry, pending }: StageBubbleProps) => {
   const ok = bubble.contractOk;
-  const nodes = Array.isArray(bubble.nodes) ? bubble.nodes : [];
+  const nodes: DSLNode[] = Array.isArray(bubble.nodes) ? bubble.nodes : [];
 
   // Empty bubble (soft-failed AI with no DSL emitted) — show a quiet notice
   // plus a Retry button if the parent provided one.
@@ -584,19 +604,9 @@ const StageBubble = ({ bubble, trip, actionTones, onAction, onChoose, onRetry, p
   );
 };
 
-const Kv = ({ l, v, mono }) => (
-  <div>
-    <div style={{
-      fontSize: 9, color: "var(--text-mute)",
-      textTransform: "uppercase", letterSpacing: "0.08em",
-      fontFamily: "var(--font-mono)", marginBottom: 2,
-    }}>{l}</div>
-    <div
-      className={mono ? "mono tnum" : undefined}
-      style={{fontSize: 11, color: "var(--text-strong)", fontWeight: 500, lineHeight: 1.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"}}
-      title={v}
-    >
-      {v}
-    </div>
+const Kv = ({ l, v, mono, strong, total }: { l: string; v: ReactNode; mono?: boolean; strong?: boolean; total?: boolean }) => (
+  <div className={"trip-summary-item" + (total ? " is-total" : "") + (strong ? " is-strong" : "")}>
+    <div className="trip-summary-label">{l}</div>
+    <div className={"trip-summary-value" + (mono ? " mono tnum" : "")} title={typeof v === "string" ? v : undefined}>{v}</div>
   </div>
 );

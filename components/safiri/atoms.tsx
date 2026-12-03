@@ -498,7 +498,7 @@ export const Rand = ({
   big?: boolean;
   color?: string;
 }) => (
-  <span className="tnum mono" style={{ color }}>
+  <span className="tnum mono" style={{ color, whiteSpace: "nowrap" }}>
     <span style={{ opacity: 0.55, marginRight: 2, fontSize: big ? "0.7em" : "0.85em" }}>R</span>
     {typeof amount === "number"
       ? amount.toLocaleString("en-ZA", { minimumFractionDigits: 0, maximumFractionDigits: 0 })

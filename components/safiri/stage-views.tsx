@@ -50,7 +50,7 @@ const OpButton = ({ op, onAdvance, pending }: { op: Operation; onAdvance: ViewPr
   </button>
 );
 
-const OperationsFooter = ({ operations, onAdvance, pending }: ViewProps) => operations.length === 0 ? null : (
+const OperationsFooter = ({ operations, onAdvance, pending, hint }: ViewProps & { hint?: string }) => operations.length === 0 ? null : (
   <div style={{
     marginTop: 20,
     padding: "14px 18px",
@@ -59,7 +59,7 @@ const OperationsFooter = ({ operations, onAdvance, pending }: ViewProps) => oper
     borderRadius: 12,
     display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
   }}>
-    <div className="section-label">Actions</div>
+    {hint ? <div style={{fontSize: 12, color: "var(--text-3)"}}>{hint}</div> : <div className="section-label">Actions</div>}
     <div style={{flex: 1}}/>
     {operations.map((op) => <OpButton key={op.key} op={op} onAdvance={onAdvance} pending={pending}/>)}
   </div>
@@ -72,6 +72,12 @@ const Field = ({ label, value, mono, hint }: { label: string; value: any; mono?:
     {hint && <div style={{fontSize: 10, color: "var(--text-mute)"}}>{hint}</div>}
   </div>
 );
+
+const humanStatus = (status?: string) => status ? status.charAt(0).toUpperCase() + status.slice(1).replace(/-/g, " ") : "—";
+const ownerName = (trip: any) => {
+  const owner = trip.travellers?.find((u: any) => u.id === trip.ownerId);
+  return owner ? `${owner.firstName} ${owner.lastName}` : trip.ownerId;
+};
 
 /* ============================================================ */
 /* PLAN — Trip Brief form                                        */
@@ -192,7 +198,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
       <div className="card card-shadow" style={{padding: 20, opacity: needsClarification ? 0.6 : 1}}>
         <div className="section-label" style={{marginBottom: 14}}>Trip brief — Plan stage</div>
 
-        <div style={{display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 18, marginBottom: 18}}>
+        <div style={{display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 18, marginBottom: 18}}>
           <Field label="From" value={trip.origin || "—"}/>
           <Field label="Destination" value={trip.destination || "—"}/>
           <Field label="Travellers" value={`${trip.travellerIds?.length ?? 1} person(s)`}/>
@@ -329,6 +335,8 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =
         </div>
 
         <div className={`decision-explanation ${self ? "self-service" : ""}`} data-testid="decision-explanation">
+          <div className="decision-explanation-row">
+          <div className="decision-explanation-copy">
           <strong>{self ? "Policy cleared. You decide when to book." : finance ? "Department approved. Your final decision is needed." : dual ? "Review the business case before finance signs off." : "Review and approve the proposed budget."}</strong>
           <p>{self
             ? <>This trip is within the <Rand amount={trip.approvalWorkflow?.selfCapZar ?? 12000}/> demo allowance. No manager decision is required. Confirm the flights below to simulate reservations and payment.</>
@@ -337,6 +345,14 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =
               : dual
                 ? "This business-class request is a policy exception. Your approval sends it to the CFO. Seats will not be reserved and payment will not be made at this step."
                 : "Approval releases this request for simulated reservations and company payment."}</p>
+          </div>
+          <div className="decision-amount">
+            <span>{self ? "Trip total" : "Amount to approve"}</span>
+            <strong><Rand amount={trip.totalZar}/></strong>
+            {reviewer && <small>{self ? "Confirmed by" : "Decision by"} {reviewer.actorName} · {reviewer.roleLabel}</small>}
+          </div>
+          </div>
+          <a className="decision-jump" href="#trip-decision" onClick={(e) => { e.preventDefault(); document.getElementById("trip-decision")?.scrollIntoView({ behavior: "smooth", block: "center" }); }}>Go to decision ↓</a>
         </div>
 
         {overCap && (
@@ -363,7 +379,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =
           <div style={{display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1}}>
             <Icon name="plane2" size={16} color="var(--brand)"/>
             <div style={{minWidth: 0}}>
-              <div style={{fontSize: 13, fontWeight: 500, color: "var(--text-strong)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"}}>
+              <div style={{fontSize: 13, fontWeight: 500, color: "var(--text-strong)", overflowWrap: "anywhere"}}>
                 {trip.origin || "—"} → {trip.destination || "—"}
               </div>
               <div style={{fontSize: 11, color: "var(--text-3)", marginTop: 2}}>
@@ -380,7 +396,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =
           )}
         </div>
 
-        <div style={{display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 18, marginBottom: 18}}>
+        <div style={{display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 18, marginBottom: 18}}>
           <Field label="From" value={trip.origin || "—"}/>
           <Field label="Destination" value={trip.destination || "—"}/>
           <Field label="Travellers" value={`${trip.travellerIds?.length ?? 1} person(s)`}/>
@@ -388,8 +404,8 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =
           <Field label="End" value={fmtDate(trip.endDate)} mono/>
           <Field label="Cost centre" value={trip.costCentreId} mono/>
           <Field label="Total" value={<Rand amount={trip.totalZar}/>} mono/>
-          <Field label="Status" value={trip.status}/>
-          <Field label="Requested by" value={trip.ownerId} mono/>
+          <Field label="Status" value={humanStatus(trip.status)}/>
+          <Field label="Requested by" value={ownerName(trip)}/>
           {reviewer && <Field label={self ? "Traveller confirmation" : "Decision owner"} value={`${reviewer.actorName} · ${reviewer.roleLabel}`}/>}
         </div>
 
@@ -440,7 +456,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =
         />
         </>}
 
-        <div style={{marginTop: 16, display: "flex", gap: 10, flexWrap: "wrap"}}>
+        <div id="trip-decision" style={{marginTop: 16, display: "flex", gap: 10, flexWrap: "wrap", scrollMarginTop: 24}}>
           {operations.map((op) => (
             <button
               key={op.key}
@@ -1474,7 +1490,7 @@ const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps)
           <Icon name="alert" size={16} color={flagged.length > 0 ? "var(--rose)" : "var(--savanna)"}/>
           <div className="section-label">
             {flagged.length > 0
-              ? `${flagged.length} receipt${flagged.length === 1 ? "" : "s"} need your eyes — Resolve stage`
+              ? `${flagged.length} receipt${flagged.length === 1 ? " needs" : "s need"} your decision`
               : "All flagged receipts resolved"}
           </div>
         </div>
@@ -1491,7 +1507,7 @@ const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps)
             background: "var(--rose-tint)", border: "1px solid var(--rose)",
             borderRadius: 10,
           }}>
-            <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 6}}>
+            <div style={{display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap"}}>
               <Icon name="receipt" size={14} color="var(--rose)"/>
               <span style={{fontSize: 13, color: "var(--text-strong)", fontWeight: 500}}>{r.vendor}</span>
               <Chip tone="rose">{r.category}</Chip>
@@ -1503,9 +1519,10 @@ const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps)
             <div style={{fontSize: 11, color: "var(--text-3)", marginBottom: 12}}>
               {r.date} · VAT R {r.vatZar} · no matched calendar event
             </div>
-            <div style={{display: "flex", gap: 8}}>
+            <div style={{fontSize: 12, color: "var(--text-2)", marginBottom: 10}}>Was this a business expense?</div>
+            <div style={{display: "flex", gap: 8, flexWrap: "wrap"}}>
               <button
-                className="btn btn--primary"
+                className="btn btn--secondary"
                 style={{fontSize: 12}}
                 disabled={Boolean(resolving) || pending}
                 onClick={() => resolveOne(r.id, "business")}
@@ -1544,7 +1561,7 @@ const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps)
           </div>
         )}
       </div>
-      <OperationsFooter trip={trip} operations={operations.filter((op) => op.key === "flag-business").map((op) => ({...op, label: "Continue to VAT summary"}))} onAdvance={onAdvance} pending={pending || Boolean(resolving) || !allResolved}/>
+      <OperationsFooter trip={trip} operations={operations.filter((op) => op.key === "flag-business").map((op) => ({...op, label: "Continue to VAT summary"}))} onAdvance={onAdvance} pending={pending || Boolean(resolving) || !allResolved} hint={allResolved ? undefined : "Classify each flagged receipt to continue."}/>
     </div>
   );
 };
