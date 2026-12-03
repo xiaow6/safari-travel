@@ -1,4 +1,5 @@
 import { ensureBooted } from "@/lib/server/bootstrap";
+import { actorIdFor, canResolveReceipt, canViewReceipt, forbidden, requireActor } from "@/lib/auth/access";
 import { appendAudit, db, newId } from "@/lib/db/store";
 import { syncExpenseTotal } from "@/lib/pipeline/demo";
 import { getDemoVatBatch, getRuntimeMode } from "@/lib/server/config";
@@ -7,6 +8,8 @@ export const runtime = "nodejs";
 
 export async function POST(req: Request) {
   ensureBooted();
+  const ctx = requireActor(req);
+  if (ctx instanceof Response) return ctx;
   const body = (await req.json().catch(() => null)) as {
     receiptId?: string;
     decision?: "business" | "personal";
@@ -16,7 +19,11 @@ export async function POST(req: Request) {
     return Response.json({ error: "receiptId and a business/personal decision required" }, { status: 400 });
   }
   const receipt = db.state.receipts.find((r) => r.id === body.receiptId);
-  if (!receipt) return Response.json({ error: "receipt not found" }, { status: 404 });
+  if (!receipt || (ctx.required && !canViewReceipt(ctx.user, receipt))) {
+    return Response.json({ error: "receipt not found" }, { status: 404 });
+  }
+  if (ctx.required && !canResolveReceipt(ctx.user, receipt)) return forbidden();
+  const actorId = actorIdFor(ctx, body.actorId);
 
   await db.tx(() => {
     if (receipt.resolution === body.decision) return;
@@ -48,7 +55,7 @@ export async function POST(req: Request) {
     }
     appendAudit({
       orgId: db.state.organizations[0]?.id ?? "ORG-default",
-      actorId: body.actorId ?? "anon",
+      actorId: actorId ?? "anon",
       actorKind: "human",
       action: `expense:resolve:${body.decision}`,
       subjectKind: "receipt",

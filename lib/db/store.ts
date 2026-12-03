@@ -14,6 +14,7 @@ import type {
   AiTask,
   ApprovalFlow,
   AuditLogEntry,
+  AuthSession,
   CollectionSession,
   CostCentre,
   LegalEntity,
@@ -22,6 +23,7 @@ import type {
   Receipt,
   Trip,
   User,
+  UserCredential,
   VatInvoice,
 } from "./schema";
 
@@ -39,6 +41,9 @@ export interface DBState {
   auditLog: AuditLogEntry[];
   onBehalfGrants: OnBehalfGrant[];
   collectionSessions: CollectionSession[];
+  /** Added for real sign-in; older data files load without them. */
+  credentials: UserCredential[];
+  authSessions: AuthSession[];
 }
 
 const empty = (): DBState => ({
@@ -55,6 +60,8 @@ const empty = (): DBState => ({
   auditLog: [],
   onBehalfGrants: [],
   collectionSessions: [],
+  credentials: [],
+  authSessions: [],
 });
 
 class Store {

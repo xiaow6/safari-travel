@@ -7,15 +7,20 @@
  */
 
 import { ensureBooted } from "@/lib/server/bootstrap";
+import { requireActor, tripAccessDenied } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import { getStage, runStageAI } from "@/lib/pipeline/runner";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
-export async function POST(_req: Request, ctx: { params: Promise<{ id: string }> }) {
+export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   ensureBooted();
+  const actor = requireActor(req);
+  if (actor instanceof Response) return actor;
   const { id } = await ctx.params;
+  const denied = tripAccessDenied(actor, id, { operate: true });
+  if (denied) return denied;
   try {
     const trip = await db.tx(async () => {
       const t = db.state.trips.find((x) => x.id === id);

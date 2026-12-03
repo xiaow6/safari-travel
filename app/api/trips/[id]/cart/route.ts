@@ -10,6 +10,7 @@
  */
 
 import { ensureBooted } from "@/lib/server/bootstrap";
+import { requireActor, tripAccessDenied } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import { appendAudit } from "@/lib/db/store";
 import type { BookingLeg } from "@/lib/db/schema";
@@ -18,9 +19,13 @@ import { assertCartEditable } from "@/lib/pipeline/approval";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
   ensureBooted();
+  const actor = requireActor(req);
+  if (actor instanceof Response) return actor;
   const { id } = await ctx.params;
+  const denied = tripAccessDenied(actor, id);
+  if (denied) return denied;
   const trip = db.state.trips.find((t) => t.id === id);
   if (!trip) return json({ error: "trip not found" }, 404);
   return json({ bookings: trip.bookings, totalZar: trip.totalZar });
@@ -28,7 +33,11 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
 
 export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }) {
   ensureBooted();
+  const actor = requireActor(req);
+  if (actor instanceof Response) return actor;
   const { id } = await ctx.params;
+  const denied = tripAccessDenied(actor, id, { operate: true });
+  if (denied) return denied;
   const body = (await req.json().catch(() => null)) as {
     kind?: BookingLeg["kind"];
     booking?: Partial<BookingLeg>;
@@ -60,7 +69,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
       t.updatedAt = new Date().toISOString();
       appendAudit({
         orgId: t.orgId,
-        actorId: t.ownerId,
+        actorId: actor.required ? actor.user.id : t.ownerId,
         actorKind: "human",
         action: "cart:upsert-leg",
         subjectKind: "trip",

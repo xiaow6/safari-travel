@@ -27,3 +27,18 @@ export function getDemoVatBatch(): string {
   const date = getDemoNow();
   return `Q${Math.floor(date.getUTCMonth() / 3) + 1}-${date.getUTCFullYear()}`;
 }
+
+export type AuthMode = "demo" | "required";
+
+/**
+ * Authentication switch. `demo` (default) keeps the presentation behaviour:
+ * the client names its acting demo role. `required` makes every business
+ * route take the actor from a server-side session. Anything else is a
+ * configuration error rather than a silent fallback to the weaker mode.
+ */
+export function getAuthMode(): AuthMode {
+  const value = process.env.SAFIRI_AUTH_MODE?.trim();
+  if (value === undefined || value === "" || value === "demo") return "demo";
+  if (value === "required") return "required";
+  throw new Error('SAFIRI_AUTH_MODE must be "demo" or "required".');
+}

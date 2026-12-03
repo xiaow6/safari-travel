@@ -8,6 +8,7 @@
  */
 
 import { ensureBooted } from "@/lib/server/bootstrap";
+import { actorIdFor, advanceDenied, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import { advanceTrip } from "@/lib/pipeline/runner";
 import { ContractViolationError } from "@/lib/pipeline/contract-check";
@@ -17,7 +18,14 @@ export const maxDuration = 300;
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   ensureBooted();
+  const actor = requireActor(req);
+  if (actor instanceof Response) return actor;
   const { id } = await ctx.params;
+  if (actor.required) {
+    const existing = db.state.trips.find((trip) => trip.id === id);
+    const denied = existing && advanceDenied(actor.user, existing);
+    if (denied) return denied;
+  }
   const body = (await req.json().catch(() => null)) as {
     opKey?: string;
     note?: string;
@@ -34,7 +42,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   try {
     const trip = await db.tx(() =>
       advanceTrip(id, body.opKey!, {
-        actorId: body.actorId,
+        actorId: actorIdFor(actor, body.actorId),
         expectedStage: body.expectedStage,
         expectedApprovalRound: body.expectedApprovalRound,
         note: body.note,

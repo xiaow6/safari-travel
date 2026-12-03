@@ -1,11 +1,16 @@
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { db, verifyAuditChain } from "@/lib/db/store";
-import { getRuntimeMode } from "@/lib/server/config";
+import { getAuthMode, getRuntimeMode } from "@/lib/server/config";
+import { sessionToken, userForToken } from "@/lib/auth/session";
 
 export const runtime = "nodejs";
 
-export async function GET() {
+export async function GET(req: Request) {
   ensureBooted();
+  // Liveness stays public for deploy probes; data volumes need a session.
+  if (getAuthMode() === "required" && !userForToken(sessionToken(req))) {
+    return Response.json({ ok: true, ...getRuntimeMode(), authMode: "required", version: "0.4.0" });
+  }
   const brokenAt = verifyAuditChain();
   return Response.json({
     ok: true,

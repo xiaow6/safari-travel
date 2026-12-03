@@ -11,6 +11,7 @@
  */
 
 import { ensureBooted } from "@/lib/server/bootstrap";
+import { requireActor, tripAccessDenied } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import { startTrip } from "@/lib/pipeline/runner";
 
@@ -18,11 +19,15 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 export async function POST(
-  _req: Request,
+  req: Request,
   ctx: { params: Promise<{ id: string }> },
 ) {
   ensureBooted();
+  const actor = requireActor(req);
+  if (actor instanceof Response) return actor;
   const { id } = await ctx.params;
+  const denied = tripAccessDenied(actor, id, { operate: true });
+  if (denied) return denied;
   const source = db.state.trips.find((t) => t.id === id);
   if (!source) return json({ error: "trip not found" }, 404);
   if (source.pipeline !== "booking" || source.stage !== "done" || !source.paymentRecord) {

@@ -5,12 +5,15 @@
  */
 
 import { ensureBooted } from "@/lib/server/bootstrap";
+import { requireActor } from "@/lib/auth/access";
 import { callTool } from "@/lib/agents/tools";
 
 export const runtime = "nodejs";
 
 export async function GET(req: Request) {
   ensureBooted();
+  const ctx = requireActor(req);
+  if (ctx instanceof Response) return ctx;
   const url = new URL(req.url);
   const city = (url.searchParams.get("city") ?? "").toUpperCase();
   const nights = Math.max(1, Number(url.searchParams.get("nights") ?? "1"));
@@ -21,6 +24,6 @@ export async function GET(req: Request) {
       headers: { "content-type": "application/json" },
     });
   }
-  const res = await callTool("search_hotels", { city, nights, rooms }, { actorId: "anon" });
+  const res = await callTool("search_hotels", { city, nights, rooms }, { actorId: ctx.required ? ctx.user.id : "anon" });
   return Response.json(res.ok ? res.result : { error: res.error });
 }
