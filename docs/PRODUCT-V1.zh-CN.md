@@ -1,157 +1,190 @@
 # Safiri AI 真实产品 v1：范围、顺序与前置条件
 
-> 作者：产品经理（并行子对话）。日期：2026-12-03。
-> 状态：**提案，等待负责人拍板**（第 7 节）。本文只写结论和依据，不代表已实现。
-> 调研时点：Amadeus 相关内容均于 2026-12-03 在官方页面查阅，第 2 节逐条附链接；查不到的标“未确认”。
+> 作者：产品经理（并行子对话）。初稿 2026-12-03；同日按负责人方向调整修订。
+> 状态：**提案，等待负责人确认**（第 6 节）。本文只写结论和依据，不代表已实现。
+> 负责人已定方向：**Amadeus 放到最后；前期用免费/开源数据接口把整个流程和页面跑通；支付继续用模拟。**
+> 第 2 节各数据来源的条款均在 2026-12-03 查阅官方页面，附链接；查不到或条款不明确的标“未确认”。
 
 ## 0. 一页结论
 
-**v1 建议范围（一句话）：** 让一家南非试点企业的员工、审批人和财务，在真实登录与权限下，完成 **南非国内机票“搜索 → 审批 → 预订出票”** 这一条路径，由持有 Amadeus 接入与 IATA 出票资质的合作方（TMC / consolidator）出票并与企业月结；平台本身 **不收卡、不代收款**。酒店作为 v1 后段的可选项，费用/VAT/入账、通知、OCR 保持现有演示实现，不对外宣称“真实”。
+**v1 是什么（一句话）：** 一个可部署的真实环境项目——真实登录与角色权限、真实数据库、CI 与浏览器回归、真实邮件通知，员工 → 审批人 → 财务的业务流程端到端可用；参考数据（机场、城市、酒店地点、汇率、节假日、时区、地图）来自免费/开源来源；**航班时刻与价格、出票、收款仍为模拟，并在界面上逐处标注。**
 
-**调研中最影响计划的三个发现：**
+**数据来源调研里最影响计划的发现：**
 
-1. **Amadeus Self-Service 已经关闭。** developers.amadeus.com 首页公告：自助门户已于 **2026-07-17** 下线，网站现在只服务 Enterprise API Portal；官方指南仓库和 SDK 已在 GitHub 归档。现在新接入方只能走 **Enterprise**：通过 amadeus.com 联系表单申请、签 NDA 后才报价，有实施费和月费，审批通过后才拿到 Enterprise 沙箱。AI-PRD 里写的“v1 用 Amadeus self-service”已经不能走，接入时间从“几分钟拿 key”变成“商务谈判，周期未确认”。
-2. **出票需要资质。** 官方 FAQ：自己出票需要 IATA（美国是 ARC）资质，且只在 Enterprise 提供；没有资质就要和 consolidator 签合同、由对方出票。我们目前两者都没有。这决定了 v1 的“预订”实际上是“我们建 PNR / 订单，合作方出票”。
-3. **“支付用 Amadeus”只能部分成立。** Amadeus 没有向企业或员工收款的收单接口。官方 FAQ 写明：向客户收款“不在 API 内”，需要第三方支付网关；向 consolidator 付票款按双方约定结算。Enterprise 目录里的支付能力（Payments by Outpayce）是 **为向航司/酒店付款生成虚拟卡**（SOAP：Generate Virtual Card、Get Virtual Credit Card），以及在 PNR 里写入付款方式（Create Form Of Payment）。这需要单独的 Outpayce 商务协议和受监管的发卡合作方，适合 TMC 付供应商，而不是“企业付给我们”。
+1. **没有可免费商用的航班时刻/价格来源。** AviationStack、AeroDataBox 的免费档都写明“不可商用”，商用最低约 US$19/月（AeroDataBox Starter）；OpenFlights 的航线数据 2014 年起停更；OpenSky 是实际飞行轨迹而非时刻表，条款页面无法访问（未确认）。结论：**航班与票价继续本地生成**，但改为基于真实机场代码和人工维护的真实航线清单生成。
+2. **静态参考数据有好的免费来源。** 机场/城市：OurAirports（公有领域，每晚更新）；酒店地点：Overture Maps Places（大部分为 CDLA-Permissive-2.0，可商用）；汇率：Frankfurter（无需密钥、允许商用、含 ZAR）；时区：IANA tz（公有领域，Node 内置）；地图底图：OpenFreeMap（无需密钥、允许商用，需署名）。建议全部 **离线导入或服务端缓存**，不在用户请求路径上实时调用免费接口。
+3. **OSM 官方公共服务不能用于产品。** Nominatim 地理编码限每秒 1 次、禁止自动补全和系统性查询，且明确规定不得内置到 AI 生成代码类平台中；官方瓦片服务器不保证可用、可随时封禁；Overpass 主实例“几乎所有情况下”禁止商用 App 使用。要用 OSM 数据，只能用离线数据包或第三方服务。
 
-**需要负责人拍板（详见第 7 节）：** ① 自己申请 Amadeus Enterprise + IATA 资质，还是借用南非 TMC/consolidator 的 Amadeus 接入（建议后者）；② 收款方式（建议 v1 企业月结/TMC 发票，不在应用里收卡）；③ v1 是否包含酒店；④ v1 是否开启真实大模型；⑤ 试点客户与合作 TMC 由谁去谈。
+**需要负责人确认（详见第 6 节）：** ① v1 是否接受“航班/价格模拟 + 参考数据真实”的组合；② 部署平台与数据库区域；③ 登录方式（邮箱魔法链接 / Google·Microsoft SSO）；④ 邮件服务商；⑤ 是否接受 AeroDataBox 等低价付费档作为“可选升级”而不是 v1 必需。
 
 ---
 
-## 1. v1 范围
+## 1. v1 定义：真实环境的项目
 
 ### 1.1 面向谁
 
-v1 只服务 **一家试点企业（单租户上线，但数据模型按多租户设计）**，四类角色：
+v1 面向 **一家试点企业或内部团队**（数据模型按多租户设计），四类角色：
 
-| 角色 | v1 要能做的事 | v1 不做 |
-| --- | --- | --- |
-| 员工（出行人/代订人） | 登录；用一句话或表单提出国内出差；补全证件和联系方式；看到真实可订航班和价格；提交；收到确认的 PNR/票号和行程文件 | 自己改签退票（走 TMC 线下，系统记录结果）；国际行程 |
-| 审批人（直属主管 / 部门负责人 / CFO） | 登录后只看到待自己审批的单子；看真实价格、政策结果和报价剩余有效时间；批准/拒绝；超时提醒 | 审批流可视化编辑器（v1 由管理员配置表/种子数据维护） |
-| 财务 | 查看已出票订单、金额、币种、成本中心；导出月结对账清单（与 TMC 发票核对） | 真实 VAT 申报、ERP 入账、银行流水对账（保持演示） |
-| 管理员 | 管理员工、角色、成本中心、审批阈值；查看审计日志 | SSO 以外的 HRIS 同步；多企业管理后台 |
+| 角色 | v1 要能做的事 |
+| --- | --- |
+| 员工（出行人/代订人） | 登录；用一句话或表单提出出差（南非国内为主，保留现有国际演示城市）；补全证件与联系方式；看到基于真实机场与航线的候选方案（价格模拟）；提交；收到确认邮件和 TXT/ICS 行程 |
+| 审批人（主管 / 部门负责人 / CFO） | 登录后只看到待自己审批的单子；看金额、政策结果、报价剩余有效时间；批准/拒绝；收到待办邮件与超时提醒 |
+| 财务 | 查看已“预订”订单、金额、币种、成本中心；按月导出对账清单；费用、VAT、入账流程可走通（数据来自模拟账单） |
+| 管理员 | 邀请/停用用户、分配角色、维护成本中心与审批阈值；查看审计日志 |
 
-### 1.2 先做真的业务线：为什么是“国内机票 搜索 → 审批 → 预订出票”
+### 1.2 真实与模拟的边界
 
-建议从任务里给的“搜索 → 审批 → 预订”单一路径开始，并把它收窄到 **南非国内航线、经济舱、1–9 人、单程/往返**。理由：
-
-- **价值集中。** 审批关口、政策检查、审计链是现有代码里已经真实的部分，接上真实库存和出票之后，产品第一次形成“员工提需求 → 有人批 → 真的有票”的闭环。费用核对依赖真实账单，而账单依赖真实预订，先后顺序不能反。
-- **外部依赖最少。** 国内机票只需 Amadeus 的搜索、核价、建 PNR 和合作方出票；不涉及签证、APIS 护照校验的跨境要求和多币种。南非国内主要航司在 Amadeus 上有内容（第 2.5 节）。
-- **现金流风险最低。** 由 TMC 出票并月结，平台不垫资、不持卡，PCI 范围最小（第 4 节）。
-- **酒店不放进第一个里程碑。** 酒店在 Enterprise 中是 SOAP 接口（Hotel Multi-Single Availability → Hotel Enhanced Pricing → Hotel Sell），担保/付款方式和取消政策每家不同，南非酒店覆盖量官方未给出数字（未确认）。建议作为 v1 第二阶段可选项，由负责人决定（第 7 节 Q3）。
+| 部分 | v1 状态 |
+| --- | --- |
+| 登录、会话、角色权限、租户隔离 | **真实** |
+| 数据库、迁移、备份 | **真实**（Postgres） |
+| 业务状态机、审批关口、政策检查、审计链 | **真实**（已有逻辑，迁到数据库） |
+| 邮件通知（审批待办、结果、预订确认、失败） | **真实** |
+| 机场、城市、航司目录 | **真实开源数据**（第 2.1 节） |
+| 航线 | **人工维护的真实航线清单**；航班号、时刻、座位、价格为 **模拟** |
+| 酒店 | **真实地点**（名称、坐标、地址来自开源数据）；房型、房价、可订状态为 **模拟** |
+| 汇率 | **真实参考汇率**（每日缓存，标注“参考汇率，非交易汇率”） |
+| 节假日、时区 | **真实**（用于日期解析、审批 SLA、行程时间显示） |
+| 地图 | **真实底图**（显示酒店与会场位置） |
+| 出票、PNR、酒店确认号、收款、退款 | **模拟**，界面每处标注“模拟” |
+| OCR、WhatsApp、SARS VAT 申报、ERP 入账 | **模拟**，标注 |
+| 大模型 | 默认关闭；规则解析器为默认（第 6 节 Q6） |
 
 ### 1.3 v1 明确不做
 
-| 不做 | 说明 / 现状处理 |
-| --- | --- |
-| 国际航线、多币种结算 | 保留演示场景（拉各斯等）；真实模式下只放开国内 |
-| 平台内收卡、代收款、给员工报销打款 | 企业与 TMC 月结；不在应用中输入卡号 |
-| 应用内改签、退票、作废 | 记录状态和 TMC 回传结果；操作在 TMC 线下完成 |
-| 酒店（第一个里程碑） | 见 Q3；保持演示库存 |
-| 地面交通、签证、保险、铁路 | 保持演示 |
-| NDC、低成本航司直连、协议价/公司价 | Enterprise 合同谈定后再评估 |
-| 真实 OCR、真实通知（WhatsApp/邮件以外的渠道） | 只发事务性邮件（确认、审批提醒）；OCR 维持演示 |
-| VAT 申报（SARS）、ERP/总账入账、银行流水 | 保持演示，界面明确标注 |
-| 多企业自助开户、计费、审批流编辑器、预算页面 | 设计参考页面不接真 |
-| 移动原生 App | 响应式 Web |
-| 大模型自动决策（下单、付款） | 模型最多用于需求解析与说明文字（Q4）；下单、出票只由状态机和人工关口驱动 |
+- 接入任何真实交易供应商（Amadeus、TMC、consolidator、支付机构）——见第 7 节备忘。
+- 平台内收卡或任何真实资金流。
+- 多企业自助开户、计费、审批流可视化编辑器、预算页面（设计参考页不接真）。
+- 应用内改签/退票（v1 只有“取消模拟预订”与“提交变更请求”记录）。
+- 移动原生 App；WhatsApp/短信通知。
+- 在用户请求路径上实时调用免费第三方接口（统一走离线导入或服务端缓存）。
+
+### 1.4 完成标准（v1 Done）
+
+1. 部署到一个公网可访问的预发布环境和一个生产环境，有域名和 HTTPS。
+2. 新用户通过邀请登录；三种审批路径（自助 / 单级 / 部门 + CFO）由不同真实账号完成，越权操作被拒并记审计。
+3. 一条完整链路：提需求 → 方案（真实机场/酒店/汇率 + 模拟价格）→ 审批 → 模拟预订与付款 → 确认邮件 → 费用核对 → 财务导出，全部数据保存在 Postgres。
+4. 每个 PR 自动跑类型检查、单元/契约测试、demo 回归和 Playwright 浏览器回归；主干合并后自动部署预发布环境。
+5. 所有模拟部分在界面上可见地标注；`/api/health` 报告每个数据来源与适配器的模式（真实 / 模拟 / 缓存时间）。
+6. `npm run demo` 的纯离线演示继续可用，不依赖网络与数据库（现有约束保留）。
 
 ---
 
-## 2. Amadeus 能力对照（2026-12-03 查阅）
+## 2. 免费 / 开源数据来源调研
 
-说明：自助（Self-Service）文档已从官网下线，以下“FAQ / 术语表”引用自官方仓库 `amadeus4dev/developer-guides`，该仓库于 2026-07-17 归档（只读），内容描述的是已关闭的 Self-Service 条件，**不能当作 Enterprise 的合同条款**，只用来理解行业惯例和接口分工。
+通用原则：
+- **离线导入优先。** 静态目录（机场、酒店地点、时区边界）由脚本定期下载、校验、导入数据库；运行时不依赖对方可用性。
+- **在线接口只在服务端调用并缓存**（汇率、节假日），失败时回落到上次缓存值。
+- **署名集中放在“数据来源”页和地图角落**；ODbL 数据注意“共享相同方式”义务（我们若对外公开发布由其派生的数据库，需同样以 ODbL 提供；仅在应用内展示通常按“生产作品”处理——具体以法务意见为准，未确认）。
+- **演示模式不联网**：所有来源都要有随仓库提交的小型快照（如南非机场、30 家开普敦/约翰内斯堡/德班酒店），供 `npm run demo` 与测试使用。
 
-### 2.1 接入方式
+### 2.1 机场 / 城市 / 航司目录
 
-| 问题 | 结论 | 来源 |
+| 来源 | 授权 | 密钥 | 限额 | 商用 | 新鲜度 | 链接 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **OurAirports** | 公有领域（“no permission required”）；GitHub 仓库标为 Unlicense | 不需要（直接下载 CSV） | 无（静态文件） | 公有领域，可商用（页面未专门写“commercial”） | 每晚生成；仓库 2026-12-03 有推送 | [数据页](https://ourairports.com/data/)、[关于](https://ourairports.com/about.html)、[GitHub](https://github.com/davidmegginson/ourairports-data) |
+| OpenFlights airports/airlines | ODbL（内容 DbCL）；部分来自 Wikipedia 的航司数据可能受 GFDL 约束 | 不需要 | 无 | 需署名并以开放许可发布派生数据；“商用授权可申请” | 机场截至 2017-01；航司截至 2012-01；页面称 GitHub 为“偶尔更新的快照” | [data.php](https://openflights.org/data.php) |
+| Wikidata（航司 IATA/ICAO 码等） | CC0（**本次未打开授权页核对，未确认**） | 不需要 | 查询服务有超时限制（具体未确认） | CC0 可商用（未确认） | 社区实时编辑 | [Wikidata 授权说明](https://www.wikidata.org/wiki/Wikidata:Licensing) |
+
+**推荐：**
+- 机场/城市：**OurAirports**。取 `airports.csv` 中有 `iata_code` 且 `scheduled_service=yes` 的记录，`municipality` 作城市名，坐标用于时区与地图。
+- 航司：OurAirports 不含航司表。v1 只需南非及非洲常见航司约 20–30 家，**建议在仓库内人工维护一份航司清单**（代码、名称、BEE 等级等业务字段本来也需要人工维护）。OpenFlights 航司表过旧，不建议作为主来源；Wikidata 可作核对来源。
+
+### 2.2 航班时刻 / 航线
+
+| 来源 | 授权/条款 | 密钥 | 限额 | 商用 | 新鲜度 | 链接 |
+| --- | --- | --- | --- | --- | --- | --- |
+| OpenFlights routes | ODbL | 不需要 | 无 | 见上 | **2014-06 起停更** | [data.php](https://openflights.org/data.php) |
+| OpenSky Network REST | 条款页 403，**未确认** | OAuth2 客户端凭据；匿名可用 | 匿名 400 / 标准用户 4,000 credits/天（按接口组计）；`/flights/all` 限 2 小时窗口；到发数据夜间批处理 | **未确认** | 实际飞行（ADS-B），非时刻表 | [REST 文档](https://openskynetwork.github.io/opensky-api/rest.html) |
+| AviationStack | 商业服务 | 需注册 | 免费 100 次/月 | **免费档不可商用**；Basic US$49.99/月起可商用 | 延迟 30–60 秒；历史 3 个月 | [定价](https://aviationstack.com/pricing) |
+| AeroDataBox | 商业服务，条款 2026-10-11 更新 | 需注册（API key） | 免费 400 单位/月、1 次/秒 | **免费档不可商用**，需署名；Starter US$19/月起可商用；数据只可缓存 7 天（高档位例外）；任何档位不得转售 | 未写明 | [定价](https://aerodatabox.com/pricing)、[条款](https://aerodatabox.com/terms) |
+| Airlabs | 定价页 404，**未确认** | — | — | — | — | — |
+
+**推荐：保留本地生成数据。** 没有既免费又可商用的时刻表来源。做法：
+1. 在仓库维护一份 **真实航线清单**（如 JNB–CPT、JNB–DUR、CPT–DUR、JNB–PLZ、JNB–ELS、CPT–GRJ 等，以及现有演示的国际航线），字段：起降机场、承运航司、典型航程分钟数、日班次数量。清单由人工从航司公开信息整理，只记录“哪些航司飞哪些航线”这类事实，不复制时刻表。
+2. 航班号、具体时刻、座位、价格由现有 `inventory-gen.ts` 按清单确定性生成，并标注“模拟”。
+3. 可选升级（需负责人决定，Q5）：AeroDataBox Starter（US$19/月，可商用）用于“该航线近期真实航班号与时刻”的参考展示；价格仍模拟。
+
+### 2.3 酒店 / 住宿地点
+
+| 来源 | 授权 | 密钥 | 限额 | 商用 | 新鲜度 | 链接 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Overture Maps Places** | 按数据提供方：多数为 CDLA-Permissive-2.0；Foursquare 部分 Apache-2.0；AllThePlaces 部分 CC0；来自 OSM 的部分 ODbL | 不需要（公开数据集下载） | 无（离线文件） | 允许（按各提供方许可署名） | 定期发布（具体节奏本次未核对，未确认） | [署名与许可](https://docs.overturemaps.org/attribution/) |
+| Foursquare OS Places | Apache-2.0 | **需要**在 Places Portal 注册并生成访问令牌（已不再提供公开 S3） | 未写明 | Apache-2.0 允许商用 | 未写明 | [访问说明](https://docs.foursquare.com/data-products/docs/access-fsq-os-places) |
+| OpenStreetMap（`tourism=hotel` 等） | ODbL，需署名，派生数据库公开发布须同许可 | 离线数据包不需要 | — | 允许（遵守 ODbL） | 实时社区编辑 | [版权与许可](https://www.openstreetmap.org/copyright) |
+| Overpass API 公共主实例 | 软件 AGPL-3.0；**使用政策：商用 App 和网站“几乎所有情况下”违反政策** | 不需要 | 未写明数值 | **不可用于产品** | 实时 | [Overpass 维基](https://wiki.openstreetmap.org/wiki/Overpass_API) |
+| Geoapify Places | 商业服务 | 需注册 | 免费 3,000 credits/天、5 次/秒 | **免费档允许商用**，需“Powered by”署名 | 未写明 | [定价](https://www.geoapify.com/pricing/) |
+
+**推荐：Overture Maps Places 离线导入。** 用脚本按类别（hotel、lodging 等）和南非边界筛选，导入名称、坐标、地址、来源 ID；每季度刷新一次。房型、房价、可订状态继续本地生成（价格可按星级/区域给出区间）。业务字段（BEE 等级、是否有备用电源）没有开放来源，保留人工维护或模拟并标注。若 Overture 南非覆盖不足（需导入后统计，未确认），再补 OSM 离线数据。
+
+### 2.4 汇率
+
+| 来源 | 授权/条款 | 密钥 | 限额 | 商用 | 新鲜度 | 链接 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Frankfurter** | 代码 MIT；汇率本身归各数据提供方（自称不能授予提供方未给的权利）；“混合汇率”为其自算 | **不需要** | 无日/月配额，有防滥用限速（数值未写明） | **允许**，含付费产品；不强制署名；允许长期缓存 | 日内多次更新；ZAR 自 1980 年起，有 62 个提供方 | [首页与 FAQ](https://frankfurter.dev/)、[币种](https://frankfurter.dev/currencies/)、[许可](https://frankfurter.dev/license/) |
+| 欧洲央行参考汇率 | 版权归 ECB，复用条件见免责声明页（未打开，**未确认**）；页面称“强烈不建议用于交易” | 不需要 | — | 未确认 | 工作日约 16:00 CET；含 ZAR | [ECB 参考汇率](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) |
+| ExchangeRate-API 开放接口 | **须在使用页署名链接**；条款禁止用于“提供程序化或自动访问汇率数据”的产品，禁止再分发；免费档可随时停止 | 不需要 | 限速（数值未写明），建议 24 小时请求一次 | 个人或商用换算可以，但受上述限制 | 每日一次 | [免费接口](https://www.exchangerate-api.com/docs/free)、[条款](https://www.exchangerate-api.com/terms) |
+| 南非储备银行（SARB） | 页面未写复用条款（**未确认**）；无 API，只有页面导出 | — | — | 未确认 | 月度历史汇率 | [Selected historical rates](https://www.resbank.co.za/en/home/what-we-do/statistics/key-statistics/selected-historical-rates) |
+
+**推荐：Frankfurter，服务端每日拉取并入库缓存。** 指定单一提供方（如 ECB）而不用混合汇率，便于解释来源；所有换算结果保存“汇率、来源、取值时间”。界面标注“参考汇率，非交易汇率”。注意 Frankfurter 自己也提示：税务/会计用途应以提供方原始发布为准——VAT 和入账仍以 ZAR 原始金额为准。
+
+### 2.5 地理编码与地图
+
+| 来源 | 条款要点 | 密钥 | 限额 | 商用 | 链接 |
+| --- | --- | --- | --- | --- | --- |
+| Nominatim 公共实例 | 最多 1 次/秒；必须自定义 User-Agent；须缓存；**禁止自动补全、系统性查询、转售**；App 的周期性请求视为批量地理编码；主要依赖它的服务须自建；**并明确：不得内置于 AI 生成代码类平台，LLM 推荐时须提示其使用政策** | 不需要 | 1 次/秒 | 不适合 | [使用政策](https://operations.osmfoundation.org/policies/nominatim/) |
+| OSM 官方瓦片 | 尽力而为、无 SLA、可随时封禁；禁止批量与离线；商用服务“尤其要注意随时可能撤销” | 不需要 | — | 不适合 | [瓦片政策](https://operations.osmfoundation.org/policies/tiles/) |
+| **OpenFreeMap**（矢量瓦片） | MIT；数据 OSM（ODbL）；须署名（MapLibre 自动加）；无 SLA，靠捐赠运营 | **不需要** | 地图浏览与请求不限次数 | **允许** | [openfreemap.org](https://openfreemap.org/) |
+| **Geoapify**（地理编码/自动补全/瓦片） | 需“Powered by”署名；限额为“软限制” | 需注册 | 免费 3,000 credits/天、5 次/秒 | **免费档允许商用，含生产环境** | [定价](https://www.geoapify.com/pricing/) |
+
+**推荐：**
+- 地图：**MapLibre GL + OpenFreeMap**（免密钥、可商用）；若需要 SLA，再换付费瓦片或自建。
+- 地理编码：v1 业务上几乎不需要——机场、酒店来自离线数据已带坐标；城市名解析用 OurAirports 的 `municipality` 与本地别名表。若要支持“输入会场地址”，用 **Geoapify 免费档**（服务端调用并缓存）。**不使用 Nominatim 公共实例。**
+
+### 2.6 公共假日 / 时区
+
+| 来源 | 授权 | 密钥 | 限额 | 商用 | 新鲜度 | 链接 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Nager.Date 公共 API | 代码 MIT；服务条款页未打开（**商用条款未确认**）；自托管 Docker / NuGet 需许可密钥 | 公共 API 不需要 | 页面写“无限制” | 未确认 | 南非可用（覆盖页标 92%）；仓库 2026-12-01 有更新 | [nagerholidays.com/Api](https://nagerholidays.com/Api)、[GitHub](https://github.com/nager/Nager.Date) |
+| date-holidays（npm） | 代码 ISC；**节假日数据 CC BY-SA 3.0**（多来自 Wikipedia，共享相同方式） | 不需要（本地库） | 无 | 可用，但数据需署名并注意 SA 义务 | 随版本发布 | [GitHub](https://github.com/commenthol/date-holidays) |
+| Calendarific | 商业服务 | 需注册 | 免费 500 次/月 | 允许，免费档需署名 | 免费档季度更新 | [定价](https://calendarific.com/pricing) |
+| **IANA tz 数据库** | **公有领域**（少数 BSD 代码文件除外） | 不需要 | 无 | 允许 | 不定期发布；最新 2026f（2026-10-27） | [IANA](https://www.iana.org/time-zones)、[LICENSE](https://github.com/eggert/tz/blob/main/LICENSE) |
+| timezone-boundary-builder | 代码 MIT；**输出数据 ODbL** | 不需要 | 无 | 允许（遵守 ODbL） | 随 tz 发布 | [GitHub](https://github.com/evansiroky/timezone-boundary-builder) |
+
+**推荐：**
+- 时区：**IANA tz**，Node 的 `Intl` 已内置，无需额外依赖。机场时区由坐标计算一次后入库（可用基于 timezone-boundary-builder 的库，ODbL 署名）；南非全境为 `Africa/Johannesburg`，v1 只做南非时也可直接按国家映射。
+- 节假日：**南非只需约 12 个法定假日，建议本地维护一张表**（依据南非政府公布的公共假日，按《公共假日法》“周日顺延周一”规则生成），用 Nager.Date 公共 API 作为年度核对来源；不把 CC BY-SA 的 date-holidays 数据打包进产品。用途：审批 SLA 计算、“下周二”等日期解析、出行日提醒。
+
+### 2.7 汇总：每类的推荐与“保留本地生成”判断
+
+| 类别 | v1 推荐 | 是否保留本地生成 |
 | --- | --- | --- |
-| 现在对新接入方开放哪种 | **只有 Enterprise。** 首页公告：自助门户已于 7 月 17 日下线，网站仅为 Enterprise API Portal | [developers.amadeus.com 首页](https://developers.amadeus.com/) |
-| Amadeus 官方表态 | 2026-02-09 媒体报道后，Amadeus 声明 Enterprise Portal 和 Enterprise APIs 继续完整提供；声明未提及 Self-Service 的恢复 | [Statement regarding Amadeus for Developers portal](https://amadeus.com/en/industry-messaging/statement-regarding-amadeus-for-developers-portal) |
-| 停止新注册的时间 | 二手来源称 2026 年 3 月暂停新注册、7 月 17 日停用全部自助 key；**官方页面未见注册暂停的具体日期，未确认** | [PhocusWire 报道](https://www.phocuswire.com/amadeus-shut-down-self-service-apis-portal-developers)（官方声明证实了 2 月 9 日报道存在）|
-| SDK / 指南 | GitHub 上 `amadeus4dev/developer-guides` 已归档，最后推送 2026-07-17；`amadeus4dev/amadeus-node` 已归档 | [developer-guides](https://github.com/amadeus4dev/developer-guides)、[amadeus-node](https://github.com/amadeus4dev/amadeus-node) |
-| 如何申请 Enterprise | 首页“Get started with enterprise APIs”指向 amadeus.com 联系表单，按业务领域（Travel Sellers 等）选择；顾问协助选型 | [amadeus.com/en/contact](https://amadeus.com/en/contact)、[Enterprise 页](https://developers.amadeus.com/enterprise) |
-| 费用 | 需实施费和月费；签 NDA 后才披露价格；“有特殊要求，视市场和功能而定” | [官方 FAQ（已归档）](https://github.com/amadeus4dev/developer-guides/blob/master/docs/faq.md) “Self-Service vs Enterprise” 节 |
-| 测试环境 | Enterprise 页面写“申请访问 100 多个 Enterprise API，并直接在 Enterprise APIs sandbox 中测试”。沙箱需在访问申请获批后开通；**获批周期、沙箱数据范围未确认** | [Enterprise 页](https://developers.amadeus.com/enterprise) |
-| 接口形态 | Enterprise 目录以 **SOAP** 为主，少量 REST（Flight Offers Search / Price、Flight Order Issue 等） | 见下表各分类页 |
+| 机场/城市 | OurAirports 离线导入 | 否（只保留演示快照） |
+| 航司 | 仓库内人工维护清单 | 是（清单是人工的，不是生成的） |
+| 航线 | 人工维护真实航线清单 | 否 |
+| 航班号、时刻、座位、票价 | — | **是，标注“模拟”**；可选升级 AeroDataBox 付费档 |
+| 酒店地点 | Overture Places 离线导入 | 否 |
+| 房型、房价、可订状态 | — | **是，标注“模拟”** |
+| 酒店业务字段（BEE、备用电源） | 人工维护 | 是 |
+| 汇率 | Frankfurter（指定 ECB）每日缓存 | 否；离线演示用固定快照 |
+| 地理编码 | 不需要通用地理编码；地址输入用 Geoapify | 否 |
+| 地图 | MapLibre + OpenFreeMap | 否 |
+| 节假日 | 本地表 + Nager.Date 核对 | 本地表（真实数据） |
+| 时区 | IANA tz（Node 内置） | 否 |
 
-**影响：** 原 AI-PRD 第 11 节“GDS: Amadeus self-service for v1”作废。没有公开的自助沙箱可用于 PoC，执行者在拿到 Enterprise 沙箱之前只能按官方接口文档建模，不能联调。
+### 2.8 通知、部署、CI（未做条款调研）
 
-### 2.2 机票：搜索、核价、下单、出票
-
-| 环节 | Enterprise 接口（官方目录名称） | 形态 | 来源 |
-| --- | --- | --- | --- |
-| 搜索 | Flight Offers Search；或 Master Pricer Travelboard Search / Calendar Search / Expert Search | REST / SOAP | [Search & Shopping](https://developers.amadeus.com/enterprise/category/air/api/search-and-shopping) |
-| 可售座位 | Flight Availabilities Search；Mult Availability | REST / SOAP | 同上 |
-| 核价 | **Flight Offers Price**（“验证 Flight Offers Search 返回的票价，并提供附加服务和付款信息细节”）；品牌运价 Branded Fares Upsell | REST | 同上 |
-| 下单（建 PNR） | REST 路线：Flight Order Create（Ticketing 页 Flight Order Issue 的描述中提到；**其独立目录条目本次未找到，未确认所在分类**）。SOAP 路线：Air Sell From Recommendation + PNR Add Multi Elements | REST / SOAP | [Ticketing](https://developers.amadeus.com/enterprise/category/air/api/ticketing)、[Booking Management](https://developers.amadeus.com/enterprise/category/booking-management) |
-| 定价记录 | Create TST From Pricing；Display TST | SOAP | [Ticketing](https://developers.amadeus.com/enterprise/category/air/api/ticketing) |
-| 付款方式写入 PNR | Create Form Of Payment（“在 PNR 或定价记录中加入 FP 元素，可选执行卡授权”） | SOAP | [Booking Management](https://developers.amadeus.com/enterprise/category/booking-management) |
-| 出票 | **Flight Order Issue**（“对 Flight Order Create 建立的 PNR 为全服务航司出票”）；Issue e-Ticket；Issue combined e-ticket and EMD | REST / SOAP | [Ticketing](https://developers.amadeus.com/enterprise/category/air/api/ticketing) |
-| 作废 / 退票 / 改签 | Void package；Init Refund / Process Refund / ATC Refund；Check Eligibility、ATC Master Pricer、Informative Repricing、Confirmed pricing（Amadeus Ticket Changer） | SOAP | 同上 |
-| 订单查询 | Display Itinerary；E-document display and history display | SOAP | 同上 |
-
-**出票资质：**
-
-- 官方 FAQ：“IATA 或 ARC 资质（视市场）是自行出票的必要条件，且该选项只在 Enterprise 提供”；自助模式下必须与 consolidator 合作出票。——[FAQ “Do I need an IATA license?”](https://github.com/amadeus4dev/developer-guides/blob/master/docs/faq.md)
-- 官方术语表：建 PNR 只是预留座位，“航司收到付款、出票后预订才完成”；与 consolidator 合作时需要 EOS 协议、Owner/Receiver Office ID 和队列号，部分 consolidator 要求特定备注触发自动出票。——[glossary.md](https://github.com/amadeus4dev/developer-guides/blob/master/docs/glossary.md)
-- 官方 FAQ（自助条件）：出票后的改签、退票须联系 consolidator 处理，且收费；未出票前可取消。——同上 FAQ “How can I modify my booking once the ticket is issued?”
-- **Enterprise 下没有 IATA 资质、通过 consolidator 出票是否被接受，未确认**，需在商务沟通中确认。南非 IATA 代理人认证要求见 [IATA 南非国家要求页](https://www.iata.org/en/services/travel-agency-program/accreditation-travel/country-requirements/a52w0000000fxohaaq/pax/)；具体财务担保门槛本次未核对，未确认。
-
-### 2.3 酒店：搜索与预订
-
-| 环节 | Enterprise 接口 | 来源 |
-| --- | --- | --- |
-| 搜索可订房 | Hotel Multi-Single Availability（多酒店 + 单酒店可用性） | [Hotel](https://developers.amadeus.com/enterprise/category/hotel) |
-| 房价详情/核价 | Hotel Enhanced Pricing | 同上 |
-| 预订 | Hotel Sell（“预订 Amadeus 及非 GDS 内容的客房”） | 同上 |
-
-补充：已下线的自助 Hotel Booking API 当时“只支持信用卡付款”，各酒店接受的付款方式在 `acceptedPayments` 中返回（[FAQ](https://github.com/amadeus4dev/developer-guides/blob/master/docs/faq.md) “What type of payments are supported?”）。Enterprise 酒店的担保与付款规则 **未确认**。
-
-### 2.4 支付：Amadeus 实际能提供什么
-
-| 能力 | 结论 | 来源 |
-| --- | --- | --- |
-| 向企业/员工收款（收单） | **没有。** 官方 FAQ：应用方向客户收款“不包含在 API 中”，建议使用第三方支付网关 | [FAQ “How does payment work when I book a flight?”](https://github.com/amadeus4dev/developer-guides/blob/master/docs/faq.md) |
-| 向 consolidator / 航司付票款 | 由应用方与 consolidator 自行约定 | 同上 |
-| 自助接口中可直接用的支付接口 | **没有**（自助已下线；在下线前也没有独立支付 API，只有订单里的付款信息字段） | 同上；[首页公告](https://developers.amadeus.com/) |
-| Enterprise：Payments by Outpayce | 目录列出 2 个 SOAP 接口：**Generate Virtual Card**（生成 Amadeus 提供的各类虚拟卡）、**Get Virtual Credit Card**（旅行社独立生成虚拟信用卡，不挂 PNR）；页面称面向 Travel Sellers 的支付编排 | [Payments by Outpayce](https://developers.amadeus.com/enterprise/category/payments-by-outpayce) |
-| Payout B2B Wallet | 目录中有此分类，未登录访问提示“无权限查看”，**内容未确认** | [Enterprise 目录](https://developers.amadeus.com/enterprise) |
-| B2B Wallet 的性质 | Amadeus 称 B2B Wallet 是技术方案，金融服务由各国受监管的金融机构提供；用于旅行社向航司、酒店付款 | [B2B Wallet 产品页](https://amadeus.com/en/business-function/payments/b2b-wallet) |
-| 在 PNR 写入付款方式 | Create Form Of Payment，可选卡授权 | [Booking Management](https://developers.amadeus.com/enterprise/category/booking-management) |
-| 是否支持南非发卡/ZAR 虚拟卡 | **未确认** | — |
-
-**结论（要明确写给负责人）：** “支付用 Amadeus”在字面意义上走不通——Amadeus 不替我们向企业收钱。它能做的是：① 在 PNR 里登记付款方式（如企业的 lodged card / BTA，由出票方处理）；② 通过 Outpayce 生成虚拟卡去付航司/酒店。两者都要求 Enterprise 合同，虚拟卡还要求 Outpayce 协议和受监管发卡方，并把我们带进卡数据处理范围。
-
-**备选（建议按顺序）：**
-
-1. **企业月结 / TMC 发票（建议 v1 采用）。** 合作 TMC 用企业在其处登记的付款方式（BTA/lodged card 或授信）出票，月底向企业开票；Safiri 只记录订单与金额，提供对账清单。平台不接触卡数据。
-2. **企业卡写入 PNR 的 FOP。** 卡由企业在 TMC 或发卡行侧登记，Safiri 只传引用（token / 卡档案 ID），不传卡号。需要 Enterprise 下 Create Form Of Payment 和 TMC 配合，**卡档案引用的具体机制未确认**。
-3. **本地支付机构收单（Peach Payments / Stitch / Yoco 等，AI-PRD 原列）。** 适用于将来面向中小企业“先付后订”的模式；v1 不建议，因为会让平台成为商户、承担退款与拒付。各家与 Amadeus 的集成情况 **未调研，未确认**。
-4. **Outpayce 虚拟卡。** 只在我们自己成为出票方（拿到 IATA + Enterprise）之后才有意义，放到 v2 以后。
-
-### 2.5 南非 / 非洲覆盖
-
-| 项 | 能查到的 | 来源 / 状态 |
-| --- | --- | --- |
-| Airlink（约翰内斯堡为基地） | 2020-11 采用 Amadeus Altéa 乘客服务系统（库存、出票、收益等），已独立出票 | [Amadeus 新闻稿](https://amadeus.com/en/newsroom/press-releases/airlink-and-amadeus-partner-to-boost-growth)（已打开核对）|
-| FlySafair | 航司页面称以 FA 代码在 Amadeus、Galileo、Sabre 销售 | [FlySafair on the GDS](https://content.flysafair.co.za/travel-tools/travel-management-information/flysafair-on-the-gds)（搜索结果摘要，页面打开时被重定向，**未直接核对**）|
-| LIFT | Amadeus 与 LIFT 签分销协议 | [Amadeus 新闻稿](https://amadeus.com/en/newsroom/press-releases/amadeus-inks-new-distribution-agreement-with-lift)（搜索结果摘要，未打开核对）|
-| Mango | 曾与 Amadeus 签内容协议；该航司当前运营状态 **未确认**，不应计入覆盖 | 搜索结果 |
-| SAA、Kenya Airways、Ethiopian 等 | 本次未找到官方说明，**未确认** | — |
-| 南非酒店数量 | 官方未给出南非或非洲酒店数，**未确认**（二手来源称自助酒店预订覆盖全球 15 万家，不能代表 Enterprise） | — |
-| 本地 TMC 生态 | Amadeus 与南非 TMC Tourvest 有合作（含 cytric）；Amadeus 在南部非洲设有办公室 | [Tourvest 新闻稿](https://amadeus.com/en/newsroom/press-releases/tourvest-and-amadeus-strengthen-partnership)（搜索结果摘要，年份较早）|
-| 竞品提示 | Amadeus 自有企业差旅产品 **Cytric**（预订 + 报销），在南非经 TMC 提供 | [Cytric 产品页](https://amadeus.com/en/cytric/products/business-travel-booking) |
-
-**建议：** 接入前请 Amadeus 南非或合作 TMC 提供一份国内主要航线（JNB–CPT、JNB–DUR、CPT–DUR）的承运人覆盖和可出票运价类型清单，作为 v1 验收基线。
+真实邮件、部署平台、数据库托管、CI 都需要选型，但不属于“免费数据来源”，本次 **未调研**，由负责人和执行者决定（第 6 节 Q2–Q4）。仓库目前没有 `.github/workflows`，CI 需要从零建立。
 
 ---
 
-## 3. 差距清单：现有数据结构 vs 真实供应商
+## 3. 差距清单：现有数据结构 vs 真实数据与未来供应商
 
-以下对照 `lib/db/schema.ts`（`Trip`、`BookingLeg`）与 `lib/agents/tools.ts` 的工具入参/返回。执行者正在抽供应商适配层，本节只列“缺什么”，字段名为建议。
+以下对照 `lib/db/schema.ts`（`Trip`、`BookingLeg`）与 `lib/agents/tools.ts` 的工具入参/返回，字段名为建议。
 
-### 3.1 搜索与报价
+**v1 里怎么用这一节：** 即使 v1 的航班与价格仍由本地生成，也应让生成数据 **按真实供应商的形状输出**（offerId、有效期、币种、带时区的航段、订单号与票号分开、完整状态机）。这样 v1 的页面、审批和测试已经覆盖真实情况，第 7 节的供应商接入只换适配器。标注“v1”的条目在 v1 内完成（待办 C3/C4/D2/E2），其余在接真实供应商时完成。
+
+### 3.1 搜索与报价（v1）
 
 | 缺口 | 现状 | 需要 |
 | --- | --- | --- |
@@ -162,7 +195,7 @@ v1 只服务 **一家试点企业（单租户上线，但数据模型按多租�
 | 运价条款 | 无 | 行李额、品牌运价、可退/可改及费用、是否需要护照 |
 | 旅客类型 | `paxCount` 一个数字 | 每位旅客类型（ADT/CHD/INF），与 `travellerIds` 一一对应 |
 
-### 3.2 金额、币种、税
+### 3.2 金额、币种、税（v1）
 
 | 缺口 | 现状 | 需要 |
 | --- | --- | --- |
@@ -171,7 +204,7 @@ v1 只服务 **一家试点企业（单租户上线，但数据模型按多租�
 | **VAT 计算错误** | `propose_cart` 对所有项按 `amount * 0.13` 计算 VAT（`lib/agents/tools.ts:720/739/756`）；南非标准增值税率为 15%，国际机票通常零税率 | VAT 取自供应商/TMC 发票，或按税务规则表计算；不能写死比例。**这是演示里就存在的数据错误，建议尽快单独修正** |
 | 审批基线 | `approvedCapZar` 一个数 | 审批时的报价快照（offerId、金额、币种、有效期），用于判断再审批 |
 
-### 3.3 订单与票据标识
+### 3.3 订单与票据标识（v1 定字段，值为模拟）
 
 | 缺口 | 现状 | 需要 |
 | --- | --- | --- |
@@ -179,7 +212,7 @@ v1 只服务 **一家试点企业（单租户上线，但数据模型按多租�
 | 供应商标识 | `vendor` 是显示名 | `provider`（amadeus / tmc-manual / demo）、`officeId`、`carrierCode` |
 | 旅客资料 | `User` 只有姓名、邮箱；证件在 `CollectionSession` 和 `passportEnc`（mock） | PNR 必填：与证件一致的姓名、出生日期、性别、联系电话、邮箱；国内航线是否要求证件号 **未确认**，以航司/TMC 要求为准 |
 
-### 3.4 状态
+### 3.4 状态（v1 定义完整状态；模拟适配器只走成功与可注入的失败分支）
 
 现有 `BookingStatus = "draft" | "held" | "confirmed" | "cancelled"`，`Trip.status` 有 `booked`。真实流程需要（建议）：
 
@@ -194,17 +227,17 @@ quoted → priced → (price-changed → 需再审批)
 
 另需：每次状态变化保存供应商原始响应引用（脱敏），用于对账与申诉。
 
-### 3.5 时区与日期
+### 3.5 时区与日期（v1）
 
 - `Trip.startDate/endDate` 是日期字符串，`depTime/arrTime` 是无日期、无时区的 HH:MM。真实航段必须存 **本地时间 + IANA 时区**（或 UTC + 机场时区）。
 - 报价有效期、出票时限、酒店取消截止都是带时区的时间点；审批提醒和自动过期要基于它们，而不是 `getDemoNow()`。演示的固定业务日期只能留在 demo 模式。
 
-### 3.6 改签 / 退票 / 取消
+### 3.6 改签 / 退票 / 取消（v1 只做“变更请求”记录）
 
 - 现有阶段只有 `cancelled` 终态和 `cancel-booking`（审批前），没有出票后的变更路径。
 - v1 建议：不在应用内执行改签退票，但要有 **“变更请求”记录**（谁提、原因、TMC 处理结果、费用、新票号），并能把行程状态更新为已变更/已退。
 
-### 3.7 异步回调与重试
+### 3.7 异步回调与重试（v1 只建后台任务框架；回调在接供应商时做）
 
 - 现有工具全部同步返回，`charge_card` 立即成功。
 - 真实出票可能异步（进入合作方队列，几分钟到几小时后出票）；航司会发航班时刻变更；TMC 线下处理的结果需要回写。
@@ -219,122 +252,168 @@ quoted → priced → (price-changed → 需再审批)
 | `propose_cart` | 由模型填写航段与价格 | 只能引用搜索返回的 offerId，**不能允许模型自填价格** |
 | `reserve_flight` | tripId/vendor → 模拟 PNR | 旅客资料、offerId、幂等键、返回 order ID/PNR/出票时限 |
 | `reserve_hotel` / `reserve_ground` | tripId → 模拟确认号 | 同上 |
-| `charge_card` / `runner.ts` 的 `set-payment` | tripId → 固定卡尾号 4242 | v1 改为“记录结算方式与 TMC 发票引用”，不扣卡 |
+| `charge_card` / `runner.ts` 的 `set-payment` | tripId → 固定卡尾号 4242 | v1 保持模拟，但记录结算方式字段并在界面标注；将来改为真实结算引用 |
 | `onEnterStage(book)` | 本地生成 PNR、24h 持有 | 改为调用适配器；持有期取供应商值；失败要回滚/补偿 |
 
 （CLAUDE.md 已提醒：真实接入要同时替换工具 handler 和 `runner.ts` 中重复的本地预订/付款副作用。）
 
 ---
 
+---
+
 ## 4. 非功能前置条件：什么时点必须到位
 
-时点用第 5 节的里程碑表示：**M1** 试点可登录使用（仍用演示/人工履约）；**M2** 接入 Amadeus 沙箱的真实搜索核价；**M3** 生产环境建 PNR 并由合作方出票（第一笔真钱）。
+里程碑：**M1** 基础设施与身份（可部署、可登录、数据入库）；**M2** 参考数据与通知接入、流程端到端可用；**M3** v1 发布（试点用户正式使用）；**M4 以后** 真实交易供应商（第 7 节）。
 
 | 条件 | 最晚时点 | 说明 |
 | --- | --- | --- |
-| 登录（SSO 或邮箱 + MFA） | **M1** | 一旦有试点企业的真实员工数据就必须有；`actorId` 不能再来自请求体 |
-| 服务端角色权限 | **M1** | 审批只能由被指派的审批人执行；代订授权校验；管理员操作单独权限。演示角色切换只在 demo 模式保留 |
-| 多租户隔离 | M1 建模，**M3 前**强制 | v1 只有一家企业，但所有表带 `orgId`，查询层强制过滤；第二家客户上线前必须有隔离测试 |
-| 数据库（Postgres，南非区域优先） | **M1** | 单进程 JSON 文件不能承载多人并发与真实数据；需要迁移脚本、备份、恢复演练。`schema.ts` 注释原计划 Neon af-south-1，可作为候选，**区域可用性未确认** |
-| 审计日志外存 | M1 | 现有哈希链保留；另写入只追加存储，保证管理员不可改 |
-| 幂等 | **M3 前** | 建单、出票、取消、TMC 回调都带幂等键；重复点击、重试不产生第二个 PNR 或第二张票 |
-| 补偿 / 失败恢复 | **M3 前** | 建 PNR 成功但出票失败 → 自动取消或转人工；价格变化 → 回到审批；超时 → 查询后再决定，不盲目重试 |
-| 后台任务与告警 | M3 前 | 报价/出票时限、队列轮询、回调处理；出票失败、积压告警到值班人 |
-| 密钥管理 | M2 | Amadeus 凭据、TMC 凭据只放服务端密钥存储；不同环境分离 |
-| POPIA（南非个人信息保护法） | **M1**（处理真实员工数据之时） | 指定信息官并向信息监管机构登记；处理目的与告知；最小化收集；证件等敏感信息加密存储与访问日志；数据保留期限；跨境传输（如模型或服务器在境外）需有合法依据；数据泄露通知流程；与 TMC 的数据处理协议。具体义务需法务确认 |
-| PCI DSS 范围 | **M3 前定案** | 按建议（企业月结、不收卡）可使平台不存储、处理、传输卡号；若选“企业卡写入 PNR”只传 token；若选平台收单，必须用托管支付页，并按收单机构要求完成自评问卷。由负责人在 Q2 中决定 |
-| 真实模型的数据外发 | 开启前 | 若开启 GLM 或其他模型，员工姓名、证件不得发给模型；需要脱敏和供应商数据协议（Q4） |
-| 浏览器回归 | M1 | 测试会话正在建 Playwright；M1 起作为合并门禁 |
-| 运行监控 | M2 | 外部调用耗时、错误率、每笔订单状态看板 |
+| 数据库（Postgres） | **M1** | store 接口不变，换实现；事务、迁移、种子分离；备份与恢复演练。JSON 文件只留给 `npm run demo` 与测试 |
+| 登录 | **M1** | 邀请制；`actorId` 不再来自请求体。演示角色切换只在 demo 模式保留 |
+| 服务端角色权限 | **M1** | 审批只能由指派审批人执行；代订授权服务端校验；管理员操作单独权限；越权记审计 |
+| 多租户隔离 | M1 建模，**M3 前**有测试 | 所有表带 `orgId`，查询层强制过滤；跨租户访问测试 |
+| 部署（预发布 + 生产） | **M1** | 环境变量与密钥分离；预发布环境自动部署主干 |
+| CI | **M1** | 类型检查、单元/契约、demo 回归每个 PR 必跑；Playwright 在 M2 起成为门禁 |
+| 幂等 | **M2** | 所有改变状态的接口带幂等键（现有 expectedStage 之外）；邮件发送按事件去重 |
+| 后台任务 | **M2** | 报价过期、审批超时提醒、汇率每日刷新、参考数据定期导入；失败告警 |
+| 补偿 | M4 前（真实交易） | v1 模拟预订无外部副作用，补偿逻辑可在接真实供应商前完成；但状态机要先留出 failed/补偿状态 |
+| 审计外存 | M3 | 现有哈希链保留，另写只追加存储 |
+| POPIA | **M1**（处理真实员工数据之时） | 指定信息官并登记；告知与目的限定；最小化收集；证件信息加密、访问留痕；保留期限；跨境传输（服务器或邮件服务在境外）需有合法依据；泄露通知流程。具体义务需法务确认 |
+| PCI DSS | v1 不适用 | v1 不收卡、不存卡号；界面不得出现卡号输入框。M4 选定支付方式时再定范围 |
+| 开源数据合规 | **M2** | “数据来源”页集中署名（OSM/ODbL、Overture 各提供方、OpenFreeMap、Frankfurter 等）；记录每份导入数据的来源、许可、下载时间 |
+| 监控 | M2 | 错误率、外部数据刷新状态、邮件投递失败；`/api/health` 显示每个来源的模式与最后刷新时间 |
+| 真实模型的数据外发 | 开启前 | 默认关闭；开启前做脱敏与供应商数据处理协议 |
 
 ---
 
-## 5. 排好优先级的待办
-
-里程碑：**M0** 决策与商务（与开发并行）；**M1** 真实用户 + 真实数据 + 人工履约；**M2** Amadeus 沙箱搜索/核价；**M3** 生产出票；**M4** 酒店（视 Q3）。
+## 5. 待办（按新方向重排，含并行与依赖）
 
 规模：S ≈ 1–3 天，M ≈ 1–2 周，L ≈ 3 周以上（一名工程师，含测试）。
+角色：**执行者**（可多名）、**测试**、**页面优化**。编号前缀是建议的并行工作线。
 
-| # | 待办 | 目标 | 验收标准 | 依赖 | 规模 | 角色 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 | 负责人决策 Q1–Q5 | 定接入路线、收款方式、范围 | 第 7 节每题有书面结论，本文更新为“已定” | — | S | 负责人 + 产品 |
-| 2 | 启动 Amadeus Enterprise / TMC 商务 | 拿到沙箱与生产路径 | 签 NDA；书面确认：沙箱开通时间、是否允许 consolidator 出票、国内航线覆盖、费用 | #1 | L（日历时间） | 负责人 |
-| 3 | 修正 VAT 计算 | 去掉写死的 13% | 国内机票、酒店按规则表计算或取发票值；单元测试覆盖 15% 与零税率；演示场景金额更新并在 demo 回归中断言 | — | S | 执行者 |
-| 4 | 供应商适配层与“人工履约”适配器 | 运行器只依赖接口；先用 TMC 人工出票跑通 | `demo`、`manual-tmc` 两个实现通过同一套契约测试；`runner.ts` 中不再直接生成 PNR/付款记录；人工适配器生成“待 TMC 处理”任务并可回填 PNR/票号 | 执行者当前工作 | M | 执行者 |
-| 5 | 数据模型扩展 | 支撑真实订单 | 按第 3 节加入 offerId、有效期、币种、segments（带时区）、订单/PNR/票号分离、新状态机；旧记录迁移脚本；`test:demo` 仍全绿 | #4 | M | 执行者 |
-| 6 | 搜索工具补日期与时间窗 | 搜索能表达真实需求 | `search_flights`/`search_hotels` 必填日期；brief 的到达/出发时间约束传入并过滤；`propose_cart` 只接受搜索返回的 offerId，拒绝自填价格 | #5 | S | 执行者 |
-| 7 | Postgres 持久化 | 多人并发、可备份 | store 接口不变；事务、迁移、种子分离；备份恢复演练记录；JSON 模式只留给 demo | #1 | L | 执行者 |
-| 8 | 登录与服务端权限 | 去掉请求体里的 actorId | 未登录 401；非指派审批人审批返回 403 并记审计；代订授权服务端校验；Playwright 覆盖三种审批路径的越权尝试 | #7 | L | 执行者 + 测试 |
-| 9 | 租户隔离 | 防串数据 | 所有查询带 orgId 过滤；跨租户访问测试（API 级）全部被拒 | #7、#8 | M | 执行者 + 测试 |
-| 10 | 角色化页面 | 每个角色只看到自己的工作 | 员工：我的行程；审批人：待我审批（含价格、政策、报价剩余时间）；财务：已出票清单与导出；真实模式下隐藏演示角色切换和设计参考页 | #8 | M | 页面优化 |
-| 11 | 旅客资料与证件收集上线 | PNR 必填信息齐全 | 姓名与证件一致性提示；出生日期、电话、邮箱；敏感字段加密、访问留痕；POPIA 告知文案 | #7、#8 | M | 执行者 + 页面优化 |
-| 12 | 幂等、补偿与后台任务 | 外部调用可靠 | 建单/出票/回调带幂等键；重复请求不产生第二单；出票失败触发取消或人工队列；报价/出票时限到期自动处理；故障注入测试通过 | #4、#5、#7 | L | 执行者 + 测试 |
-| 13 | M1 试点上线（人工履约） | 真实用户走完全程 | 试点企业 ≥ 10 名员工、≥ 3 名审批人完成真实申请；TMC 回填 PNR；财务导出与 TMC 发票逐笔对上 | #3–#12 中 M1 项 | M | 全体 |
-| 14 | Amadeus 搜索/核价适配器（沙箱） | 真实库存与价格 | 国内三条主干航线返回真实 offers；核价后价格变化能触发再审批；超时/空结果有可恢复提示；契约测试用录制的沙箱响应回放，不在 CI 中访问外网 | #2、#5、#6 | L | 执行者 |
-| 15 | 建 PNR + 合作方出票（生产） | 第一笔真实出票 | 生产环境建 PNR 并进入合作方出票队列；票号回写；取消（未出票）可用；10 笔受控真实订单全部对账一致 | #12、#14、#2 商务完成 | L | 执行者 + 测试 |
-| 16 | 变更/退票请求记录 | 出票后有闭环 | 员工可提变更请求；TMC 结果（费用、新票号或退款）回写；行程与财务清单同步 | #15 | M | 执行者 + 页面优化 |
-| 17 | 通知（邮件） | 不靠人盯页面 | 审批待办、审批结果、出票确认、出票失败四类邮件；投递失败重试并可在后台查看 | #8、#12 | M | 执行者 |
-| 18 | 演示/真实边界标识 | 不误导用户 | 真实模式页面上，费用/VAT/入账/OCR 等仍为演示的模块有显著标识；`/api/demo` 与健康检查报告各适配器的模式 | #4 | S | 页面优化 |
-| 19 | 回归套件门禁 | 防回退 | Playwright 覆盖：三种审批路径、价格变化再审批、出票失败、越权；合并前必须通过 | 测试会话当前工作 | M | 测试 |
-| 20 | 酒店（视 Q3） | 第二条真实业务 | Hotel Multi-Single Availability → Enhanced Pricing → Sell 走通沙箱；取消截止时间入库并在行程显示 | #15、Q3 | L | 执行者 |
+### 5.1 工作线与并行关系
 
-建议执行顺序：#1、#2 立即开始（商务周期长）；#3 可立即单独修；#4 → #5 → #6 与 #7 → #8 → #9 两条线并行；#10、#11 跟随 #8；#12 在 M1 前完成核心部分；#13 上线后再接 #14、#15。
+```text
+线 A 基础设施   A1 数据库 ──► A2 部署 ──► (A3 CI 可与 A1 并行)
+线 B 身份权限            A1 ──► B1 登录 ──► B2 服务端权限 ──► B3 租户隔离
+线 C 数据模型   C1 VAT 修正（独立） · C2 适配层(进行中) ──► C3 模型扩展 ──► C4 搜索补日期
+线 D 参考数据   D1 机场/航司 ─┬─► D2 航线清单+生成器（需 C3）
+                D3 酒店地点 ──┤   D4 汇率 · D5 节假日/时区（互相独立）
+                              └─► D6 数据来源页与演示快照
+线 E 通知/任务  A1 + B1 ──► E1 邮件 ──► E2 后台任务（也需 D4、C3）
+线 F 页面       B2 ──► F1 角色化页面；F2 模拟标注（随时可做）；D3 ──► F3 地图；B1 ──► F4 旅客资料
+线 G 测试       G1 Playwright 主流程（现在就可做）──► G2 权限/越权（需 B2）──► G3 CI 门禁（需 A3）
+```
+
+**现在就能并行开工（无前置）：** A1、A3、C1、C2（进行中）、D1、D3、D4、D5、F2、G1。
+**硬依赖链（决定工期）：** A1 → B1 → B2 → B3 → M3 发布；C2 → C3 → C4 / D2 → 流程端到端。
+
+### 5.2 待办清单
+
+| # | 待办 | 目标 | 验收标准 | 依赖 | 可并行 | 规模 | 角色 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A1 | Postgres 持久化 | 多人并发、可备份 | `lib/db/store.ts` 接口不变；事务、迁移脚本、种子分离；备份恢复演练记录；`npm run demo` 与测试仍可用 JSON/内存 | Q2（托管商） | 是 | L | 执行者 |
+| A2 | 预发布 + 生产部署 | 可访问的真实环境 | 主干合并自动部署预发布；生产手动发布；密钥只在平台密钥存储；健康检查可用 | A1、Q2 | 与 B 线并行 | M | 执行者 |
+| A3 | CI 流水线 | 每个 PR 自动验证 | GitHub Actions 跑 `npm test` 与构建；失败阻止合并；不使用任何真实密钥、不访问外网 | — | 是 | S | 测试 |
+| B1 | 登录 | 真实身份 | 邀请制注册、登录、登出、会话过期；未登录访问 API 返回 401；demo 模式保留角色切换 | A1、Q3 | — | M | 执行者 |
+| B2 | 服务端角色权限 | 去掉请求体 actorId | 非指派审批人审批返回 403 并记审计；代订授权服务端校验；管理员接口独立权限 | B1 | — | M | 执行者 |
+| B3 | 租户隔离 + 管理员用户管理 | 防串数据、可运营 | 所有查询带 orgId；跨租户 API 测试全部被拒；管理员可邀请/停用用户、改角色、维护成本中心和审批阈值 | B2 | 与 F1 并行 | M | 执行者 + 页面优化 |
+| C1 | 修正 VAT 计算 | 去掉写死的 13% | 按规则表（南非标准 15%、国际机票零税率）计算；单元测试覆盖；演示金额更新并在 demo 回归中断言 | — | 是 | S | 执行者 |
+| C2 | 供应商适配层（进行中） | 运行器只依赖接口 | `demo` 实现通过契约测试；`runner.ts` 不再直接生成 PNR/付款记录 | — | 是 | M | 执行者（当前会话） |
+| C3 | 数据模型扩展 | 为真实数据和未来供应商定形 | 按第 3 节加入 offerId、有效期、币种、带时区的 segments、订单/PNR/票号分离、新状态；旧记录迁移；demo 回归全绿 | C2 | 与 A/B/D1/D3 并行 | M | 执行者 |
+| C4 | 搜索补日期与时间窗 | 搜索能表达真实需求 | `search_flights`/`search_hotels` 必填日期；brief 的到达/出发约束传入并过滤；`propose_cart` 只接受搜索返回的 offerId | C3 | 与 D2 并行 | S | 执行者 |
+| D1 | 机场/城市导入 + 航司清单 | 真实参考目录 | 导入脚本下载 OurAirports、校验、写库；南非与现有演示城市全部可解析；航司清单（人工）入仓库；演示快照随仓库提交 | 导入可先写独立表，入主库需 A1 | 是 | M | 执行者 |
+| D2 | 真实航线清单 + 确定性生成器 | 航班基于真实航线 | 仓库内航线清单（南非国内主干 + 现有国际演示航线）；`inventory-gen.ts` 只为清单中的航线生成；生成结果带“模拟”标记；固定场景报价（如开普敦 R 29,860）不变 | D1、C3 | 与 C4 并行 | M | 执行者 |
+| D3 | 酒店地点导入（Overture） | 真实酒店名称与坐标 | 南非主要城市酒店导入，记录来源 ID 与许可；统计覆盖量写入文档；房价模拟并标注 | — | 是 | M | 执行者 |
+| D4 | 汇率（Frankfurter） | 真实参考汇率 | 服务端每日拉取（指定 ECB）入库；失败用上次值并告警；换算结果保存汇率/来源/时间；demo 用固定快照 | 入库需 A1 | 是 | S | 执行者 |
+| D5 | 节假日与时区 | 正确的日期与 SLA | 南非法定假日本地表（含周日顺延）与 Nager.Date 年度核对脚本；机场时区入库；行程时间按机场本地时区显示；审批 SLA 跳过假日 | — | 是 | S | 执行者 |
+| D6 | 数据来源页与署名 | 开源合规 | 页面列出每个来源、许可、更新时间；地图署名；`/api/health` 显示各来源模式与刷新时间 | D1、D3、D4 | — | S | 页面优化 |
+| E1 | 邮件通知 | 真实通知 | 审批待办、审批结果、预订确认（标注模拟）、失败四类邮件；按事件去重；投递失败可查与重试；测试环境不真发 | A1、B1、Q4 | 与 D 线并行 | M | 执行者 |
+| E2 | 后台任务 | 不靠人盯 | 报价过期、审批超时提醒、汇率刷新、参考数据定期导入；任务失败告警 | E1、D4、C3 | — | M | 执行者 |
+| F1 | 角色化页面 | 每个角色只看到自己的工作 | 员工“我的行程”、审批人“待我审批”（含金额、政策、剩余时间）、财务“订单与导出”、管理员“用户与配置”；真实模式隐藏演示角色切换与设计参考页 | B2 | 与 B3 并行 | M | 页面优化 |
+| F2 | 模拟部分标注 | 不误导用户 | 航班时刻/价格、预订号、付款、OCR、VAT 申报、入账每处有统一“模拟”标识；可由配置统一开关 | — | 是 | S | 页面优化 |
+| F3 | 地图 | 酒店与会场位置 | MapLibre + OpenFreeMap；显示酒店与目的地；署名正确；离线演示时降级为静态图或列表 | D3 | — | S | 页面优化 |
+| F4 | 旅客资料与证件 | 资料齐全且合规 | 姓名、出生日期、电话、邮箱、证件；敏感字段加密与访问留痕；POPIA 告知文案 | B1、C3 | — | M | 执行者 + 页面优化 |
+| G1 | Playwright 主流程回归（进行中） | 防回退 | 三种审批路径、价格变化再审批、费用流程；demo 模式下稳定运行 | — | 是 | M | 测试（当前会话） |
+| G2 | 权限与租户回归 | 证明越权被拒 | 多账号登录用例：越权审批、跨租户访问、未登录访问 | B2、B3 | — | M | 测试 |
+| G3 | CI 门禁与预发布冒烟 | 合并即验证 | Playwright 接入 CI；预发布部署后自动冒烟（登录 + 一条完整链路） | A2、A3、G1 | — | S | 测试 |
+
+**建议的人员分配（供架构师参考）：** 执行者 1：A1 → B1 → B2 → B3；执行者 2：C2（在做）→ C3 → C4 → D2；执行者 3：D1、D3、D4、D5（参考数据整条线，互不依赖）→ E1 → E2；测试：G1（在做）→ A3 → G2 → G3；页面优化：F2 → F1 → D6 → F3，F4 与执行者合作。C1 体量小，谁先空闲谁做。
 
 ---
 
-## 6. 风险与假设
+## 6. 需要负责人决定的问题
 
-- **最大风险是商务周期，不是代码。** Enterprise 申请、IATA 认证或 TMC 合同的周期都未确认；若 3 个月内拿不到沙箱，M2 以后整体顺延。M1 的人工履约方案正是为此设计：产品价值（审批、合规、审计、对账）可以先被试点验证。
-- **假设试点企业愿意由指定 TMC 出票。** 南非大型企业通常已有 TMC 合约；若试点企业的 TMC 不在 Amadeus 上或不愿配合，需要重新评估。
-- **与 Amadeus Cytric 的关系。** Amadeus 自有企业差旅产品已经通过南非 TMC 销售。我们的差异点需要明确（例如：AI 需求解析、BEE/本地政策、团体收集、对账透明度），否则 TMC 没有动力配合。
-- **航司覆盖以官方确认为准。** 第 2.5 节多数条目来自新闻稿或搜索摘要，验收前必须由 Amadeus/TMC 书面确认。
+**Q1. 是否接受“参考数据真实 + 航班时刻/价格模拟”作为 v1？**
+建议：**接受。** 没有可免费商用的时刻与价格来源（第 2.2 节）。航线和机场真实已足以让流程可信；价格模拟并标注。
+
+**Q2. 部署平台与数据库托管、区域。**
+建议：选一个同时提供托管 Postgres 与自动预览部署的平台，**数据库优先放南非或就近区域**以降低 POPIA 跨境论证成本。具体托管商由执行者比较后报你决定（本次未调研，区域可用性未确认）。
+
+**Q3. 登录方式。**
+建议：**v1 用邮箱魔法链接 + 可选 Google/Microsoft SSO**，邀请制，不开放自助注册。企业客户通常要求 SSO，但魔法链接最快上线。
+
+**Q4. 邮件服务商。**
+建议：选一家有事务邮件 API、投递回执和南非/欧盟数据处理条款的服务商；预发布环境只发到白名单地址。本次未调研。
+
+**Q5. 是否为航班参考数据付费（AeroDataBox Starter，约 US$19/月起可商用）？**
+建议：**v1 不买。** 等试点反馈“需要看到真实航班号/时刻”再开；它只给时刻，不给价格。
+
+**Q6. v1 是否开启真实大模型？**
+建议：**默认关闭，规则解析器为主。** 开启前完成脱敏与数据处理协议。
+
+**Q7. 试点对象。**
+建议：先用 **内部团队或一家友好企业** 做 M3 试点，真实账号、真实审批，交易部分模拟。试点期间同步收集“真实交易最需要哪一块”的反馈，决定第 7 节的先后。
+
+**Q8. 再审批阈值与报价有效期策略。**
+建议：v1 改为企业级配置（默认 5%）；报价有效期由生成器给出，审批页显示剩余时间，为将来接供应商的真实有效期做准备。
 
 ---
 
-## 7. 需要负责人决定的问题
+## 7. 后期接入备忘：Amadeus（2026-12-03 已查到的结论）
 
-**Q1. 接入路线：自己拿 Amadeus Enterprise + IATA，还是借合作 TMC/consolidator 的接入？**
-建议：**v1 借合作方。** 与一家南非 TMC（或 consolidator）合作，由对方提供 Office ID、出票和售后，我们通过 Enterprise 接口或对方的接口建 PNR；同时以我们自己的名义申请 Enterprise 沙箱用于开发。自己申请 IATA BSP 认证涉及财务担保与持证人员，适合在有稳定订单量后（v2）再做。
+负责人已决定 Amadeus 放到最后。以下保留已核实的结论，未查完的部分不再深入。
 
-**Q2. 收款与 PCI 范围：平台是否接触卡和资金？**
-建议：**v1 不接触。** 企业与 TMC 月结（或企业卡档案由 TMC 持有），Safiri 只记录订单和对账。这样“支付用 Amadeus”的落地形式是：Amadeus PNR 中由出票方登记的付款方式。若坚持平台收款，需另选本地收单机构并接受 PCI 自评和退款/拒付责任。
+**接入方式。** Amadeus for Developers 首页公告：自助（Self-Service）门户已于 **2026-07-17** 下线，网站仅为 Enterprise API Portal（[首页](https://developers.amadeus.com/)）。Amadeus 声明 Enterprise Portal 和 API 继续完整提供（[声明](https://amadeus.com/en/industry-messaging/statement-regarding-amadeus-for-developers-portal)）。Enterprise 为申请制：经 [amadeus.com 联系表单](https://amadeus.com/en/contact) 申请，需实施费和月费，签 NDA 后报价（[官方 FAQ，已归档](https://github.com/amadeus4dev/developer-guides/blob/master/docs/faq.md)），获批后在 Enterprise 沙箱测试（[Enterprise 页](https://developers.amadeus.com/enterprise)）。官方指南仓库与 Node SDK 已在 GitHub 归档。获批周期未确认。
 
-**Q3. v1 是否包含酒店？**
-建议：**包含在 v1 后段（M4），不阻塞 M3。** 机票出票稳定 1 个月后再接酒店；之前酒店可由 TMC 人工预订并回填。
+**机票接口。** 搜索 Flight Offers Search / Master Pricer（[Search & Shopping](https://developers.amadeus.com/enterprise/category/air/api/search-and-shopping)）；核价 Flight Offers Price；下单 Flight Order Create（REST，目录条目未找到）或 Air Sell From Recommendation + PNR Add Multi Elements（SOAP，[Booking Management](https://developers.amadeus.com/enterprise/category/booking-management)）；出票 Flight Order Issue / Issue e-Ticket；作废、退票、改签有对应 SOAP 接口（[Ticketing](https://developers.amadeus.com/enterprise/category/air/api/ticketing)）。Enterprise 目录以 SOAP 为主。
 
-**Q4. v1 是否开启真实大模型？**
-建议：**只用于需求解析和说明文字，默认关闭，试点后再开。** 下单、出票、审批只由状态机驱动；开启前完成数据脱敏和模型供应商的数据处理协议（POPIA 跨境）。现有规则解析器在国内单程/往返场景已够用。
+**出票资质。** 官方 FAQ：自行出票需 IATA（或 ARC）资质，仅 Enterprise 提供；否则须与 consolidator 签约由其出票，出票后改签退票由 consolidator 处理（[FAQ](https://github.com/amadeus4dev/developer-guides/blob/master/docs/faq.md)、[术语表](https://github.com/amadeus4dev/developer-guides/blob/master/docs/glossary.md)）。Enterprise 下能否经 consolidator 出票未确认。
 
-**Q5. 试点客户与合作 TMC 由谁去谈、何时谈？**
-建议：**本周启动，由负责人牵头。** 先找一家已有 TMC 的南非中型企业做设计伙伴，用对方的 TMC 作为第一个合作方，避免两头分别谈。
+**酒店。** Hotel Multi-Single Availability → Hotel Enhanced Pricing → Hotel Sell（SOAP，[Hotel](https://developers.amadeus.com/enterprise/category/hotel)）。
 
-**Q6. 是否接受 v1 只做南非国内航线？**
-建议：**接受。** 国际航线涉及证件校验、多币种、签证，放到 v2；演示保留拉各斯等国际场景，但真实模式下不开放。
+**支付。** Amadeus **不提供向企业/员工收款**：官方 FAQ 写明向客户收款不在 API 内，需第三方支付网关。Enterprise 的 Payments by Outpayce 只有生成虚拟卡（Generate Virtual Card、Get Virtual Credit Card，SOAP），用于向航司/酒店付款（[Payments by Outpayce](https://developers.amadeus.com/enterprise/category/payments-by-outpayce)）；另有 Create Form Of Payment 在 PNR 写入付款方式。因此“支付用 Amadeus”只能理解为 PNR 中由出票方处理的付款方式，收款仍需另选方案（企业月结 / TMC 发票、本地收单机构等）。
 
-**Q7. 数据库与部署区域。**
-建议：**Postgres，优先南非境内或就近区域，** 以减少 POPIA 跨境传输论证成本；具体托管商由执行者评估后报负责人（区域可用性未确认）。
+**南非覆盖（部分核实）。** Airlink 2020 年采用 Amadeus Altéa 系统并独立出票（[新闻稿](https://amadeus.com/en/newsroom/press-releases/airlink-and-amadeus-partner-to-boost-growth)，已核对）；FlySafair、LIFT、Tourvest 相关信息来自搜索摘要，未核对；SAA 等其他航司与南非酒店数量未确认。Amadeus 自有企业差旅产品 Cytric 经南非 TMC 销售，是潜在竞品。
 
-**Q8. 再审批阈值与报价有效期策略是否改为按企业配置？**
-建议：**v1 改为企业级配置（默认 5%）**，并以供应商返回的出票时限替代固定 24 小时；审批人页面显示剩余时间。
+**接入时的建议路线（留给 M4 决策）：** 先借南非 TMC/consolidator 的 Amadeus 接入与出票资质，企业与 TMC 月结、平台不收卡；同时以自身名义申请 Enterprise 沙箱。第 3 节的数据模型扩展（C3）在 v1 完成后，接入时主要工作集中在适配器、异步出票、补偿与对账。
 
 ---
 
 ## 附：本次查阅的来源
 
-- Amadeus for Developers 首页公告（Self-Service 已于 7 月 17 日下线）：https://developers.amadeus.com/
-- Enterprise APIs 总览与沙箱说明：https://developers.amadeus.com/enterprise
-- Air · Search & Shopping：https://developers.amadeus.com/enterprise/category/air/api/search-and-shopping
-- Air · Ticketing：https://developers.amadeus.com/enterprise/category/air/api/ticketing
-- Booking Management：https://developers.amadeus.com/enterprise/category/booking-management
-- Hotel：https://developers.amadeus.com/enterprise/category/hotel
-- Payments by Outpayce：https://developers.amadeus.com/enterprise/category/payments-by-outpayce
-- Amadeus 关于开发者门户的声明：https://amadeus.com/en/industry-messaging/statement-regarding-amadeus-for-developers-portal
-- 官方指南仓库（已归档）FAQ / 术语表：https://github.com/amadeus4dev/developer-guides/blob/master/docs/faq.md 、https://github.com/amadeus4dev/developer-guides/blob/master/docs/glossary.md
-- Outpayce B2B Wallet：https://amadeus.com/en/business-function/payments/b2b-wallet
-- Airlink 采用 Altéa：https://amadeus.com/en/newsroom/press-releases/airlink-and-amadeus-partner-to-boost-growth
-- FlySafair GDS 说明（未直接核对）：https://content.flysafair.co.za/travel-tools/travel-management-information/flysafair-on-the-gds
-- LIFT 分销协议（未直接核对）：https://amadeus.com/en/newsroom/press-releases/amadeus-inks-new-distribution-agreement-with-lift
-- Tourvest 合作（未直接核对）：https://amadeus.com/en/newsroom/press-releases/tourvest-and-amadeus-strengthen-partnership
-- Cytric 企业差旅预订：https://amadeus.com/en/cytric/products/business-travel-booking
-- IATA 南非代理人认证要求：https://www.iata.org/en/services/travel-agency-program/accreditation-travel/country-requirements/a52w0000000fxohaaq/pax/
-- PhocusWire 报道（二手，页面拒绝抓取，未直接核对）：https://www.phocuswire.com/amadeus-shut-down-self-service-apis-portal-developers
+开源/免费数据：
+- OurAirports：https://ourairports.com/data/ 、https://ourairports.com/about.html 、https://github.com/davidmegginson/ourairports-data
+- OpenFlights：https://openflights.org/data.php
+- OpenSky REST：https://openskynetwork.github.io/opensky-api/rest.html （条款页 403，未读）
+- AviationStack：https://aviationstack.com/pricing
+- AeroDataBox：https://aerodatabox.com/pricing 、https://aerodatabox.com/terms
+- Overture Maps 署名与许可：https://docs.overturemaps.org/attribution/
+- Foursquare OS Places：https://docs.foursquare.com/data-products/docs/access-fsq-os-places
+- OpenStreetMap 版权：https://www.openstreetmap.org/copyright
+- Overpass API：https://wiki.openstreetmap.org/wiki/Overpass_API
+- Nominatim 使用政策：https://operations.osmfoundation.org/policies/nominatim/
+- OSM 瓦片政策：https://operations.osmfoundation.org/policies/tiles/
+- OpenFreeMap：https://openfreemap.org/
+- Geoapify 定价：https://www.geoapify.com/pricing/
+- Frankfurter：https://frankfurter.dev/ 、https://frankfurter.dev/currencies/ 、https://frankfurter.dev/license/
+- ECB 参考汇率：https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html
+- ExchangeRate-API：https://www.exchangerate-api.com/docs/free 、https://www.exchangerate-api.com/terms
+- SARB 历史汇率：https://www.resbank.co.za/en/home/what-we-do/statistics/key-statistics/selected-historical-rates
+- Nager.Date：https://nagerholidays.com/Api 、https://github.com/nager/Nager.Date
+- date-holidays：https://github.com/commenthol/date-holidays
+- Calendarific：https://calendarific.com/pricing
+- IANA tz：https://www.iana.org/time-zones 、https://github.com/eggert/tz/blob/main/LICENSE
+- timezone-boundary-builder：https://github.com/evansiroky/timezone-boundary-builder
+- Wikidata 授权（未打开核对）：https://www.wikidata.org/wiki/Wikidata:Licensing
+
+Amadeus 相关来源见第 7 节正文链接。
