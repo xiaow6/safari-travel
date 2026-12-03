@@ -23,12 +23,22 @@ export interface Money {
   currency: string;
 }
 
-/** Optional quote detail a real supplier returns with each offer. */
+/**
+ * Where an offer's data comes from. Only "demo" (simulated inventory) exists
+ * today; a real supplier adds its own value (e.g. "amadeus") here. Interfaces
+ * should label anything with source "demo" as simulated data.
+ */
+export type OfferSource = "demo";
+
+/** Quote detail every offer carries, so a cart can refer back to it. */
 export interface SupplierQuoteInfo {
-  /** Supplier's identifier for this offer, needed to price or book it later. */
-  offerId?: string;
+  /** Identifier for this offer, needed to price or book it later. Stable for the same query and quote time. */
+  offerId: string;
+  /** ISO timestamp when the price was quoted. */
+  quotedAt: string;
   /** ISO timestamp after which the quoted price may no longer be honoured. */
-  quoteExpiresAt?: string;
+  quoteExpiresAt: string;
+  source: OfferSource;
   /** Price in the supplier's own currency, before conversion to ZAR. */
   supplierPrice?: Money;
 }
@@ -44,8 +54,13 @@ export interface FlightSearchQuery {
   /** Seats needed; offers with fewer seats available are excluded. */
   passengers: number;
   cabin: CabinClass;
-  /** ISO date (YYYY-MM-DD or full timestamp). Optional: the demo catalogue is date-independent. */
-  departureDate?: string;
+  /** Local departure date, YYYY-MM-DD (a full ISO timestamp is truncated to its date). */
+  departureDate: string;
+  /**
+   * Return date for a round-trip fare. Absent = one-way. The demo provider
+   * prices one-way fares only, so callers search each direction separately.
+   */
+  returnDate?: string;
 }
 
 export interface FlightOffer extends SupplierQuoteInfo {
@@ -53,14 +68,27 @@ export interface FlightOffer extends SupplierQuoteInfo {
   flightCode: string;
   from: string;
   to: string;
-  /** Local departure / arrival time, HH:MM 24h. */
+  /** Local departure / arrival time, HH:MM 24h (kept for existing screens). */
   depTime: string;
   arrTime: string;
+  /** Local departure and arrival dates, YYYY-MM-DD; the arrival can be a later day. */
+  departureDate: string;
+  arrivalDate: string;
+  /** Calendar days from departure date to arrival date (local), usually 0 or 1. */
+  arrivalDayOffset: number;
+  /** Full local times with offset, e.g. 2026-09-22T07:25:00+02:00. */
+  departureAt: string;
+  arrivalAt: string;
+  /** IANA time zones of the departure and arrival airports. */
+  departureTimeZone: string;
+  arrivalTimeZone: string;
   durationMinutes: number;
   classCabin: CabinClass;
   pricePerSeatZar: number;
   bbeeLevel?: BeeLevel;
   seatsAvailable: number;
+  /** Seats this offer is priced for. */
+  passengers: number;
   /** pricePerSeatZar × passengers. */
   totalForPaxZar: number;
   aircraft?: string;
@@ -76,10 +104,10 @@ export interface FlightSearchResult {
 export interface HotelSearchQuery {
   /** IATA city code or a city name the provider can resolve. */
   city: string;
-  nights: number;
+  /** Check-in and check-out dates, YYYY-MM-DD; check-out is after check-in. */
+  checkIn: string;
+  checkOut: string;
   rooms: number;
-  /** ISO date. Optional: the demo catalogue is date-independent. */
-  checkIn?: string;
 }
 
 export interface HotelOffer extends SupplierQuoteInfo {
@@ -96,8 +124,13 @@ export interface HotelOffer extends SupplierQuoteInfo {
   withinPolicy: boolean;
   /** perNightZar × nights × rooms. */
   totalForStayZar: number;
+  /** Nights between checkIn and checkOut. */
   nights: number;
   rooms: number;
+  checkIn: string;
+  checkOut: string;
+  /** IANA time zone of the hotel's city. */
+  timeZone: string;
 }
 
 export interface HotelSearchResult {
@@ -165,7 +198,15 @@ export interface InventoryProvider {
   readonly id: string;
   searchFlights(query: FlightSearchQuery): Promise<FlightSearchResult>;
   searchHotels(query: HotelSearchQuery): Promise<HotelSearchResult>;
+  /**
+   * The offer a previous search issued under `offerId`, as quoted then
+   * (including its original quotedAt / quoteExpiresAt); undefined if this
+   * provider never issued it. Callers check expiry themselves.
+   */
+  getOffer(offerId: string): Promise<OfferLookup | undefined>;
 }
+
+export type OfferLookup = { kind: "flight"; offer: FlightOffer } | { kind: "hotel"; offer: HotelOffer };
 
 /** Holds, confirms and cancels cart legs with a supplier. */
 export interface ReservationProvider {

@@ -13,8 +13,13 @@
 import { appendAudit, db, newId } from "../db/store";
 import { demoReference } from "./demo-reference";
 import { assertCartEditable } from "../pipeline/approval";
-import { getInventoryProvider, type CabinClass } from "../providers";
+import { approverForRole, type ApproverRole } from "../pipeline/approver-roles";
+import { ApprovalRoutingError } from "../org/approval-policy";
+import { getInventoryProvider, type CabinClass, type FlightOffer, type HotelOffer } from "../providers";
+import { checkOutAfter } from "../providers/demo/inventory";
 import { reserveBookings, settleTripPayment } from "../providers/fulfilment";
+import { sumZar, vatForBookingLeg } from "../tax/vat";
+import { businessNowMs, isoDate } from "../travel/time";
 import type {
   ApprovalFlow,
   CostCentre,
@@ -177,12 +182,14 @@ const searchFlights: ToolDef = {
     function: {
       name: "search_flights",
       description:
-        "Search the flight inventory for fares matching a route, cabin class, and required seat count. Returns fares sorted by AI-preferred ordering (BEE level, then price).",
+        "Search the flight inventory for one-way fares on a date, matching a route, cabin class, and required seat count. Returns dated fares sorted by AI-preferred ordering (BEE level, then price); each fare has an offerId to pass to propose_cart, plus quoteExpiresAt and source (\"demo\" = simulated).",
       parameters: {
         type: "object",
         properties: {
           from: { type: "string", description: "Origin airport IATA, e.g. JNB." },
           to: { type: "string", description: "Destination IATA, e.g. CPT." },
+          date: { type: "string", description: "Local departure date, YYYY-MM-DD (outbound: trip.startDate; return: trip.endDate)." },
+          returnDate: { type: "string", description: "Optional return date for a round-trip fare, YYYY-MM-DD. Omit to search one way." },
           paxCount: { type: "integer", description: "Number of seats needed.", default: 1 },
           cabin: {
             type: "string",
@@ -191,18 +198,20 @@ const searchFlights: ToolDef = {
             default: "eco",
           },
         },
-        required: ["from", "to"],
+        required: ["from", "to", "date"],
       },
     },
   },
   handler: async (args) => {
     const pax = Math.max(1, Number(args.paxCount ?? 1));
+    if (typeof args.date !== "string" || !args.date) return { error: "date_required" };
     const { offers } = await getInventoryProvider().searchFlights({
       origin: String(args.from),
       destination: String(args.to),
       passengers: pax,
       cabin: String(args.cabin ?? "eco") as CabinClass,
-      ...(typeof args.date === "string" ? { departureDate: args.date } : {}),
+      departureDate: isoDate(args.date, "date"),
+      ...(typeof args.returnDate === "string" && args.returnDate ? { returnDate: isoDate(args.returnDate, "returnDate") } : {}),
     });
     return { count: offers.length, fares: offers };
   },
@@ -213,22 +222,30 @@ const searchHotels: ToolDef = {
     type: "function",
     function: {
       name: "search_hotels",
-      description: "Search the lodging inventory for a city. Returns AI-preferred ranking.",
+      description: "Search the lodging inventory for a city and stay dates. Returns AI-preferred ranking; each hotel has an offerId to pass to propose_cart, plus quoteExpiresAt and source (\"demo\" = simulated).",
       parameters: {
         type: "object",
         properties: {
           city: { type: "string", description: "Airport-style IATA city code, e.g. CPT." },
-          nights: { type: "integer", description: "Number of nights.", default: 1 },
+          checkIn: { type: "string", description: "Check-in date, YYYY-MM-DD (usually trip.startDate)." },
+          checkOut: { type: "string", description: "Check-out date, YYYY-MM-DD (usually trip.endDate). Defaults to checkIn + nights." },
+          nights: { type: "integer", description: "Number of nights; only used when checkOut is omitted.", default: 1 },
           rooms: { type: "integer", description: "Number of rooms.", default: 1 },
         },
-        required: ["city"],
+        required: ["city", "checkIn"],
       },
     },
   },
   handler: async (args) => {
+    if (typeof args.checkIn !== "string" || !args.checkIn) return { error: "checkIn_required" };
+    const checkIn = isoDate(args.checkIn, "checkIn");
+    const checkOut = typeof args.checkOut === "string" && args.checkOut
+      ? isoDate(args.checkOut, "checkOut")
+      : checkOutAfter(checkIn, Number(args.nights ?? 1) || 1);
     const { offers } = await getInventoryProvider().searchHotels({
       city: String(args.city),
-      nights: Math.max(1, Number(args.nights ?? 1)),
+      checkIn,
+      checkOut,
       rooms: Math.max(1, Number(args.rooms ?? 1)),
     });
     return { count: offers.length, hotels: offers };
@@ -327,13 +344,13 @@ const routeApproval: ToolDef = {
     if (!traveller) return { error: "traveller_not_found" };
     const nextStep = flow.steps.find((s) => s.kind === "manager" || s.kind === "dept-head" || s.kind === "cfo");
     if (!nextStep) return { flow: flow.id, complete: true };
-    let approverId: string | undefined;
-    if (nextStep.kind === "manager") approverId = traveller.managerId;
-    else if (nextStep.kind === "dept-head") {
-      const peer = db.state.users.find((u) => u.department === traveller.department && u.tier >= 4);
-      approverId = peer?.id;
-    } else if (nextStep.kind === "cfo") {
-      approverId = "USR-mandla";
+    // Approvers come from the organisation's approval settings, never a fixed person.
+    let approverId: string;
+    try {
+      approverId = approverForRole(traveller, nextStep.kind as ApproverRole).id;
+    } catch (error) {
+      if (error instanceof ApprovalRoutingError) return { error: error.code, message: error.message };
+      throw error;
     }
     return {
       flow: flow.id,
@@ -390,7 +407,7 @@ const computeVatRecovery: ToolDef = {
     const tripId = String(args.tripId);
     const invs = db.state.vatInvoices.filter((v) => v.tripId === tripId);
     const valid = invs.filter((v) => v.sarsValid);
-    const totalVatZar = valid.reduce((s, v) => s + v.vatZar, 0);
+    const totalVatZar = sumZar(valid.map((v) => v.vatZar));
     return {
       validInvoiceCount: valid.length,
       invalidInvoiceCount: invs.length - valid.length,
@@ -551,12 +568,15 @@ const reserveGround: ToolDef = {
 };
 
 /**
- * propose_cart — used by the PLAN stage agent to write its AI-chosen
- * itinerary back to the trip BEFORE the human approves. Sets trip.bookings,
- * trip.totalZar, and the initial cap so the approval page shows a real route
- * and amount. Once a cap exists, re-quotes must preserve it for drift checks.
+ * propose_cart — used by the PLAN stage agent (and SEARCH when re-quoting) to
+ * write its chosen itinerary back to the trip BEFORE booking. Every flight and
+ * hotel must name an offerId returned by search_flights / search_hotels; the
+ * price, schedule and dates come from that offer, never from the caller.
+ * Expired or unknown offers are refused and the cart is left unchanged.
  *
- * Idempotent: calling twice replaces the previous proposal.
+ * Replaces the cart's flight and hotel legs; legs that search cannot quote
+ * (ground, visa) are kept as they are. Sets trip.totalZar and the initial cap;
+ * once a cap exists, re-quotes preserve it for drift checks.
  */
 const proposeCart: ToolDef = {
   schema: {
@@ -564,57 +584,34 @@ const proposeCart: ToolDef = {
     function: {
       name: "propose_cart",
       description:
-        "Write the AI-chosen cart (outbound flight, return flight, hotel, ground) back to the trip so the approver sees the real route and cost. Idempotent. Bookings get status='draft' until reserve_* runs at Book stage.",
+        "Write the chosen flights and hotel to the trip so the approver sees the real route and cost. Pass only offerId values returned by search_flights / search_hotels in this conversation; prices and times are taken from those offers. Replaces previous flight/hotel legs. Bookings stay 'draft' until the Book stage.",
       parameters: {
         type: "object",
         properties: {
           flights: {
             type: "array",
-            description: "1 or 2 flight legs (outbound + return). Empty if no flight needed.",
+            description: "1 or 2 flight offers (outbound + return), in travel order. Empty if no flight needed.",
             items: {
               type: "object",
               properties: {
-                vendor: { type: "string" },
-                flightCode: { type: "string", description: "PNR-like reference, e.g. CA694." },
-                from: { type: "string", description: "Origin IATA." },
-                to: { type: "string", description: "Destination IATA." },
-                depTime: { type: "string", description: "HH:MM 24h." },
-                arrTime: { type: "string" },
-                cabin: { type: "string", enum: ["eco", "premium-eco", "biz"] },
-                bbeeLevel: { type: "integer" },
-                amountZar: { type: "number", description: "Total for all pax for this leg." },
+                offerId: { type: "string", description: "offerId of a fare from search_flights." },
               },
-              required: ["vendor", "from", "to", "amountZar"],
+              required: ["offerId"],
             },
           },
           hotel: {
             type: "object",
-            description: "Hotel pick. Omit if same-day return (no overnight).",
+            description: "Hotel offer. Omit if same-day return (no overnight).",
             properties: {
-              vendor: { type: "string", description: "Hotel name." },
-              area: { type: "string" },
-              rooms: { type: "integer" },
-              nights: { type: "integer" },
-              rating: { type: "number" },
-              amountZar: { type: "number", description: "Total for all rooms x nights." },
+              offerId: { type: "string", description: "offerId of a hotel from search_hotels." },
             },
-            required: ["vendor", "amountZar"],
-          },
-          ground: {
-            type: "object",
-            description: "Ground transfer pick (Bolt corp etc.). Optional.",
-            properties: {
-              vendor: { type: "string" },
-              transfers: { type: "integer" },
-              amountZar: { type: "number" },
-            },
-            required: ["vendor", "amountZar"],
+            required: ["offerId"],
           },
         },
       },
     },
   },
-  handler: (args, ctx) => {
+  handler: async (args, ctx) => {
     const tripId = ctx?.tripId ?? (args.tripId as string | undefined);
     if (!tripId) return { error: "no_trip_context" };
     const trip = db.state.trips.find((t) => t.id === tripId);
@@ -622,59 +619,96 @@ const proposeCart: ToolDef = {
 
     assertCartEditable(trip);
 
+    const flightIds = (Array.isArray(args.flights) ? args.flights : []).map((f) => (f as Record<string, unknown>)?.offerId);
+    const hotelArg = args.hotel as Record<string, unknown> | null | undefined;
+    const hotelId = hotelArg ? hotelArg.offerId : undefined;
+    if (args.ground !== undefined) return { error: "ground_not_quotable", message: "Ground transport has no searchable offers; leave it out." };
+    if (flightIds.some((id) => typeof id !== "string" || !id) || (hotelArg && (typeof hotelId !== "string" || !hotelId))) {
+      return { error: "offer_id_required", message: "Each flight and hotel needs an offerId from search_flights / search_hotels." };
+    }
+
+    const inventory = getInventoryProvider();
+    const now = businessNowMs();
+    const resolve = async <K extends "flight" | "hotel">(offerId: string, kind: K) => {
+      const found = await inventory.getOffer(offerId);
+      if (!found || found.kind !== kind) return { error: "unknown_offer", offerId };
+      if (Date.parse(found.offer.quoteExpiresAt) <= now) return { error: "offer_expired", offerId, quoteExpiresAt: found.offer.quoteExpiresAt };
+      return { offer: found.offer as K extends "flight" ? FlightOffer : HotelOffer };
+    };
+
+    const ctxVat = { origin: trip.origin, destination: trip.destination };
     const bookings: Trip["bookings"] = [];
-    const flights = Array.isArray(args.flights) ? (args.flights as any[]) : [];
-    for (const f of flights) {
-      const amt = Number(f.amountZar);
-      if (!Number.isFinite(amt) || amt <= 0) continue;
+    for (const offerId of flightIds as string[]) {
+      const found = await resolve(offerId, "flight");
+      if ("error" in found) return found;
+      const f = found.offer;
+      const metadata = {
+        flightCode: f.flightCode,
+        from: f.from,
+        to: f.to,
+        date: f.departureDate,
+        depTime: f.depTime,
+        arrTime: f.arrTime,
+        arrivalDate: f.arrivalDate,
+        departureAt: f.departureAt,
+        arrivalAt: f.arrivalAt,
+        departureTimeZone: f.departureTimeZone,
+        arrivalTimeZone: f.arrivalTimeZone,
+        cabin: f.classCabin,
+        class: f.classCabin,
+        pax: f.passengers,
+        durationMinutes: f.durationMinutes,
+        arrivalDayOffset: f.arrivalDayOffset,
+        bee: f.bbeeLevel,
+        simulated: f.source === "demo",
+      };
+      const vat = vatForBookingLeg({ kind: "flight", amountZar: f.totalForPaxZar, metadata }, ctxVat);
       bookings.push({
         kind: "flight",
-        vendor: String(f.vendor ?? "Carrier"),
-        reference: f.flightCode ? String(f.flightCode) : undefined,
-        amountZar: Math.round(amt),
-        vatZar: Math.round(amt * 0.13),
+        vendor: f.carrier,
+        amountZar: f.totalForPaxZar,
+        vatZar: vat.vatZar,
+        vatCategory: vat.category,
         status: "draft",
-        metadata: {
-          from: f.from ? String(f.from) : undefined,
-          to: f.to ? String(f.to) : undefined,
-          depTime: f.depTime ? String(f.depTime) : undefined,
-          arrTime: f.arrTime ? String(f.arrTime) : undefined,
-          class: f.cabin ? String(f.cabin) : "eco",
-          bee: typeof f.bbeeLevel === "number" ? f.bbeeLevel : undefined,
-        },
+        offerId: f.offerId,
+        quotedAt: f.quotedAt,
+        quoteExpiresAt: f.quoteExpiresAt,
+        source: f.source,
+        metadata,
       });
     }
-    const hotel = (args.hotel as any) ?? null;
-    if (hotel && Number.isFinite(Number(hotel.amountZar)) && Number(hotel.amountZar) > 0) {
-      const amt = Math.round(Number(hotel.amountZar));
+    if (typeof hotelId === "string") {
+      const found = await resolve(hotelId, "hotel");
+      if ("error" in found) return found;
+      const h = found.offer;
+      const metadata = {
+        area: h.area,
+        city: h.city,
+        rooms: h.rooms,
+        nights: h.nights,
+        checkIn: h.checkIn,
+        checkOut: h.checkOut,
+        timeZone: h.timeZone,
+        rating: h.rating,
+        simulated: h.source === "demo",
+      };
+      const vat = vatForBookingLeg({ kind: "hotel", amountZar: h.totalForStayZar, metadata }, ctxVat);
       bookings.push({
         kind: "hotel",
-        vendor: String(hotel.vendor ?? "Hotel"),
-        amountZar: amt,
-        vatZar: Math.round(amt * 0.13),
+        vendor: h.name,
+        amountZar: h.totalForStayZar,
+        vatZar: vat.vatZar,
+        vatCategory: vat.category,
         status: "draft",
-        metadata: {
-          area: hotel.area ? String(hotel.area) : undefined,
-          rooms: typeof hotel.rooms === "number" ? hotel.rooms : 1,
-          nights: typeof hotel.nights === "number" ? hotel.nights : 1,
-          rating: typeof hotel.rating === "number" ? hotel.rating : undefined,
-        },
+        offerId: h.offerId,
+        quotedAt: h.quotedAt,
+        quoteExpiresAt: h.quoteExpiresAt,
+        source: h.source,
+        metadata,
       });
     }
-    const ground = (args.ground as any) ?? null;
-    if (ground && Number.isFinite(Number(ground.amountZar)) && Number(ground.amountZar) > 0) {
-      const amt = Math.round(Number(ground.amountZar));
-      bookings.push({
-        kind: "ground",
-        vendor: String(ground.vendor ?? "Ground"),
-        amountZar: amt,
-        vatZar: Math.round(amt * 0.13),
-        status: "draft",
-        metadata: {
-          transfers: typeof ground.transfers === "number" ? ground.transfers : undefined,
-        },
-      });
-    }
+    // Legs search cannot quote (ground, visa) stay as they were.
+    bookings.push(...trip.bookings.filter((b) => b.kind !== "flight" && b.kind !== "hotel"));
 
     trip.bookings = bookings;
     trip.totalZar = bookings.reduce((s, b) => s + b.amountZar, 0);
@@ -688,14 +722,19 @@ const proposeCart: ToolDef = {
       action: "trip:cart:proposed",
       subjectKind: "trip",
       subjectId: trip.id,
-      payload: { legCount: bookings.length, totalZar: trip.totalZar },
+      payload: {
+        legCount: bookings.length,
+        totalZar: trip.totalZar,
+        vatZar: sumZar(bookings.map((b) => b.vatZar)),
+        offers: bookings.filter((b) => b.offerId).map((b) => ({ kind: b.kind, offerId: b.offerId, quoteExpiresAt: b.quoteExpiresAt, source: b.source })),
+      },
     });
 
     return {
       tripId: trip.id,
       legCount: bookings.length,
       totalZar: trip.totalZar,
-      bookings: bookings.map((b) => ({ kind: b.kind, vendor: b.vendor, amountZar: b.amountZar })),
+      bookings: bookings.map((b) => ({ kind: b.kind, vendor: b.vendor, amountZar: b.amountZar, vatZar: b.vatZar, offerId: b.offerId, quoteExpiresAt: b.quoteExpiresAt, source: b.source })),
     };
   },
 };

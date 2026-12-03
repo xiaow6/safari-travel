@@ -24,7 +24,8 @@ export interface ScenarioFixture {
   /** Initiator user id (resolved by the runner). Defaults to USR-sipho if missing. */
   seedActorId?: string;
   /** Optional pre-seed for the draft Trip — bookings, destination, etc.
-   *  Useful when a scenario needs an existing trip in the DB (Pattern 06). */
+   *  Useful when a scenario needs an existing trip in the DB (Pattern 06).
+   *  Booking VAT is not seeded: startTrip derives it from lib/tax/vat.ts. */
   seedTrip?: Record<string, unknown>;
 }
 
@@ -41,8 +42,8 @@ const scenarioDefinitions: ScenarioFixture[] = [
     seedTrip: {
       destination: "Durban",
       bookings: [
-        { kind: "flight", vendor: "FlySafair", reference: "FA204", amountZar: 920, vatZar: 120, metadata: { dep: "06:00", from: "JNB", to: "DUR" } },
-        { kind: "flight", vendor: "FlySafair", reference: "FA245", amountZar: 920, vatZar: 120, metadata: { dep: "19:30", from: "DUR", to: "JNB" } },
+        { kind: "flight", vendor: "FlySafair", reference: "FA204", amountZar: 920, metadata: { dep: "06:00", from: "JNB", to: "DUR" } },
+        { kind: "flight", vendor: "FlySafair", reference: "FA245", amountZar: 920, metadata: { dep: "19:30", from: "DUR", to: "JNB" } },
       ],
     },
   },
@@ -58,10 +59,10 @@ const scenarioDefinitions: ScenarioFixture[] = [
     seedTrip: {
       destination: "Lagos",
       bookings: [
-        { kind: "flight", vendor: "SAA", reference: "SA60", amountZar: 29880, vatZar: 3897, metadata: { class: "biz" } },
-        { kind: "hotel", vendor: "Lagos Continental", amountZar: 8420, vatZar: 1098, metadata: { nights: 2 } },
-        { kind: "visa", vendor: "SA High Commission", amountZar: 1200, vatZar: 0, metadata: { expedite: true } },
-        { kind: "ground", vendor: "Bolt Corporate", amountZar: 1740, vatZar: 227, metadata: { transfers: 3 } },
+        { kind: "flight", vendor: "SAA", reference: "SA60", amountZar: 29880, metadata: { class: "biz" } },
+        { kind: "hotel", vendor: "Lagos Continental", amountZar: 8420, metadata: { nights: 2 } },
+        { kind: "visa", vendor: "SA High Commission", amountZar: 1200, metadata: { expedite: true } },
+        { kind: "ground", vendor: "Bolt Corporate", amountZar: 1740, metadata: { transfers: 3 } },
       ],
     },
   },
@@ -78,9 +79,9 @@ const scenarioDefinitions: ScenarioFixture[] = [
       destination: "Cape Town",
       paxCount: 5,
       bookings: [
-        { kind: "flight", vendor: "FlySafair", reference: "FA213/FA216", amountZar: 12420, vatZar: 1620, metadata: { pax: 5 } },
-        { kind: "hotel", vendor: "Radisson Red V&A", amountZar: 16080, vatZar: 2097, metadata: { rooms: 3, nights: 2 } },
-        { kind: "ground", vendor: "Bolt Corporate", amountZar: 1360, vatZar: 177, metadata: { transfers: 4 } },
+        { kind: "flight", vendor: "FlySafair", reference: "FA213/FA216", amountZar: 12420, metadata: { pax: 5 } },
+        { kind: "hotel", vendor: "Radisson Red V&A", amountZar: 16080, metadata: { rooms: 3, nights: 2 } },
+        { kind: "ground", vendor: "Bolt Corporate", amountZar: 1360, metadata: { transfers: 4 } },
       ],
     },
   },
@@ -97,9 +98,9 @@ const scenarioDefinitions: ScenarioFixture[] = [
       ownerId: "USR-mandla",
       travellerIds: ["USR-mandla"],
       bookings: [
-        { kind: "flight", vendor: "BA", reference: "BA54", amountZar: 78400, vatZar: 10226, metadata: { class: "biz" } },
-        { kind: "hotel", vendor: "Claridge's", amountZar: 37200, vatZar: 4854, metadata: { nights: 3 } },
-        { kind: "ground", vendor: "Heathrow Express", amountZar: 1800, vatZar: 235, metadata: { transfers: 2 } },
+        { kind: "flight", vendor: "BA", reference: "BA54", amountZar: 78400, metadata: { class: "biz" } },
+        { kind: "hotel", vendor: "Claridge's", amountZar: 37200, metadata: { nights: 3 } },
+        { kind: "ground", vendor: "Heathrow Express", amountZar: 1800, metadata: { transfers: 2 } },
       ],
     },
   },
@@ -115,8 +116,8 @@ const scenarioDefinitions: ScenarioFixture[] = [
     seedTrip: {
       destination: "Cape Town",
       bookings: [
-        { kind: "flight", vendor: "FlySafair", reference: "FA218", amountZar: 1480, vatZar: 193, metadata: { changeFor: "FA216" } },
-        { kind: "hotel", vendor: "Radisson Red V&A", amountZar: 5800, vatZar: 757, metadata: { extraNights: 2 } },
+        { kind: "flight", vendor: "FlySafair", reference: "FA218", amountZar: 1480, metadata: { changeFor: "FA216" } },
+        { kind: "hotel", vendor: "Radisson Red V&A", amountZar: 5800, metadata: { extraNights: 2 } },
       ],
     },
   },

@@ -9,6 +9,7 @@
 
 import { db } from "../lib/db/store";
 import { seed } from "../lib/seed/seed";
+import { ZA_VAT_STANDARD_RATE, vatIncluded } from "../lib/tax/vat";
 import { startTrip, advanceTrip } from "../lib/pipeline/runner";
 import { ensureSessions, runOcr, submitSession, sessionsForTrip } from "../lib/collect/sessions";
 
@@ -73,7 +74,7 @@ async function main() {
     return t;
   };
   const flight = (amt: number, held = false) => ({
-    kind: "flight", vendor: "FlySafair", amountZar: amt, vatZar: Math.round(amt * 0.13),
+    kind: "flight", vendor: "FlySafair", amountZar: amt, vatZar: vatIncluded(amt, ZA_VAT_STANDARD_RATE),
     status: held ? "held" : "draft", metadata: {},
     ...(held ? { reference: "PNR-TEST01", heldUntil: new Date(Date.now() - 60_000).toISOString() } : {}),
   });

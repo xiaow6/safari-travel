@@ -3,6 +3,8 @@ import { CITIES, resolveCity } from "../agents/inventory-gen";
 import { callTool } from "../agents/tools";
 import { db } from "../db/store";
 import { getDemoNow } from "../server/config";
+import { needsReservation } from "../providers/fulfilment";
+import { businessNowMs } from "../travel/time";
 import { approvalKind } from "./approval";
 import type { AiToolCall, Trip } from "../db/schema";
 import type { BriefParseResult, BriefTurn, ParsedBrief } from "./runner";
@@ -183,7 +185,7 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
       const cabin = /biz|business class|商务舱/i.test(trip.initialPrompt ?? "") ? "biz" : "eco";
       const flights: RecordValue[] = [];
       for (const [origin, target, date] of [[from, to, trip.startDate], [to, from, trip.endDate]]) {
-        const result = await invoke("search_flights", { from: origin, to: target, paxCount, cabin, date });
+        const result = await invoke("search_flights", { from: origin, to: target, paxCount, cabin, date: date.slice(0, 10) });
         const outbound = flights.length === 0;
         const minutes = (time: string) => Number(time.split(":")[0]) * 60 + Number(time.split(":")[1]);
         const fares = (result.fares ?? []).filter((fare: RecordValue) => {
@@ -209,55 +211,24 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
           };
           return { dsl: question, toolCalls };
         }
-        flights.push({
-          vendor: fare.carrier,
-          flightCode: fare.flightCode,
-          from: origin,
-          to: target,
-          date,
-          depTime: fare.depTime,
-          arrTime: fare.arrTime,
-          cabin,
-          pax: paxCount,
-          durationMinutes: fare.durationMinutes,
-          arrivalDayOffset: Math.max(0, Math.floor((minutes(fare.depTime) + Number(fare.durationMinutes)) / (24 * 60))),
-          simulated: true,
-          bbeeLevel: fare.bbeeLevel,
-          amountZar: fare.totalForPaxZar,
-        });
+        flights.push(fare);
       }
       const nights = Math.max(0, Math.round((Date.parse(trip.endDate) - Date.parse(trip.startDate)) / DAY));
       let hotel: RecordValue | undefined;
       if (nights > 0) {
         const rooms = paxCount;
-        const result = await invoke("search_hotels", { city: to, nights, rooms });
-        const pick = result.hotels?.[0];
-        if (!pick) throw new Error(`No demo hotels for ${to}.`);
-        hotel = { vendor: pick.name, area: pick.area, rooms, nights, rating: pick.rating, amountZar: pick.totalForStayZar };
+        const result = await invoke("search_hotels", { city: to, checkIn: trip.startDate.slice(0, 10), checkOut: trip.endDate.slice(0, 10), rooms });
+        hotel = result.hotels?.[0];
+        if (!hotel) throw new Error(`No demo hotels for ${to}.`);
       }
       const approvedCap = trip.approvedCapZar;
-      await invoke("propose_cart", { tripId: trip.id, flights, ...(hotel ? { hotel } : {}) });
-      trip.approvedCapZar = approvedCap;
-      // Keep the flight number separate from the reservation reference.
-      const flightLegs = trip.bookings.filter((b) => b.kind === "flight");
-      flightLegs.forEach((b, index) => {
-        const flight = flights[index];
-        b.metadata = {
-          ...b.metadata,
-          flightCode: flight.flightCode,
-          from: flight.from,
-          to: flight.to,
-          date: flight.date,
-          depTime: flight.depTime,
-          arrTime: flight.arrTime,
-          cabin: flight.cabin,
-          pax: flight.pax,
-          durationMinutes: flight.durationMinutes,
-          arrivalDayOffset: flight.arrivalDayOffset,
-          simulated: true,
-        };
-        b.reference = undefined;
+      // The cart takes prices, dates and schedules from the offers themselves.
+      await invoke("propose_cart", {
+        tripId: trip.id,
+        flights: flights.map((fare) => ({ offerId: fare.offerId })),
+        ...(hotel ? { hotel: { offerId: hotel.offerId } } : {}),
       });
+      trip.approvedCapZar = approvedCap;
     }
     narrative = say(`I prepared ${trip.travellerIds.length} traveller(s) to ${destination}, ${esc(trip.startDate.slice(0, 10))} → ${esc(trip.endDate.slice(0, 10))}. The estimate is ${total}, using simulated flights and hotels.`, `已为 ${trip.travellerIds.length} 位旅客准备前往${destination}的行程，${esc(trip.startDate.slice(0, 10))} 至 ${esc(trip.endDate.slice(0, 10))}，预计 ${total}。航班与酒店来自演示库存。`);
   } else if (stage.key === "self-confirm") {
@@ -273,7 +244,10 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
     narrative = `${trip.dynamicReapprovalDeltaZar ? say("The price changed and needs approval again. ", "价格变动，需要重新审批。") : ""}${verdict} ${say("Review", "请审核")} ${total}. ${say("Your approval is required before the simulated booking is confirmed.", "确认演示预订前，需要你作出审批决定。")}`;
     if (approvalKind(trip) === "dual") narrative += say(" Department approval sends this to the CFO; it does not reserve flights or make a payment.", " 部门批准后还需 CFO 审批；本次操作不会预订或付款。");
   } else if (stage.key === "search") {
-    narrative = say(`The selected demo inventory is available at ${total}. Review the cart before confirming.`, `所选演示库存可用，合计 ${total}。请确认购物车。`);
+    const requoted = await requoteExpiredOffers(trip, invoke);
+    narrative = requoted
+      ? say(`The earlier quotes expired, so the simulated inventory was quoted again; the cart is now ${total}. The approved amount is unchanged. Review the cart before confirming.`, `之前的报价已过期，已重新获取模拟库存报价，购物车合计 ${total}。已批准金额不变。请确认购物车。`)
+      : say(`The selected demo inventory is available at ${total}. Review the cart before confirming.`, `所选演示库存可用，合计 ${total}。请确认购物车。`);
   } else if (stage.key === "book") {
     narrative = say("Demo reservation references are ready. Continue to simulated payment.", "演示预订编号已生成，可以继续模拟付款。");
   } else if (stage.key === "pay") {
@@ -289,7 +263,8 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
     narrative = flagged.length ? say(`Please classify ${esc(flagged[0].vendor)} as a business or personal expense.`, `请确认 ${esc(flagged[0].vendor)} 属于商务支出还是个人支出。`) : say("All sample receipts have been reviewed.", "所有示例收据均已审核。");
   } else if (stage.key === "vat-batch") {
     const vat = await invoke("compute_vat_recovery", { tripId: trip.id });
-    narrative = say(`The sample VAT pack contains R ${vat.totalVatZar.toLocaleString("en-ZA")} of recoverable VAT across ${vat.validInvoiceCount} invoices. No tax filing has been submitted.`, `示例税务包包含 ${vat.validInvoiceCount} 张发票，可抵扣 VAT 合计 R ${vat.totalVatZar.toLocaleString("en-ZA")}。未提交真实税务申报。`);
+    const vatText = vat.totalVatZar.toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    narrative = say(`The sample VAT pack contains R ${vatText} of recoverable VAT across ${vat.validInvoiceCount} invoices. No tax filing has been submitted.`, `示例税务包包含 ${vat.validInvoiceCount} 张发票，可抵扣 VAT 合计 R ${vatText}。未提交真实税务申报。`);
   } else if (stage.key === "post-gl") {
     const ledger = await invoke("post_to_ledger", { tripId: trip.id });
     narrative = say(`Sample journal ${esc(ledger.journalEntry)} is recorded in the local audit log. Review the journal, then finish reconciliation.`, `示例凭证 ${esc(ledger.journalEntry)} 已记录到本地审计日志，请检查凭证后完成费用核对。`);
@@ -305,4 +280,39 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
     out.push(`<safiri:action call="${key}" subject="${esc(trip.id)}" label="${esc(op?.label ?? key)}"/>`);
   }
   return { dsl: out.join("\n"), toolCalls };
+}
+
+/**
+ * SEARCH: when any unreserved flight or hotel quote has lapsed, search the
+ * same flights and stay again and replace them with fresh offers. Keeps the
+ * same flight / hotel where it is still offered. The approved cap is never
+ * rewritten here; a dearer re-quote is caught by the runner's drift and
+ * re-approval checks. Returns true when it re-quoted.
+ */
+async function requoteExpiredOffers(trip: Trip, invoke: (fn: string, args: Record<string, unknown>) => Promise<RecordValue>): Promise<boolean> {
+  const now = businessNowMs();
+  const quoted = trip.bookings.filter((b) => (b.kind === "flight" || b.kind === "hotel") && b.offerId && needsReservation(b));
+  if (!quoted.some((b) => b.quoteExpiresAt && Date.parse(b.quoteExpiresAt) <= now)) return false;
+  const flights: Array<{ offerId: string }> = [];
+  let hotel: { offerId: string } | undefined;
+  for (const leg of trip.bookings) {
+    const m = leg.metadata as RecordValue;
+    if (leg.kind === "flight" && leg.offerId) {
+      const result = await invoke("search_flights", { from: m.from, to: m.to, paxCount: m.pax, cabin: m.cabin, date: String(m.date).slice(0, 10) });
+      const fares = (result.fares ?? []) as RecordValue[];
+      const fare = fares.find((f) => f.flightCode === m.flightCode) ?? fares[0];
+      if (!fare) throw new Error(`No demo flight on ${m.from} → ${m.to} to re-quote.`);
+      flights.push({ offerId: fare.offerId });
+    } else if (leg.kind === "hotel" && leg.offerId) {
+      const result = await invoke("search_hotels", { city: m.city, checkIn: m.checkIn, checkOut: m.checkOut, rooms: m.rooms });
+      const hotels = (result.hotels ?? []) as RecordValue[];
+      const pick = hotels.find((h) => h.name === leg.vendor) ?? hotels[0];
+      if (!pick) throw new Error(`No demo hotel in ${m.city} to re-quote.`);
+      hotel = { offerId: pick.offerId };
+    }
+  }
+  const approvedCap = trip.approvedCapZar;
+  await invoke("propose_cart", { tripId: trip.id, flights, ...(hotel ? { hotel } : {}) });
+  trip.approvedCapZar = approvedCap;
+  return true;
 }

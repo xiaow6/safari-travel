@@ -601,21 +601,174 @@ describe("Offline demo product flow", () => {
     }
   });
 
+  it("route_approval and pre-workflow approvals use the organisation's approval settings", async () => {
+    const { callTool } = await import("../lib/agents/tools");
+    const route = async (flowId: string, travellerId: string) =>
+      (await store.db.tx(() => callTool("route_approval", { flowId, travellerId }, { actorId: "test" }))).result as Record<string, unknown>;
+    assert.equal((await route("FLOW-manager", "USR-sipho")).approverId, "USR-tshabalala", "the direct manager");
+    assert.equal((await route("FLOW-international", "USR-mandla")).approverId, "USR-tshabalala",
+      "a traveller without a manager goes to the configured approver, as scenario 04's workflow does");
+    store.db.state.approvalFlows.push(
+      { id: "FLOW-test-cfo", orgId: store.db.state.organizations[0].id, version: "1", scope: "test", isLive: true, steps: [{ id: "c", kind: "cfo", slaMinutes: 60 }] } as never,
+      { id: "FLOW-test-head", orgId: store.db.state.organizations[0].id, version: "1", scope: "test", isLive: true, steps: [{ id: "d", kind: "dept-head", slaMinutes: 60 }] } as never,
+    );
+    assert.equal((await route("FLOW-test-cfo", "USR-sipho")).approverId, "USR-mandla");
+    assert.equal((await route("FLOW-test-head", "USR-sipho")).approverId, "USR-tshabalala");
+    const policy = store.db.state.organizations[0].approvalPolicy!;
+    policy.financeApproverId = "USR-finance";
+    assert.equal((await route("FLOW-test-cfo", "USR-sipho")).approverId, "USR-finance", "a changed setting is used, not a fixed person");
+    policy.financeApproverId = null as never;
+    assert.equal((await route("FLOW-test-cfo", "USR-sipho")).error, "approval_routing_unresolved", "an unset role is an error, not a default");
+
+    // A trip saved before approval workflows existed, whose manager has since left.
+    let trip = await startScenario("03");
+    await store.db.tx(() => { delete store.db.state.trips.find((item) => item.id === trip.id)!.approvalWorkflow; });
+    store.db.state.users.find((u) => u.id === "USR-tshabalala")!.deactivatedAt = "2026-09-01T00:00:00.000Z";
+    await rejectAdvance(trip, { opKey: "approve", actorId: "USR-tshabalala" }, 409);
+    const response = await advanceRoute.POST(request({ opKey: "approve", actorId: "USR-tshabalala" }), params(trip.id));
+    assert.match(JSON.stringify(await response.json()), /Approval routing failed/);
+    assertNotBooked(store.db.state.trips.find((item) => item.id === trip.id)!);
+  });
+
   it("a revised agent quote preserves the existing approval cap", async () => {
     const trip = await startScenario("01");
     const cap = trip.approvedCapZar;
     assert.ok(cap && cap > 0);
     const { callTool } = await import("../lib/agents/tools");
-    const newTotal = Math.ceil(cap * 1.3);
+    const before = structuredClone(store.db.state.trips.find((t) => t.id === trip.id));
+    const invented = await store.db.tx(() => callTool("propose_cart", {
+      flights: [{ vendor: "FlySafair", from: "JNB", to: "DUR", amountZar: 99 }],
+    }, { actorId: trip.ownerId, tripId: trip.id }));
+    assert.equal((invented.result as { error?: string }).error, "offer_id_required", "a caller cannot set its own price");
+    const unknown = await store.db.tx(() => callTool("propose_cart", {
+      flights: [{ offerId: "demo.fl.JNB.DUR.20260916.eco.1.FA999.q20260915T09" }],
+    }, { actorId: trip.ownerId, tripId: trip.id }));
+    assert.equal((unknown.result as { error?: string }).error, "unknown_offer", "only offers that search issued are accepted");
+    assert.deepEqual(store.db.state.trips.find((t) => t.id === trip.id), before, "refused proposals leave the cart unchanged");
+    // A dearer real offer: the same flight for three seats.
+    const search = await callTool("search_flights", { from: "JNB", to: "DUR", paxCount: 3, date: trip.startDate }, { actorId: trip.ownerId });
+    const fare = (search.result as { fares: Array<{ offerId: string; totalForPaxZar: number }> }).fares[0];
+    assert.ok(fare.totalForPaxZar > cap * 1.3);
     const result = await store.db.tx(() => callTool("propose_cart", {
-      flights: [{ vendor: "FlySafair", from: "JNB", to: "DUR", amountZar: newTotal }],
+      flights: [{ offerId: fare.offerId }],
     }, { actorId: trip.ownerId, tripId: trip.id }));
     assert.equal(result.ok, true);
     const updated = store.db.state.trips.find((t) => t.id === trip.id)!;
-    assert.equal(updated.totalZar, newTotal);
+    assert.equal(updated.totalZar, fare.totalForPaxZar, "the price comes from the offer");
+    assert.equal(updated.bookings[0].offerId, fare.offerId);
     assert.equal(updated.approvedCapZar, cap, "a higher proposal cannot raise its own approved budget");
     assert.equal(updated.paymentRecord, undefined);
     assert.equal(store.verifyAuditChain(), -1);
+  });
+
+  it("each scenario keeps its total and carries rule-based VAT and a simulated-data source", async () => {
+    const expected: Record<string, { total: number; vat: number[] }> = {
+      "01": { total: 1840, vat: [120, 120] },
+      "02": { total: 41240, vat: [0, 0, 0, 0] },
+      "03": { total: 29860, vat: [1620, 2097.39, 0] },
+      "04": { total: 117400, vat: [0, 0, 0] },
+      "05": { total: 7280, vat: [193.04, 756.52] },
+    };
+    for (const [id, { total, vat }] of Object.entries(expected)) {
+      const trip = await startScenario(id);
+      assert.equal(trip.totalZar, total, `scenario ${id} total is unchanged`);
+      assert.deepEqual(trip.bookings.map((b) => b.vatZar), vat, `scenario ${id} VAT per leg`);
+      for (const leg of trip.bookings) {
+        assert.equal(leg.source, "demo", "fixture legs are labelled as simulated");
+        assert.equal(leg.offerId, undefined, "fixture legs are not search offers");
+        assert.ok(leg.vatCategory);
+      }
+    }
+    const expense = await startScenario("06");
+    const receipts = store.db.state.receipts.filter((r) => r.tripId === expense.id);
+    assert.equal(expense.totalZar, 7730);
+    assert.deepEqual(receipts.map((r) => r.vatZar), [193.04, 0, 378.26, 168.26, 0, 9.91, 41.74, 0, 92.87, 7.04, 25.83, 0, 7.83]);
+  });
+
+  it("an expired quote is re-quoted before booking without rewriting the approved cap", async () => {
+    const previousDate = process.env.SAFIRI_DEMO_DATE;
+    try {
+      let trip = await tripResponse(await startRoute.POST(request({
+        prompt: "Book a trip from Johannesburg to Cape Town for 2 travellers from 2030-09-17 to 2030-09-19 for the FSCA review.",
+      })));
+      assert.equal(trip.stage, "approve");
+      const quoted = trip.bookings.filter((b) => b.kind === "flight" || b.kind === "hotel");
+      assert.equal(quoted.length, 3);
+      for (const leg of quoted) {
+        assert.equal(leg.source, "demo");
+        assert.ok(leg.offerId?.startsWith("demo."));
+        assert.equal(leg.quotedAt, "2026-09-15T09:00:00.000Z", "quotes use the demo business clock");
+        assert.equal(leg.quoteExpiresAt, "2026-09-16T09:00:00.000Z");
+      }
+      const flights = trip.bookings.filter((b) => b.kind === "flight");
+      assert.deepEqual(flights.map((b) => b.metadata.date), ["2030-09-17", "2030-09-19"], "searches use the trip's own dates");
+      assert.equal(flights[0].metadata.departureAt, `2030-09-17T${flights[0].metadata.depTime}:00+02:00`);
+      const hotel = trip.bookings.find((b) => b.kind === "hotel")!;
+      assert.deepEqual([hotel.metadata.checkIn, hotel.metadata.checkOut], ["2030-09-17", "2030-09-19"]);
+      const total = trip.totalZar;
+      const firstOffers = quoted.map((b) => b.offerId);
+
+      // The approval arrives two business days later, after the quotes lapsed.
+      process.env.SAFIRI_DEMO_DATE = "2026-09-17";
+      trip = await completeApproval(trip);
+      assert.equal(trip.stage, "distribute");
+      assert.equal(trip.approvedCapZar, total, "the cap is the amount the manager approved");
+      assert.equal(trip.totalZar, total, "the demo price is unchanged by the re-quote");
+      assert.equal(trip.paymentRecord?.chargedZar, total);
+      const requoted = trip.bookings.filter((b) => b.kind === "flight" || b.kind === "hotel");
+      for (const leg of requoted) {
+        assert.equal(leg.quotedAt, "2026-09-17T09:00:00.000Z", "legs carry the fresh quote");
+        assert.ok(!firstOffers.includes(leg.offerId), "each leg names a new offer");
+      }
+      const audit = store.db.state.auditLog.filter((e) => e.subjectId === trip.id);
+      const reserved = audit.find((e) => e.action === "booking:reserved");
+      assert.deepEqual((reserved?.payload as { legs: Array<{ offerId: string; source: string }> }).legs.map((l) => [l.offerId, l.source]),
+        requoted.map((b) => [b.offerId, "demo"]), "the booking audit names the fresh offers and their source");
+      assert.equal(audit.filter((e) => e.action === "payment:paid").length, 1);
+      assertStageOutputs(trip);
+    } finally {
+      if (previousDate === undefined) delete process.env.SAFIRI_DEMO_DATE;
+      else process.env.SAFIRI_DEMO_DATE = previousDate;
+    }
+  });
+
+  it("a quote that lapses before booking sends the cart back through search", async () => {
+    const previousDate = process.env.SAFIRI_DEMO_DATE;
+    try {
+      let trip = await tripResponse(await startRoute.POST(request({
+        prompt: "Book a trip from Johannesburg to Durban for 1 traveller from 2030-10-01 to 2030-10-02.",
+      })));
+      assert.equal(trip.stage, "approve");
+      // A distinctive approved amount, so any rewrite would show.
+      const cap = trip.totalZar + 500;
+      const approver = trip.approvalWorkflow!.steps.find((step) => step.key === "approve")!.actorId;
+      // Approved while the quote was valid and paused at the cart review.
+      await store.db.tx(() => {
+        const saved = store.db.state.trips.find((t) => t.id === trip.id)!;
+        saved.approvals.push({ stepId: "approve", round: 1, approverId: approver, decision: "approve", decidedAt: new Date().toISOString() });
+        saved.stage = "search";
+        saved.status = "approved";
+        saved.approvedCapZar = cap;
+      });
+      process.env.SAFIRI_DEMO_DATE = "2026-09-20";
+      trip = await advance(trip, "confirm-cart", trip.ownerId);
+      const audit = store.db.state.auditLog.filter((e) => e.subjectId === trip.id);
+      const reroute = audit.find((e) => e.action === "pipeline:quotes:expired-requote");
+      assert.ok(reroute, "entering Book with a lapsed quote reroutes to search");
+      assert.equal((reroute.payload as { expiredQuotes: unknown[] }).expiredQuotes.length, 3);
+      assert.equal(audit.some((e) => e.action === "booking:reserved"), false, "nothing is reserved on the expired quote");
+      assert.equal(trip.stage, "search", "the fresh cart differs from the approved amount, so the traveller confirms it again");
+      assert.ok(trip.bookings.every((b) => b.quotedAt === "2026-09-20T09:00:00.000Z" && !b.reference));
+      assert.equal(trip.approvedCapZar, cap, "re-quoting does not rewrite the approved cap");
+      trip = await advance(trip, "confirm-cart", trip.ownerId);
+      assert.equal(trip.stage, "distribute");
+      assert.equal(trip.approvedCapZar, cap);
+      assert.equal(trip.paymentRecord?.chargedZar, trip.totalZar);
+      assert.equal(trip.holdsExpired, undefined, "no hold had lapsed");
+    } finally {
+      if (previousDate === undefined) delete process.env.SAFIRI_DEMO_DATE;
+      else process.env.SAFIRI_DEMO_DATE = previousDate;
+    }
   });
 
   it("scenario 06: resolving a receipt twice and continuing creates one VAT claim", async () => {
@@ -888,6 +1041,63 @@ describe("Demo persistence across process restarts", () => {
     assert.equal(resumed.trip.approvals[1].stepId, "finance-approve");
     assert.equal(resumed.trip.paymentRecord.chargedZar, paused.trip.totalZar);
     assert.equal(resumed.payments, 1);
+    assert.equal(resumed.chain, -1);
+  });
+
+  it("loads and completes a saved trip whose cart predates offer, quote, source and VAT-rule fields", async () => {
+    const dataFile = join(temporaryDirectory, "legacy-cart.json");
+    const run = async (source: string, demoDate: string) => {
+      const { stdout } = await execFileAsync(process.execPath, ["--import", "tsx", "--eval", source], {
+        cwd: process.cwd(), env: { ...process.env, SAFIRI_DATA_FILE: dataFile, SAFIRI_DEMO_DATE: demoDate },
+        timeout: 15_000, maxBuffer: 1024 * 1024,
+      });
+      return JSON.parse(stdout.trim());
+    };
+    const saved = await run(`
+      (async () => {
+        const { ensureBooted } = require('./lib/server/bootstrap.ts');
+        const { db } = require('./lib/db/store.ts');
+        const { startTrip } = require('./lib/pipeline/runner.ts');
+        ensureBooted();
+        const trip = await db.tx(() => startTrip('Book a trip from Johannesburg to Cape Town for 2 travellers from 2030-09-17 to 2030-09-19.', { initiatorId: 'USR-sipho' }));
+        // Rewrite the cart into the shape older versions saved.
+        await db.tx(() => {
+          const t = db.state.trips.find(item => item.id === trip.id);
+          for (const leg of t.bookings) {
+            for (const key of ['offerId', 'quotedAt', 'quoteExpiresAt', 'source', 'vatCategory']) delete leg[key];
+            for (const key of ['arrivalDate', 'departureAt', 'arrivalAt', 'departureTimeZone', 'arrivalTimeZone', 'checkIn', 'checkOut', 'timeZone', 'city']) delete leg.metadata[key];
+            leg.vatZar = Math.round(leg.amountZar * 0.13);
+            if (leg.kind === 'flight') leg.reference = leg.metadata.flightCode;
+          }
+        });
+        await db.flush();
+        console.log(JSON.stringify({ trip: db.state.trips.find(item => item.id === trip.id) }));
+      })().catch(error => { console.error(error.message); process.exit(1); });
+    `, "2026-09-15");
+    assert.equal(saved.trip.stage, "approve");
+    assert.ok(saved.trip.bookings.every((leg: Record<string, unknown>) => !("offerId" in leg) && !("source" in leg)));
+    // Resumed much later: a legacy cart has no quote expiry, so it books as before.
+    const resumed = await run(`
+      (async () => {
+        const { ensureBooted } = require('./lib/server/bootstrap.ts');
+        const { db, verifyAuditChain } = require('./lib/db/store.ts');
+        const { advanceTrip } = require('./lib/pipeline/runner.ts');
+        ensureBooted();
+        let trip = db.state.trips.find(item => item.id === ${JSON.stringify(saved.trip.id)});
+        const approver = trip.approvalWorkflow.steps.find(step => step.key === 'approve').actorId;
+        trip = await db.tx(() => advanceTrip(trip.id, 'approve', { actorId: approver }));
+        trip = await db.tx(() => advanceTrip(trip.id, 'finish'));
+        const actions = db.state.auditLog.filter(item => item.subjectId === trip.id).map(item => item.action);
+        console.log(JSON.stringify({ trip, actions, chain: verifyAuditChain() }));
+      })().catch(error => { console.error(error.message); process.exit(1); });
+    `, "2026-09-25");
+    assert.equal(resumed.trip.stage, "done");
+    assert.equal(resumed.trip.status, "booked");
+    assert.equal(resumed.trip.paymentRecord.chargedZar, saved.trip.totalZar);
+    assert.deepEqual(resumed.trip.bookings.map((leg: { vatZar: number }) => leg.vatZar), saved.trip.bookings.map((leg: { vatZar: number }) => leg.vatZar),
+      "stored VAT on an existing record is not recomputed");
+    assert.equal(resumed.actions.includes("pipeline:quotes:expired-requote"), false);
+    assert.ok(resumed.actions.includes("booking:reserved"));
     assert.equal(resumed.chain, -1);
   });
 
