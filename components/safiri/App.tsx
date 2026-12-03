@@ -1,4 +1,3 @@
-// @ts-nocheck
 "use client";
 
 import { useEffect, useState } from "react";
@@ -18,7 +17,7 @@ import { Placeholder } from "./placeholder";
 
 const Inner = () => {
   const [nav, setNav] = useState("hub");
-  const [openTripId, setOpenTripId] = useState(null);
+  const [openTripId, setOpenTripId] = useState<string | null>(null);
   const [onbStage, setOnbStage] = useState("wizard");
 
   useEffect(() => {
@@ -37,13 +36,13 @@ const Inner = () => {
     return () => window.removeEventListener("hashchange", syncLocation);
   }, []);
 
-  const openLiveTrip = (tripId) => {
+  const openLiveTrip = (tripId: string) => {
     window.location.hash = `trip/${encodeURIComponent(tripId)}`;
     setOpenTripId(tripId);
     setNav("trip-stage");
   };
 
-  const navigate = (id) => {
+  const navigate = (id: string) => {
     window.location.hash = id;
     setOpenTripId(null);
     setNav(id);
@@ -59,7 +58,7 @@ const Inner = () => {
         if (onbStage === "people") return <PeopleImport onBack={() => setOnbStage("wizard")} onNext={() => setOnbStage("org")}/>;
         if (onbStage === "org") return <OrgInference onBack={() => setOnbStage("people")} onNext={() => setOnbStage("policy")}/>;
         if (onbStage === "policy") return <PolicyImporter onBack={() => setOnbStage("org")} onNext={() => setOnbStage("wizard")}/>;
-        return <OnboardingWizard onNav={(id) => {
+        return <OnboardingWizard onNav={(id: string) => {
           if (id === "onb-people") setOnbStage("people");
           else if (id === "onb-org") setOnbStage("org");
           else if (id === "onb-policy") setOnbStage("policy");

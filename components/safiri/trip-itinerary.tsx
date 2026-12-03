@@ -29,7 +29,7 @@ export function TripItinerary({ trip, operations = [], onAdvance, pending }: {
       <div className="section-label" style={{marginBottom: 12}}>Your confirmed itinerary</div>
       {trip.bookings.map((leg, i) => leg.kind === "flight" ? <FlightCard key={`flight-${i}`} leg={leg} travellers={names.length}/> : <div key={`${leg.kind}-${i}`} className="itinerary-leg">
         <Icon name={leg.kind === "hotel" ? "hotel" : "car"} size={18}/>
-        <div><strong>{leg.vendor}</strong><span>{leg.kind} {leg.metadata?.from ? `· ${leg.metadata.from} ${leg.metadata.roundTrip ? "↔" : "→"} ${leg.metadata.to}` : ""}{leg.metadata.roundTrip ? " · round trip" : ""}{leg.kind === "hotel" ? ` · ${leg.metadata?.nights || leg.metadata?.extraNights || 1} night(s)` : ""}</span></div>
+        <div><strong>{leg.vendor}</strong><span>{leg.kind.charAt(0).toUpperCase() + leg.kind.slice(1)} {leg.metadata?.from ? `· ${leg.metadata.from} ${leg.metadata.roundTrip ? "↔" : "→"} ${leg.metadata.to}` : ""}{leg.metadata.roundTrip ? " · round trip" : ""}{leg.kind === "hotel" ? ` · ${leg.metadata?.nights || leg.metadata?.extraNights || 1} night(s)` : ""}</span></div>
         <code>{leg.reference || "Pending"}</code><Rand amount={leg.amountZar}/>
       </div>)}
       <div className="itinerary-total"><span>Total · simulated company payment</span><strong className="mono"><Rand amount={trip.paymentRecord?.chargedZar ?? trip.totalZar}/></strong></div>
