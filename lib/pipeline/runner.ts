@@ -16,8 +16,9 @@ import { appendAudit, db, newId } from "../db/store";
 import { getGLM } from "../llm/glm";
 import { runAgentWith } from "../agents/runner";
 import { resolveCity } from "../agents/inventory-gen";
-import { demoReference } from "../agents/demo-reference";
 import { callTool } from "../agents/tools";
+import { reserveBookings, settleTripPayment } from "../providers/fulfilment";
+import { getTravelProvider } from "../providers";
 import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, hasGateApproval } from "./approval";
 import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
 import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
@@ -61,11 +62,6 @@ const REAPPROVAL_THRESHOLD = 0.05;
  *  human already signed off on that number. Any larger drift stops the
  *  cascade so the traveller confirms the *actual* itinerary once. */
 const CONFIRM_CART_SOFT_THRESHOLD = 0.005;
-
-/** PNR hold lifetime (PRD §12 Q4). Real Amadeus holds expire ~24h; if a trip
- *  sits at a human gate (re-approval, confirm-cart) past this, the held
- *  inventory is released and SEARCH re-quotes on resume. */
-const HOLD_TTL_MS = 24 * 60 * 60 * 1000;
 
 /* ============================================================ */
 /* Brief extraction — turns free-text prompt into structured     */
@@ -697,7 +693,7 @@ export async function advanceTrip(
 
   // Apply effects.
   for (const effect of op.effects) {
-    applyEffect(effect, { trip, op, stage, actorId, note: opts.note });
+    await applyEffect(effect, { trip, op, stage, actorId, note: opts.note });
   }
 
   // If a status change took us to a terminal state, we're done.
@@ -706,7 +702,7 @@ export async function advanceTrip(
     return trip;
   }
 
-  onEnterStage(trip);
+  await onEnterStage(trip);
 
   // Otherwise, run the AI for the NEW current stage.
   const nextStageKey: StageKey = (trip.stage ?? stage.nextStage) as StageKey;
@@ -734,12 +730,13 @@ export async function advanceTrip(
  * Side effects that fire when the trip enters a new stage. Currently:
  *   - PAY: if total exceeds approved cap by > 5%, reroute back to APPROVE
  *          with a dynamicReapprovalDeltaZar so the manager sees the diff.
- *   - BOOK: stamp every cart leg with a held-PNR + status="held". In real
- *           prod this would call reserve_* through the GDS; for the demo we
- *           generate stable simulated references so the BookingCart view
- *           has something to display.
+ *   - BOOK: reserve every unreserved cart leg through the travel provider
+ *           (lib/providers/fulfilment.ts — the same path reserve_* uses).
+ *           The demo provider returns stable simulated references and a
+ *           hold expiry; held inventory lapses per PRD §12 Q4 and SEARCH
+ *           re-quotes on resume.
  */
-function onEnterStage(trip: Trip) {
+async function onEnterStage(trip: Trip) {
   if (trip.stage === "pay" || trip.stage === "book") {
     const enteringPay = trip.stage === "pay";
     // PRD §12 Q4: before we'd charge, check the held inventory hasn't expired
@@ -780,20 +777,9 @@ function onEnterStage(trip: Trip) {
   }
 
   if (trip.stage === "book") {
-    assertBookingAuthorised(trip);
-    let assigned = 0;
-    for (const b of trip.bookings) {
-      if (!b.reference || b.status === "draft") {
-        if (b.kind === "flight" && b.reference && !b.metadata.flightCode) b.metadata.flightCode = b.reference;
-        const prefix = b.kind === "flight" ? "PNR" : b.kind === "hotel" ? "HTL" : "GRD";
-        b.reference = demoReference(prefix, trip.id, trip.bookings.indexOf(b), b.vendor, b.amountZar);
-        b.status = "held";
-        const heldAt = getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
-        b.heldUntil = new Date(heldAt + HOLD_TTL_MS).toISOString();
-        assigned += 1;
-      }
-    }
+    const assigned = (await reserveBookings(trip)).length;
     if (assigned > 0) {
+      const holdTtlMs = getTravelProvider().holdTtlMs;
       appendAudit({
         orgId: trip.orgId,
         actorId: "SYSTEM",
@@ -801,7 +787,7 @@ function onEnterStage(trip: Trip) {
         action: "pipeline:book:hold-references",
         subjectKind: "trip",
         subjectId: trip.id,
-        payload: { count: assigned, holdTtlHours: HOLD_TTL_MS / 3_600_000 },
+        payload: { count: assigned, holdTtlHours: holdTtlMs === undefined ? undefined : holdTtlMs / 3_600_000 },
       });
     }
   }
@@ -885,12 +871,12 @@ async function autoCascade(
     });
 
     for (const effect of op.effects) {
-      applyEffect(effect, { trip, op, stage, actorId, note: "auto-cascade" });
+      await applyEffect(effect, { trip, op, stage, actorId, note: "auto-cascade" });
     }
 
     if (trip.stage === "done" || trip.stage === "cancelled") break;
 
-    onEnterStage(trip);
+    await onEnterStage(trip);
 
     // onEnterStage may have rerouted us (e.g. pay→approve on reapproval).
     // In that case we stop — approve is a hard gate.
@@ -1059,7 +1045,7 @@ export async function runStageAI(
 /* effects                                                       */
 /* ============================================================ */
 
-function applyEffect(
+async function applyEffect(
   effect: EffectSpec,
   ctx: { trip: Trip; op: OperationSpec; stage: StageSpec; actorId: string; note?: string },
 ) {
@@ -1189,22 +1175,10 @@ function applyEffect(
     }
 
     case "set-payment": {
-      assertBookingAuthorised(trip);
-      // In AI mode, charge_card tool already wrote paymentRecord. In human
-      // mode, populate it here so the trip can complete without LLM tools.
-      if (effect.status === "paid" && !trip.paymentRecord) {
-        const sum = trip.bookings.reduce((s, b) => s + b.amountZar, 0);
-        trip.paymentRecord = {
-          chargedZar: sum,
-          cardLast4: "4242",
-          settledAt: new Date().toISOString(),
-          reference: demoReference("CHG", trip.id, sum),
-        };
-        // Promote bookings: draft|held → confirmed.
-        for (const b of trip.bookings) {
-          if (b.status !== "cancelled") b.status = "confirmed";
-        }
-      }
+      // Same payment path as the charge_card tool; it keeps an existing
+      // payment record, so a charge made earlier is never repeated.
+      if (effect.status === "paid") await settleTripPayment(trip);
+      else assertBookingAuthorised(trip);
       appendAudit({
         orgId: trip.orgId,
         actorId,

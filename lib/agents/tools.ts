@@ -11,9 +11,10 @@
  */
 
 import { appendAudit, db, newId } from "../db/store";
-import { generateFlights, generateHotels, resolveCity } from "./inventory-gen";
 import { demoReference } from "./demo-reference";
-import { assertBookingAuthorised, assertCartEditable } from "../pipeline/approval";
+import { assertCartEditable } from "../pipeline/approval";
+import { getTravelProvider, type CabinClass } from "../providers";
+import { reserveBookings, settleTripPayment } from "../providers/fulfilment";
 import type {
   ApprovalFlow,
   CostCentre,
@@ -170,37 +171,6 @@ const lookupCostCentre: ToolDef = {
 /* Travel inventory tools                                        */
 /* ============================================================ */
 
-interface FlightFare {
-  carrier: string;
-  flightCode: string;
-  from: string;
-  to: string;
-  depTime: string;
-  arrTime: string;
-  durationMinutes: number;
-  classCabin: "eco" | "premium-eco" | "biz";
-  pricePerSeatZar: number;
-  bbeeLevel: 1 | 2 | 3 | 4;
-  seatsAvailable: number;
-}
-
-const FLIGHT_INVENTORY: FlightFare[] = [
-  // JNB ↔ CPT — typical demo data.
-  { carrier: "FlySafair", flightCode: "FA213", from: "JNB", to: "CPT", depTime: "07:25", arrTime: "09:35", durationMinutes: 130, classCabin: "eco", pricePerSeatZar: 1290, bbeeLevel: 1, seatsAvailable: 12 },
-  { carrier: "FlySafair", flightCode: "FA216", from: "CPT", to: "JNB", depTime: "18:50", arrTime: "21:00", durationMinutes: 130, classCabin: "eco", pricePerSeatZar: 1194, bbeeLevel: 1, seatsAvailable: 14 },
-  { carrier: "Mango", flightCode: "JE173", from: "JNB", to: "CPT", depTime: "08:00", arrTime: "10:15", durationMinutes: 135, classCabin: "eco", pricePerSeatZar: 1380, bbeeLevel: 2, seatsAvailable: 6 },
-  { carrier: "Mango", flightCode: "JE176", from: "CPT", to: "JNB", depTime: "17:30", arrTime: "19:40", durationMinutes: 130, classCabin: "eco", pricePerSeatZar: 1300, bbeeLevel: 2, seatsAvailable: 9 },
-  { carrier: "SAA", flightCode: "SA325", from: "JNB", to: "CPT", depTime: "09:00", arrTime: "11:10", durationMinutes: 130, classCabin: "eco", pricePerSeatZar: 1620, bbeeLevel: 1, seatsAvailable: 18 },
-  { carrier: "SAA", flightCode: "SA346", from: "CPT", to: "JNB", depTime: "19:30", arrTime: "21:40", durationMinutes: 130, classCabin: "eco", pricePerSeatZar: 1500, bbeeLevel: 1, seatsAvailable: 22 },
-  // JNB ↔ DUR
-  { carrier: "FlySafair", flightCode: "FA204", from: "JNB", to: "DUR", depTime: "06:00", arrTime: "07:05", durationMinutes: 65, classCabin: "eco", pricePerSeatZar: 920, bbeeLevel: 1, seatsAvailable: 22 },
-  { carrier: "FlySafair", flightCode: "FA245", from: "DUR", to: "JNB", depTime: "19:30", arrTime: "20:35", durationMinutes: 65, classCabin: "eco", pricePerSeatZar: 920, bbeeLevel: 1, seatsAvailable: 18 },
-  // JNB ↔ LOS (regional biz)
-  { carrier: "SAA", flightCode: "SA60", from: "JNB", to: "LOS", depTime: "14:55", arrTime: "19:25", durationMinutes: 270, classCabin: "biz", pricePerSeatZar: 29880, bbeeLevel: 1, seatsAvailable: 6 },
-  { carrier: "SAA", flightCode: "SA61", from: "LOS", to: "JNB", depTime: "22:50", arrTime: "03:30", durationMinutes: 280, classCabin: "biz", pricePerSeatZar: 27500, bbeeLevel: 1, seatsAvailable: 4 },
-  { carrier: "Kenya Airways", flightCode: "KQ761", from: "JNB", to: "LOS", depTime: "08:30", arrTime: "16:40", durationMinutes: 490, classCabin: "eco", pricePerSeatZar: 11500, bbeeLevel: 3, seatsAvailable: 12 },
-];
-
 const searchFlights: ToolDef = {
   schema: {
     type: "function",
@@ -225,50 +195,18 @@ const searchFlights: ToolDef = {
       },
     },
   },
-  handler: (args) => {
-    const from = String(args.from);
-    const to = String(args.to);
+  handler: async (args) => {
     const pax = Math.max(1, Number(args.paxCount ?? 1));
-    const cabin = String(args.cabin ?? "eco") as "eco" | "premium-eco" | "biz";
-    // Try the curated catalog first (so seeded scenarios stay deterministic).
-    const fromUp = from.toUpperCase();
-    const toUp = to.toUpperCase();
-    const fixed = FLIGHT_INVENTORY.filter(
-      (f) => f.from === fromUp && f.to === toUp && f.classCabin === cabin && f.seatsAvailable >= pax,
-    ).sort((a, b) => a.bbeeLevel - b.bbeeLevel || a.pricePerSeatZar - b.pricePerSeatZar);
-    if (fixed.length > 0) {
-      return {
-        count: fixed.length,
-        fares: fixed.map((f) => ({ ...f, totalForPaxZar: f.pricePerSeatZar * pax })),
-      };
-    }
-    // Fallback: procedural generator. Works for any pair of known cities.
-    const generated = generateFlights({ from, to, paxCount: pax, cabin });
-    return {
-      count: generated.length,
-      fares: generated.map((f) => ({ ...f, totalForPaxZar: f.pricePerSeatZar * pax })),
-    };
+    const { offers } = await getTravelProvider().searchFlights({
+      origin: String(args.from),
+      destination: String(args.to),
+      passengers: pax,
+      cabin: String(args.cabin ?? "eco") as CabinClass,
+      ...(typeof args.date === "string" ? { departureDate: args.date } : {}),
+    });
+    return { count: offers.length, fares: offers };
   },
 };
-
-interface Hotel {
-  name: string;
-  area: string;
-  city: string;
-  perNightZar: number;
-  bbeeLevel: 1 | 2 | 3 | 4;
-  rating: number;
-  eskomBackup: boolean;
-  walkingMinutesToHub: number;
-}
-
-const HOTEL_INVENTORY: Hotel[] = [
-  { name: "Radisson Red V&A", area: "V&A Waterfront", city: "CPT", perNightZar: 2680, bbeeLevel: 1, rating: 4.6, eskomBackup: true, walkingMinutesToHub: 5 },
-  { name: "Protea Hotel Sea Point", area: "Sea Point", city: "CPT", perNightZar: 2120, bbeeLevel: 2, rating: 4.3, eskomBackup: true, walkingMinutesToHub: 28 },
-  { name: "The Westin Cape Town", area: "Foreshore", city: "CPT", perNightZar: 4280, bbeeLevel: 2, rating: 4.7, eskomBackup: true, walkingMinutesToHub: 12 },
-  { name: "Radisson Sandton", area: "Sandton", city: "JNB", perNightZar: 2900, bbeeLevel: 1, rating: 4.5, eskomBackup: true, walkingMinutesToHub: 4 },
-  { name: "Lagos Continental", area: "Victoria Island", city: "LOS", perNightZar: 4210, bbeeLevel: 3, rating: 4.4, eskomBackup: false, walkingMinutesToHub: 6 },
-];
 
 const searchHotels: ToolDef = {
   schema: {
@@ -287,36 +225,13 @@ const searchHotels: ToolDef = {
       },
     },
   },
-  handler: (args) => {
-    const cityRaw = String(args.city);
-    const cityUp = cityRaw.toUpperCase();
-    const nights = Math.max(1, Number(args.nights ?? 1));
-    const rooms = Math.max(1, Number(args.rooms ?? 1));
-    const fixed = HOTEL_INVENTORY.filter((h) => h.city === cityUp).sort(
-      (a, b) => a.bbeeLevel - b.bbeeLevel || a.perNightZar - b.perNightZar,
-    );
-    if (fixed.length > 0) {
-      return {
-        count: fixed.length,
-        hotels: fixed.map((h) => ({
-          ...h,
-          totalForStayZar: h.perNightZar * nights * rooms,
-          nights,
-          rooms,
-          withinPolicy: true,
-        })),
-      };
-    }
-    const generated = generateHotels({ city: cityRaw, nights, rooms });
-    return {
-      count: generated.length,
-      hotels: generated.map((h) => ({
-        ...h,
-        totalForStayZar: h.perNightZar * nights * rooms,
-        nights,
-        rooms,
-      })),
-    };
+  handler: async (args) => {
+    const { offers } = await getTravelProvider().searchHotels({
+      city: String(args.city),
+      nights: Math.max(1, Number(args.nights ?? 1)),
+      rooms: Math.max(1, Number(args.rooms ?? 1)),
+    });
+    return { count: offers.length, hotels: offers };
   },
 };
 
@@ -546,7 +461,8 @@ const createTrip: ToolDef = {
 };
 
 /* ============================================================ */
-/* Pipeline write tools — mock implementations of external APIs   */
+/* Pipeline write tools — reservation and payment go through       */
+/* lib/providers (demo provider today; never a real supplier).    */
 /* ============================================================ */
 
 /** Helper: locate a booking on a trip by kind + optional vendor match. */
@@ -554,6 +470,20 @@ function findBooking(trip: Trip, kind: string, vendor?: string) {
   return trip.bookings.find(
     (b) => b.kind === kind && (!vendor || b.vendor.toLowerCase().includes(vendor.toLowerCase())),
   );
+}
+
+/** Reserve one cart leg through the shared fulfilment path (approval check first). */
+async function reserveLeg(
+  args: Record<string, unknown>,
+  kind: "flight" | "hotel" | "ground",
+  vendor?: string,
+): Promise<{ error: string } | { reference: string; vendor: string; amountZar: number }> {
+  const trip = db.state.trips.find((t) => t.id === String(args.tripId));
+  if (!trip) return { error: "trip_not_found" };
+  const booking = findBooking(trip, kind, vendor);
+  await reserveBookings(trip, booking ? [booking] : []);
+  if (!booking?.reference) return { error: `no_${kind}_in_cart` };
+  return { reference: booking.reference, vendor: booking.vendor, amountZar: booking.amountZar };
 }
 
 const reserveFlight: ToolDef = {
@@ -573,15 +503,10 @@ const reserveFlight: ToolDef = {
       },
     },
   },
-  handler: (args) => {
-    const trip = db.state.trips.find((t) => t.id === String(args.tripId));
-    if (!trip) return { error: "trip_not_found" };
-    assertBookingAuthorised(trip);
-    const booking = findBooking(trip, "flight", args.vendor as string | undefined);
-    if (!booking) return { error: "no_flight_in_cart" };
-    booking.status = "held";
-    booking.reference = demoReference("PNR", trip.id, trip.bookings.indexOf(booking), booking.vendor, booking.amountZar);
-    return { pnr: booking.reference, vendor: booking.vendor, amountZar: booking.amountZar };
+  handler: async (args) => {
+    const leg = await reserveLeg(args, "flight", args.vendor as string | undefined);
+    if ("error" in leg) return leg;
+    return { pnr: leg.reference, vendor: leg.vendor, amountZar: leg.amountZar };
   },
 };
 
@@ -598,15 +523,10 @@ const reserveHotel: ToolDef = {
       },
     },
   },
-  handler: (args) => {
-    const trip = db.state.trips.find((t) => t.id === String(args.tripId));
-    if (!trip) return { error: "trip_not_found" };
-    assertBookingAuthorised(trip);
-    const booking = findBooking(trip, "hotel");
-    if (!booking) return { error: "no_hotel_in_cart" };
-    booking.status = "held";
-    booking.reference = demoReference("HTL", trip.id, trip.bookings.indexOf(booking), booking.vendor, booking.amountZar);
-    return { confirmation: booking.reference, vendor: booking.vendor, amountZar: booking.amountZar };
+  handler: async (args) => {
+    const leg = await reserveLeg(args, "hotel");
+    if ("error" in leg) return leg;
+    return { confirmation: leg.reference, vendor: leg.vendor, amountZar: leg.amountZar };
   },
 };
 
@@ -623,15 +543,10 @@ const reserveGround: ToolDef = {
       },
     },
   },
-  handler: (args) => {
-    const trip = db.state.trips.find((t) => t.id === String(args.tripId));
-    if (!trip) return { error: "trip_not_found" };
-    assertBookingAuthorised(trip);
-    const booking = findBooking(trip, "ground");
-    if (!booking) return { error: "no_ground_in_cart" };
-    booking.status = "held";
-    booking.reference = demoReference("GRD", trip.id, trip.bookings.indexOf(booking), booking.vendor, booking.amountZar);
-    return { voucher: booking.reference, vendor: booking.vendor, amountZar: booking.amountZar };
+  handler: async (args) => {
+    const leg = await reserveLeg(args, "ground");
+    if ("error" in leg) return leg;
+    return { voucher: leg.reference, vendor: leg.vendor, amountZar: leg.amountZar };
   },
 };
 
@@ -828,22 +743,11 @@ const chargeCard: ToolDef = {
       },
     },
   },
-  handler: (args) => {
+  handler: async (args) => {
     const trip = db.state.trips.find((t) => t.id === String(args.tripId));
     if (!trip) return { error: "trip_not_found" };
-    assertBookingAuthorised(trip);
-    const sum = trip.bookings.reduce((s, b) => s + b.amountZar, 0);
-    if (trip.paymentRecord) return { reference: trip.paymentRecord.reference, chargedZar: trip.paymentRecord.chargedZar };
-    const ref = demoReference("CHG", trip.id, sum);
-    trip.paymentRecord = {
-      chargedZar: sum,
-      cardLast4: "4242",
-      settledAt: new Date().toISOString(),
-      reference: ref,
-    };
-    // Promote all held bookings to confirmed.
-    for (const b of trip.bookings) if (b.status === "held") b.status = "confirmed";
-    return { reference: ref, chargedZar: sum };
+    const payment = await settleTripPayment(trip);
+    return { reference: payment.reference, chargedZar: payment.chargedZar };
   },
 };
 
