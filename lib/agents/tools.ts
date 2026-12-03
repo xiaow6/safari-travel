@@ -13,7 +13,7 @@
 import { appendAudit, db, newId } from "../db/store";
 import { demoReference } from "./demo-reference";
 import { assertCartEditable } from "../pipeline/approval";
-import { getTravelProvider, type CabinClass } from "../providers";
+import { getInventoryProvider, type CabinClass } from "../providers";
 import { reserveBookings, settleTripPayment } from "../providers/fulfilment";
 import type {
   ApprovalFlow,
@@ -197,7 +197,7 @@ const searchFlights: ToolDef = {
   },
   handler: async (args) => {
     const pax = Math.max(1, Number(args.paxCount ?? 1));
-    const { offers } = await getTravelProvider().searchFlights({
+    const { offers } = await getInventoryProvider().searchFlights({
       origin: String(args.from),
       destination: String(args.to),
       passengers: pax,
@@ -226,7 +226,7 @@ const searchHotels: ToolDef = {
     },
   },
   handler: async (args) => {
-    const { offers } = await getTravelProvider().searchHotels({
+    const { offers } = await getInventoryProvider().searchHotels({
       city: String(args.city),
       nights: Math.max(1, Number(args.nights ?? 1)),
       rooms: Math.max(1, Number(args.rooms ?? 1)),

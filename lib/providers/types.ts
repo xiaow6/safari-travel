@@ -2,7 +2,9 @@
  * External supplier boundary.
  *
  * Everything an inventory, booking or payment supplier would do sits behind
- * these two interfaces. The application only sees normalised offers whose
+ * three interfaces — InventoryProvider (search), ReservationProvider
+ * (hold/cancel) and PaymentProvider — each selected independently, so search
+ * can come from a different source than booking and payment. The application only sees normalised offers whose
  * prices are already in ZAR; supplier-specific detail travels in the optional
  * fields below so a real implementation can carry it without changing callers.
  *
@@ -154,13 +156,22 @@ export interface CancellationResult {
   refund?: Money;
 }
 
-export interface TravelProvider {
+/**
+ * Read-only inventory search. Separate from reservation so search can come
+ * from one source (e.g. an open data feed) while booking stays with another.
+ */
+export interface InventoryProvider {
   /** Short identifier, e.g. "demo". */
+  readonly id: string;
+  searchFlights(query: FlightSearchQuery): Promise<FlightSearchResult>;
+  searchHotels(query: HotelSearchQuery): Promise<HotelSearchResult>;
+}
+
+/** Holds, confirms and cancels cart legs with a supplier. */
+export interface ReservationProvider {
   readonly id: string;
   /** Nominal lifetime of a hold in milliseconds, when the provider has a fixed one. */
   readonly holdTtlMs?: number;
-  searchFlights(query: FlightSearchQuery): Promise<FlightSearchResult>;
-  searchHotels(query: HotelSearchQuery): Promise<HotelSearchResult>;
   reserve(request: ReservationRequest): Promise<ReservationResult>;
   cancel(request: CancellationRequest): Promise<CancellationResult>;
 }

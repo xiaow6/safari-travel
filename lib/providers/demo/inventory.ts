@@ -1,30 +1,20 @@
 /**
- * Demo travel provider: curated local catalogue, deterministic generated
- * inventory for other city pairs, and stable simulated references.
- * Makes no network requests and never contacts a real supplier.
+ * Demo inventory provider: curated local catalogue first, then deterministic
+ * generated inventory for other city pairs. Makes no network requests.
  */
 
 import { generateFlights, generateHotels } from "../../agents/inventory-gen";
-import { demoReference } from "../../agents/demo-reference";
-import { getDemoNow, getRuntimeMode } from "../../server/config";
 import type {
   BeeLevel,
   CabinClass,
-  CancellationRequest,
-  CancellationResult,
   FlightOffer,
   FlightSearchQuery,
   FlightSearchResult,
   HotelOffer,
   HotelSearchQuery,
   HotelSearchResult,
-  ReservationRequest,
-  ReservationResult,
-  TravelProvider,
+  InventoryProvider,
 } from "../types";
-
-/** Simulated holds last one business day. */
-export const DEMO_HOLD_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface CatalogueFare {
   carrier: string;
@@ -76,26 +66,9 @@ const HOTEL_CATALOGUE: CatalogueHotel[] = [
   { name: "Lagos Continental", area: "Victoria Island", city: "LOS", perNightZar: 4210, bbeeLevel: 3, rating: 4.4, eskomBackup: false, walkingMinutesToHub: 6 },
 ];
 
-/** Reference prefixes shown to users; anything not a flight or hotel is a ground voucher. */
-function referencePrefix(kind: ReservationRequest["kind"]): string {
-  return kind === "flight" ? "PNR" : kind === "hotel" ? "HTL" : "GRD";
-}
-
-/** Business clock: the fixed demo calendar in demo mode, wall time otherwise. */
-function businessNow(): number {
-  return getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
-}
-
-export interface DemoTravelProviderOptions {
-  /** Clock used to stamp hold expiry. Defaults to the business clock. */
-  now?: () => number;
-}
-
-export function createDemoTravelProvider(options: DemoTravelProviderOptions = {}): TravelProvider {
-  const now = options.now ?? businessNow;
+export function createDemoInventoryProvider(): InventoryProvider {
   return {
     id: "demo",
-    holdTtlMs: DEMO_HOLD_TTL_MS,
 
     async searchFlights(query: FlightSearchQuery): Promise<FlightSearchResult> {
       const pax = query.passengers;
@@ -139,18 +112,6 @@ export function createDemoTravelProvider(options: DemoTravelProviderOptions = {}
           rooms,
         })),
       };
-    },
-
-    async reserve(request: ReservationRequest): Promise<ReservationResult> {
-      return {
-        reference: demoReference(referencePrefix(request.kind), request.tripId, request.legIndex, request.vendor, request.amountZar),
-        status: "held",
-        holdExpiresAt: new Date(now() + DEMO_HOLD_TTL_MS).toISOString(),
-      };
-    },
-
-    async cancel(request: CancellationRequest): Promise<CancellationResult> {
-      return { reference: request.reference, status: "cancelled", cancelledAt: new Date().toISOString() };
     },
   };
 }

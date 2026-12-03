@@ -18,7 +18,7 @@ import { runAgentWith } from "../agents/runner";
 import { resolveCity } from "../agents/inventory-gen";
 import { callTool } from "../agents/tools";
 import { reserveBookings, settleTripPayment } from "../providers/fulfilment";
-import { getTravelProvider } from "../providers";
+import { getReservationProvider } from "../providers";
 import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, hasGateApproval } from "./approval";
 import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
 import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
@@ -779,7 +779,7 @@ async function onEnterStage(trip: Trip) {
   if (trip.stage === "book") {
     const assigned = (await reserveBookings(trip)).length;
     if (assigned > 0) {
-      const holdTtlMs = getTravelProvider().holdTtlMs;
+      const holdTtlMs = getReservationProvider().holdTtlMs;
       appendAudit({
         orgId: trip.orgId,
         actorId: "SYSTEM",

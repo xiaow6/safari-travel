@@ -9,7 +9,7 @@
 
 import type { BookingLeg, Trip } from "../db/schema";
 import { assertBookingAuthorised } from "../pipeline/approval";
-import { getPaymentProvider, getTravelProvider } from "./index";
+import { getPaymentProvider, getReservationProvider } from "./index";
 
 /** A leg needs a reservation until it carries a supplier reference beyond the draft stage. */
 export function needsReservation(leg: BookingLeg): boolean {
@@ -23,7 +23,7 @@ export function needsReservation(leg: BookingLeg): boolean {
  */
 export async function reserveBookings(trip: Trip, legs: readonly BookingLeg[] = trip.bookings): Promise<BookingLeg[]> {
   assertBookingAuthorised(trip);
-  const provider = getTravelProvider();
+  const provider = getReservationProvider();
   const reserved: BookingLeg[] = [];
   for (const leg of legs) {
     if (!needsReservation(leg)) continue;

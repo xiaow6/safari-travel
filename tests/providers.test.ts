@@ -1,7 +1,7 @@
 /**
  * Provider boundary unit tests.
  *
- * Covers the demo TravelProvider / PaymentProvider contracts and the shared
+ * Covers the demo InventoryProvider / ReservationProvider / PaymentProvider contracts and the shared
  * fulfilment path (lib/providers/fulfilment.ts) that both the agent tools and
  * the pipeline runner use. In-memory only: no store file, no network.
  */
@@ -15,7 +15,8 @@ process.env.SAFIRI_DATA_FILE = ":memory:";
 
 let providers: typeof import("../lib/providers");
 let fulfilment: typeof import("../lib/providers/fulfilment");
-let demoTravel: typeof import("../lib/providers/demo/travel");
+let demoInventory: typeof import("../lib/providers/demo/inventory");
+let demoReservation: typeof import("../lib/providers/demo/reservation");
 let demoPayment: typeof import("../lib/providers/demo/payment");
 let demoReference: typeof import("../lib/agents/demo-reference").demoReference;
 
@@ -29,7 +30,8 @@ before(async () => {
   };
   providers = await import("../lib/providers");
   fulfilment = await import("../lib/providers/fulfilment");
-  demoTravel = await import("../lib/providers/demo/travel");
+  demoInventory = await import("../lib/providers/demo/inventory");
+  demoReservation = await import("../lib/providers/demo/reservation");
   demoPayment = await import("../lib/providers/demo/payment");
   ({ demoReference } = await import("../lib/agents/demo-reference"));
 });
@@ -73,17 +75,43 @@ function trip(bookings: BookingLeg[], extra: Partial<Trip> = {}): Trip {
 
 describe("provider entry point", () => {
   it("returns the demo implementations, one instance each", () => {
-    const travel = providers.getTravelProvider();
+    const inventory = providers.getInventoryProvider();
+    const reservation = providers.getReservationProvider();
     const payment = providers.getPaymentProvider();
-    assert.equal(travel.id, "demo");
-    assert.equal(payment.id, "demo");
-    assert.equal(providers.getTravelProvider(), travel);
+    assert.deepEqual([inventory.id, reservation.id, payment.id], ["demo", "demo", "demo"]);
+    assert.equal(providers.getInventoryProvider(), inventory);
+    assert.equal(providers.getReservationProvider(), reservation);
     assert.equal(providers.getPaymentProvider(), payment);
+  });
+
+  it("selects search, reservation and payment as separate objects", () => {
+    const inventory: object = providers.getInventoryProvider();
+    const reservation: object = providers.getReservationProvider();
+    assert.notEqual(inventory, reservation);
+    assert.ok(!("reserve" in inventory), "search providers carry no booking capability");
+    assert.ok(!("searchFlights" in reservation), "reservation providers carry no search capability");
+  });
+
+  it("lets a read-only search source stand in without touching reservation or payment", async () => {
+    // A minimal search-only implementation, as an open-data source would be.
+    const openData: import("../lib/providers").InventoryProvider = {
+      id: "open-data-stub",
+      async searchFlights() {
+        return { offers: [{ carrier: "Test Air", flightCode: "TA1", from: "JNB", to: "CPT", depTime: "08:00", arrTime: "10:05",
+          durationMinutes: 125, classCabin: "eco", pricePerSeatZar: 1000, seatsAvailable: 9, totalForPaxZar: 1000,
+          offerId: "od-1", quoteExpiresAt: "2026-09-15T10:00:00.000Z", supplierPrice: { amount: 55, currency: "USD" } }] };
+      },
+      async searchHotels() { return { offers: [] }; },
+    };
+    const { offers } = await openData.searchFlights({ origin: "JNB", destination: "CPT", passengers: 1, cabin: "eco" });
+    assert.equal(offers[0].offerId, "od-1");
+    assert.equal(providers.getReservationProvider().id, "demo");
+    assert.equal(providers.getPaymentProvider().id, "demo");
   });
 });
 
-describe("demo TravelProvider · search", () => {
-  const travel = () => demoTravel.createDemoTravelProvider({ now: () => FIXED_NOW });
+describe("demo InventoryProvider", () => {
+  const travel = () => demoInventory.createDemoInventoryProvider();
 
   it("returns curated flights ordered by B-BBEE level then price, with pax totals", async () => {
     const { offers } = await travel().searchFlights({ origin: "jnb", destination: "cpt", passengers: 5, cabin: "eco" });
@@ -127,8 +155,8 @@ describe("demo TravelProvider · search", () => {
   });
 });
 
-describe("demo TravelProvider · reserve and cancel", () => {
-  const travel = () => demoTravel.createDemoTravelProvider({ now: () => FIXED_NOW });
+describe("demo ReservationProvider", () => {
+  const travel = () => demoReservation.createDemoReservationProvider({ now: () => FIXED_NOW });
   const request = (kind: BookingLeg["kind"], legIndex = 0) => ({
     tripId: "TRIP-1", legIndex, kind, vendor: "Vendor", amountZar: 1000,
     travellerIds: ["USR-test"], idempotencyKey: `k-${legIndex}`,
@@ -139,7 +167,7 @@ describe("demo TravelProvider · reserve and cancel", () => {
     assert.equal(result.status, "held");
     assert.equal(result.reference, demoReference("PNR", "TRIP-1", 0, "Vendor", 1000));
     assert.equal(result.holdExpiresAt, new Date(FIXED_NOW + DAY_MS).toISOString());
-    assert.equal(demoTravel.DEMO_HOLD_TTL_MS, DAY_MS);
+    assert.equal(demoReservation.DEMO_HOLD_TTL_MS, DAY_MS);
     assert.equal(travel().holdTtlMs, DAY_MS);
     assert.deepEqual(await travel().reserve(request("flight")), result, "repeating a reservation is reproducible");
   });
