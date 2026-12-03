@@ -22,7 +22,8 @@ import { getReservationProvider } from "../providers";
 import { vatForBookingLeg, vatForReceipt } from "../tax/vat";
 import { approverForRole } from "./approver-roles";
 import { requireTripOwner } from "../org/approval-policy";
-import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, hasGateApproval } from "./approval";
+import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, draftApprovalWorkflow, hasGateApproval, resolveRouteAtSubmission, resolveRouteForReapproval } from "./approval";
+import { ApprovalRoutingError, selfServiceCapFor } from "../org/approval-policy";
 import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
 import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
 import { personas, safiriDslPrimer } from "../agents/prompts";
@@ -367,7 +368,8 @@ export async function startTrip(
       ...(parseResult.status === "needs-clarification" ? [{ role: "assistant" as const, content: parseResult.question, at: new Date().toISOString() }] : []),
     ],
   };
-  if (pipeline === "booking") trip.approvalWorkflow = createApprovalWorkflow(trip);
+  // Only the requested kind is recorded now; approvers are resolved at submission.
+  if (pipeline === "booking") trip.approvalWorkflow = draftApprovalWorkflow(trip);
   else delete trip.approvalWorkflow;
   if (tripSeed.bookings) {
     trip.totalZar = trip.bookings.reduce((s, b) => s + b.amountZar, 0);
@@ -421,8 +423,10 @@ export async function startTrip(
           deterministic: opts.deterministic,
           strict: opts.strict,
         });
-      } catch {
-        /* leave trip at plan — soft fail */
+      } catch (error) {
+        // An unroutable trip is refused outright (409), as before; any other
+        // failure leaves the trip at plan — soft fail.
+        if (error instanceof ApprovalRoutingError) throw error;
       }
     }
   }
@@ -691,6 +695,9 @@ export async function advanceTrip(
       (trip.bookings.length === 0 || trip.bookings.some((b) => !Number.isFinite(b.amountZar) || b.amountZar <= 0))) {
     throw new Error("A valid, non-empty itinerary is required before booking or payment.");
   }
+  // The approval route and approvers are decided at submission, from the cart
+  // and the organisation's settings as they are now.
+  if (stageKey === "plan" && opKey === "confirm-plan") resolveRouteAtSubmission(trip, actorId);
   if (stageKey === "plan" && opKey === "confirm-plan" && approvalKind(trip) === "self") {
     await checkSelfServicePolicy(trip);
   }
@@ -767,8 +774,8 @@ async function onEnterStage(trip: Trip) {
     if (approved > 0 && delta > 0 && delta / approved > REAPPROVAL_THRESHOLD) {
       trip.dynamicReapprovalDeltaZar = delta;
       trip.rerouteFromPay = enteringPay;
-      if (approvalKind(trip) === "self") trip.approvalWorkflow = createApprovalWorkflow(trip, "single");
-      if (trip.approvalWorkflow) trip.approvalWorkflow.round = (trip.approvalWorkflow.round ?? 1) + 1;
+      // New round, with the route resolved again for the new amount.
+      resolveRouteForReapproval(trip);
       trip.stage = "approve";
       trip.status = "awaiting-approval";
       appendAudit({
@@ -1235,7 +1242,7 @@ async function applyEffect(
  * self-service allowance; the human still has a separate booking decision.
  */
 async function checkSelfServicePolicy(trip: Trip): Promise<boolean> {
-  const cap = trip.approvalWorkflow?.selfCapZar ?? 12_000;
+  const cap = selfServiceCapFor(trip);
   const total = trip.bookings.reduce((sum, booking) => sum + booking.amountZar, 0);
   const allEconomy = trip.bookings.filter((booking) => booking.kind === "flight").every((booking) => {
     const segments = Array.isArray(booking.metadata.segments) ? booking.metadata.segments as Array<Record<string, unknown>> : [];

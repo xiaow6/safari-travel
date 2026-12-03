@@ -1,16 +1,28 @@
-import { db } from "../db/store";
+import { appendAudit, db } from "../db/store";
 import type { Trip, TripApprovalWorkflow } from "../db/schema";
-import { resolveApprovalRoute } from "../org/approval-policy";
+import { ApprovalRoutingError, requireActiveMember, resolveApprovalRoute } from "../org/approval-policy";
 
 export function approvalKind(trip: Trip): TripApprovalWorkflow["kind"] {
   return trip.approvalWorkflow?.kind ?? "single";
 }
 
+type Workflow = TripApprovalWorkflow;
+type Step = Workflow["steps"][number];
+
 /**
- * Snapshot the approvers for a trip from the organisation's approval settings
- * and the traveller's manager. Trips keep this snapshot, so later setting
- * changes affect new routes only. Throws ApprovalRoutingError when an
- * approver cannot be resolved; there is no fallback person.
+ * A new booking trip records only the requested kind of approval; nobody is
+ * named until the trip is submitted (resolveRouteAtSubmission). Steps stay
+ * empty so no approver gains access to, or authority over, a draft.
+ */
+export function draftApprovalWorkflow(trip: Trip): TripApprovalWorkflow {
+  return { kind: approvalKind(trip), round: trip.approvalWorkflow?.round ?? 1, steps: [] };
+}
+
+/**
+ * Resolve the approvers for a trip from its current contents and the
+ * organisation's current approval settings. Keeps the trip's round. Throws
+ * ApprovalRoutingError when an approver cannot be resolved; there is no
+ * fallback person.
  */
 export function createApprovalWorkflow(trip: Trip, kind = approvalKind(trip)): TripApprovalWorkflow {
   const round = trip.approvalWorkflow?.round ?? 1;
@@ -22,6 +34,93 @@ export function createApprovalWorkflow(trip: Trip, kind = approvalKind(trip)): T
   return route.kind === "self"
     ? { kind: "self", round, selfCapZar: route.selfCapZar, steps }
     : { kind: route.kind, round, steps };
+}
+
+const routeSummary = (workflow: Workflow | undefined) => workflow
+  ? { kind: workflow.kind, round: workflow.round ?? 1, approvers: workflow.steps.map((step) => `${step.key}:${step.actorId}`) }
+  : null;
+
+/**
+ * Submission (plan → confirm-plan): the route and approvers are decided here,
+ * from the cart and settings as they are now. Trips saved before approval
+ * workflows existed keep their historical single-approval path.
+ */
+export function resolveRouteAtSubmission(trip: Trip, actorId: string): void {
+  if (!trip.approvalWorkflow) return;
+  const before = trip.approvalWorkflow;
+  trip.approvalWorkflow = createApprovalWorkflow(trip, approvalKind(trip));
+  appendAudit({
+    orgId: trip.orgId, actorId, actorKind: "human", action: "approval:route:resolved",
+    subjectKind: "trip", subjectId: trip.id,
+    payload: { requestedKind: before.kind, route: routeSummary(trip.approvalWorkflow), totalZar: cartTotal(trip), travellers: trip.travellerIds.length },
+  });
+}
+
+/**
+ * Price rise past tolerance: a new approval round on a route resolved again
+ * for the new amount (self-service becomes manager approval; a single
+ * approval may become two). The change is audited.
+ */
+export function resolveRouteForReapproval(trip: Trip): void {
+  if (!trip.approvalWorkflow) return;
+  const before = trip.approvalWorkflow;
+  const requested = before.kind === "self" ? "single" : before.kind;
+  const next = createApprovalWorkflow(trip, requested);
+  next.round = (before.round ?? 1) + 1;
+  trip.approvalWorkflow = next;
+  const from = routeSummary(before)!;
+  const to = routeSummary(next)!;
+  appendAudit({
+    orgId: trip.orgId, actorId: "SYSTEM", actorKind: "system", action: "approval:route:re-resolved",
+    subjectKind: "trip", subjectId: trip.id,
+    payload: { from, to, routeChanged: from.kind !== to.kind || from.approvers.join() !== to.approvers.join(), totalZar: cartTotal(trip) },
+  });
+}
+
+const cartTotal = (trip: Trip) => trip.bookings.reduce((sum, booking) => sum + booking.amountZar, 0);
+
+/**
+ * Expected route for display while a trip is still a draft. Never stored and
+ * never used to authorise anything: the route is decided at submission.
+ */
+export function previewApprovalRoute(trip: Trip): { kind: Workflow["kind"]; steps: Step[] } | { error: string; code: string } {
+  try {
+    const { kind, steps } = createApprovalWorkflow(trip, approvalKind(trip));
+    return { kind, steps };
+  } catch (error) {
+    if (error instanceof ApprovalRoutingError) return { error: error.message, code: error.code };
+    throw error;
+  }
+}
+
+/**
+ * Hand the current approval gate of a trip to another person (for example
+ * when the recorded approver has left). Must run inside db.tx. Throws
+ * ApprovalRoutingError (unusable person) or ReassignmentError (wrong state).
+ */
+export class ReassignmentError extends Error {
+  constructor(message: string, readonly code: string) { super(message); this.name = "ReassignmentError"; }
+}
+
+export function reassignCurrentApprover(trip: Trip, toUserId: string, adminId: string, reason: string): { from: string; to: string; stage: string; round: number } {
+  const step = trip.approvalWorkflow?.steps.find((candidate) => candidate.key === trip.stage);
+  if (!step || (step.key !== "approve" && step.key !== "finance-approve")) {
+    throw new ReassignmentError("This trip is not waiting for an approver's decision.", "not_awaiting_approval");
+  }
+  const target = requireActiveMember(trip.orgId, toUserId, "new approver");
+  if (target.id === trip.ownerId) throw new ReassignmentError("Nobody may approve their own trip.", "owner_cannot_approve");
+  if (target.id === step.actorId) throw new ReassignmentError("This person already holds the decision.", "same_approver");
+  const from = step.actorId;
+  step.actorId = target.id;
+  step.actorName = `${target.firstName} ${target.lastName}`;
+  const round = trip.approvalWorkflow!.round ?? 1;
+  trip.updatedAt = new Date().toISOString();
+  appendAudit({
+    orgId: trip.orgId, actorId: adminId, actorKind: "human", action: "admin:approval:reassign",
+    subjectKind: "trip", subjectId: trip.id,
+    payload: { stage: step.key, round, fromApproverId: from, toApproverId: target.id, reason },
+  });
+  return { from, to: target.id, stage: step.key, round };
 }
 
 export function currentApprovalActor(trip: Trip) {

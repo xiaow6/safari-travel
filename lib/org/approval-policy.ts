@@ -6,6 +6,7 @@
  */
 import { appendAudit, db } from "../db/store";
 import type { OrgApprovalPolicy, Organization, Trip, User } from "../db/schema";
+import { getAuthMode } from "../server/config";
 
 /** Thrown when a trip cannot be routed; the trip is not created or advanced. */
 export class ApprovalRoutingError extends Error {
@@ -90,8 +91,11 @@ function requirePolicy(orgId: string): OrgApprovalPolicy {
   return policy;
 }
 
-/** An approver must be an active person of the trip's organisation. */
-function requireApprover(orgId: string, userId: string | null | undefined, what: string): User {
+/**
+ * The one "is this a usable approver" check: an active person of `orgId`.
+ * Shared by route resolution, role lookup and reassignment.
+ */
+export function requireActiveMember(orgId: string, userId: string | null | undefined, what: string): User {
   if (!userId) throw new ApprovalRoutingError(`no ${what} is configured.`);
   const user = orgMember(orgId, userId);
   if (!user) throw new ApprovalRoutingError(`the ${what} (${userId}) is not a member of this organisation.`);
@@ -104,6 +108,31 @@ export function requireTripOwner(trip: Trip): User {
   if (!owner) throw new ApprovalRoutingError(`the traveller ${trip.ownerId} is not a member of this organisation.`);
   if (!isActive(owner)) throw new ApprovalRoutingError(`the traveller ${trip.ownerId} is deactivated.`);
   return owner;
+}
+
+export type ApproverRole = "manager" | "dept-head" | "cfo";
+
+/**
+ * Who holds an approval role for a traveller: the direct manager, or the
+ * configured approver for travellers without one; the department head
+ * configured for the traveller's department, else the organisation's; the
+ * configured finance approver. Used by route resolution, the route_approval
+ * tool and trips saved before approval workflows. Call inside db.tx (the
+ * policy may be backfilled).
+ */
+export function approverForRole(traveller: User, role: ApproverRole): User {
+  const policy = requirePolicy(traveller.orgId);
+  switch (role) {
+    case "manager":
+      return traveller.managerId
+        ? requireActiveMember(traveller.orgId, traveller.managerId, `manager of ${traveller.id}`)
+        : requireActiveMember(traveller.orgId, policy.noManagerApproverId, "approver for travellers without a manager");
+    case "dept-head":
+      return requireActiveMember(traveller.orgId, policy.departmentHeads[traveller.department] ?? policy.departmentHeadId,
+        `department head for ${traveller.department}`);
+    case "cfo":
+      return requireActiveMember(traveller.orgId, policy.financeApproverId, "finance approver");
+  }
 }
 
 export function dualApprovalTriggered(policy: OrgApprovalPolicy, trip: Trip): boolean {
@@ -119,7 +148,13 @@ export interface ResolvedRoute {
   steps: Array<{ key: "policy-auto" | "self-confirm" | "approve" | "finance-approve"; actorId: string; roleLabel: string }>;
 }
 
-/** Decide the route for a trip from the organisation's current settings. */
+/**
+ * Decide the route for a trip from its current contents and the
+ * organisation's current settings. A requested "single" becomes "dual" when
+ * a configured trigger matches. With real sign-in (SAFIRI_AUTH_MODE=required)
+ * nobody may be resolved as approver of their own trip; demonstration
+ * sign-in keeps the presentation behaviour.
+ */
 export function resolveApprovalRoute(trip: Trip, requested: "self" | "single" | "dual"): ResolvedRoute {
   const policy = requirePolicy(trip.orgId);
   const owner = requireTripOwner(trip);
@@ -133,20 +168,23 @@ export function resolveApprovalRoute(trip: Trip, requested: "self" | "single" | 
       ],
     };
   }
-  if (requested === "dual" || dualApprovalTriggered(policy, trip)) {
-    const headId = policy.departmentHeads[owner.department] ?? policy.departmentHeadId;
-    const head = requireApprover(trip.orgId, headId, `department head for ${owner.department}`);
-    const finance = requireApprover(trip.orgId, policy.financeApproverId, "finance approver");
-    return {
+  const route: ResolvedRoute = requested === "dual" || dualApprovalTriggered(policy, trip)
+    ? {
       kind: "dual",
       steps: [
-        { key: "approve", actorId: head.id, roleLabel: "Department head" },
-        { key: "finance-approve", actorId: finance.id, roleLabel: "CFO" },
+        { key: "approve", actorId: approverForRole(owner, "dept-head").id, roleLabel: "Department head" },
+        { key: "finance-approve", actorId: approverForRole(owner, "cfo").id, roleLabel: "CFO" },
       ],
-    };
+    }
+    : { kind: "single", steps: [{ key: "approve", actorId: approverForRole(owner, "manager").id, roleLabel: "Manager" }] };
+  if (getAuthMode() === "required") {
+    const own = route.steps.find((step) => step.actorId === owner.id);
+    if (own) throw new ApprovalRoutingError(`the ${own.roleLabel.toLowerCase()} resolved for this trip is the traveller ${owner.id}, and nobody may approve their own trip.`);
   }
-  const manager = owner.managerId
-    ? requireApprover(trip.orgId, owner.managerId, `manager of ${owner.id}`)
-    : requireApprover(trip.orgId, policy.noManagerApproverId, `approver for travellers without a manager`);
-  return { kind: "single", steps: [{ key: "approve", actorId: manager.id, roleLabel: "Manager" }] };
+  return route;
+}
+
+/** Self-service allowance for a trip: the one recorded on its route, else the organisation's. */
+export function selfServiceCapFor(trip: Trip): number {
+  return trip.approvalWorkflow?.selfCapZar ?? requirePolicy(trip.orgId).selfServiceCapZar;
 }

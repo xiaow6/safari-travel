@@ -29,6 +29,9 @@ let deactivateRoute: typeof import("../app/api/admin/users/[id]/deactivate/route
 let reactivateRoute: typeof import("../app/api/admin/users/[id]/reactivate/route");
 let inviteRoute: typeof import("../app/api/admin/users/[id]/invite/route");
 let policyRoute: typeof import("../app/api/admin/approval-policy/route");
+let reassignRoute: typeof import("../app/api/admin/trips/[id]/reassign/route");
+let tripRoute: typeof import("../app/api/trips/[id]/route");
+let clarifyRoute: typeof import("../app/api/trips/[id]/clarify/route");
 
 const originalFetch = globalThis.fetch;
 let networkCalls = 0;
@@ -71,6 +74,9 @@ before(async () => {
   reactivateRoute = await import("../app/api/admin/users/[id]/reactivate/route");
   inviteRoute = await import("../app/api/admin/users/[id]/invite/route");
   policyRoute = await import("../app/api/admin/approval-policy/route");
+  reassignRoute = await import("../app/api/admin/trips/[id]/reassign/route");
+  tripRoute = await import("../app/api/trips/[id]/route");
+  clarifyRoute = await import("../app/api/trips/[id]/clarify/route");
 });
 
 function person(id: string, orgId: string, role: User["role"], extra: Partial<User> = {}): User {
@@ -175,6 +181,7 @@ const api = {
   policy: async (cookie?: string) => read(await policyRoute.GET(request(undefined, { cookie }))),
   setPolicy: async (body: unknown, cookie?: string) => read(await policyRoute.PATCH(request(body, { cookie, method: "PATCH" }))),
   setPassword: async (body: unknown) => read(await setPasswordRoute.POST(request(body))),
+  reassign: async (tripId: string, body: unknown, cookie?: string) => read(await reassignRoute.POST(request(body, { cookie }), params(tripId))),
 };
 
 function tokenOf(inviteBody: Record<string, any>): string {
@@ -195,6 +202,7 @@ function everyAdminCall(cookie?: string): Array<[string, () => Promise<{ status:
     ["invite", () => api.invite("USR-sipho", cookie)],
     ["read approval policy", () => api.policy(cookie)],
     ["change approval policy", () => api.setPolicy({ selfServiceCapZar: 1 }, cookie)],
+    ["reassign approver", () => api.reassign("TRIP-x", { toUserId: "USR-naledi", reason: "cover" }, cookie)],
   ];
 }
 
@@ -606,5 +614,167 @@ describe("password setup links", () => {
     assert.doesNotMatch(audit, /scrypt\$|passwordHash|tokenHash/);
     const actions = store.db.state.auditLog.filter((entry) => entry.subjectId === "USR-sipho").map((entry) => entry.action);
     assert.ok(actions.includes("admin:user:invite") && actions.includes("auth:password-set"));
+  });
+});
+
+const stepsOf = (trip: Trip) => trip.approvalWorkflow!.steps.map((step) => `${step.key}:${step.actorId}`);
+const tripOf = (id: string) => store.db.state.trips.find((trip) => trip.id === id)!;
+
+describe("approval route is decided at submission", () => {
+  it("a draft names nobody; the detail view previews the route; submission resolves it from the settings at that moment", async () => {
+    const admin = await cookieFor(ADMIN);
+    const sipho = await cookieFor("USR-sipho");
+    const draft = await read(await startRoute.POST(request({ prompt: "明天去北京，当天返回。" }, { cookie: sipho })));
+    assert.equal(draft.status, 200, JSON.stringify(draft.body));
+    const trip = draft.body.trip as Trip;
+    assert.equal(trip.stage, "plan");
+    assert.deepEqual(trip.approvalWorkflow, { kind: "single", round: 1, steps: [] }, "no approver is fixed at creation");
+    // Lerato is the expected approver but holds no access to the draft.
+    assert.equal((await read(await tripRoute.GET(request(undefined, { cookie: await cookieFor("USR-tshabalala") }), params(trip.id)))).status, 404);
+    const detail = await read(await tripRoute.GET(request(undefined, { cookie: sipho }), params(trip.id)));
+    assert.deepEqual(detail.body.approvalPreview.steps.map((step: { actorId: string }) => step.actorId), ["USR-tshabalala"]);
+
+    // Settings change while the trip is a draft: submission uses the new ones.
+    assert.equal((await api.setPolicy({ dualApproval: { minTotalZar: 1 }, departmentHeads: { "Risk & Compliance": "USR-naledi" } }, admin)).status, 200);
+    const submitted = await read(await clarifyRoute.POST(request({ reply: "杭州" }, { cookie: sipho }), params(trip.id)));
+    assert.equal(submitted.status, 200, JSON.stringify(submitted.body));
+    const routed = submitted.body.trip as Trip;
+    assert.equal(routed.stage, "approve");
+    assert.deepEqual(stepsOf(routed), ["approve:USR-naledi", "finance-approve:USR-mandla"]);
+    const resolved = store.db.state.auditLog.findLast((entry) => entry.subjectId === trip.id && entry.action === "approval:route:resolved");
+    assert.deepEqual(resolved?.payload.route, { kind: "dual", round: 1, approvers: ["approve:USR-naledi", "finance-approve:USR-mandla"] });
+    assert.equal(resolved?.payload.requestedKind, "single");
+    const after = await read(await tripRoute.GET(request(undefined, { cookie: sipho }), params(trip.id)));
+    assert.equal(after.body.approvalPreview, undefined, "no preview once submitted");
+  });
+
+  it("amount and traveller-count triggers apply to newly submitted trips; trips already in approval keep their route", async () => {
+    const admin = await cookieFor(ADMIN);
+    const sipho = await cookieFor("USR-sipho");
+    const before = (await startScenario("03", sipho)).body.trip as Trip;
+    assert.deepEqual(stepsOf(before), ["approve:USR-tshabalala"]);
+    const group = before.travellerIds.length;
+    assert.ok(group >= 2, "scenario 03 is a group trip");
+
+    assert.equal((await api.setPolicy({ dualApproval: { minTravellers: group } }, admin)).status, 200);
+    const byCount = (await startScenario("03", sipho)).body.trip as Trip;
+    assert.deepEqual(stepsOf(byCount), ["approve:USR-tshabalala", "finance-approve:USR-mandla"]);
+    const solo = (await startScenario("05", sipho)).body.trip as Trip;
+    assert.equal(solo.approvalWorkflow!.kind, "single", "below the traveller trigger");
+    assert.deepEqual(stepsOf(tripOf(before.id)), ["approve:USR-tshabalala"], "in-flight trip unchanged");
+
+    const soloTotal = solo.bookings.reduce((sum, booking) => sum + booking.amountZar, 0);
+    assert.equal((await api.setPolicy({ dualApproval: { minTravellers: null, minTotalZar: soloTotal } }, admin)).status, 200);
+    assert.equal(((await startScenario("05", sipho)).body.trip as Trip).approvalWorkflow!.kind, "dual", "at the amount trigger");
+    assert.equal((await api.setPolicy({ dualApproval: { minTotalZar: soloTotal + 1 } }, admin)).status, 200);
+    assert.equal(((await startScenario("05", sipho)).body.trip as Trip).approvalWorkflow!.kind, "single", "below the amount trigger");
+    assert.equal(((await startScenario("01", sipho)).body.trip as Trip).approvalWorkflow!.kind, "self", "self-service is decided by its own allowance");
+    assert.equal(tripOf(solo.id).approvalWorkflow!.kind, "single");
+
+    // The earlier single-approval trip still completes with its recorded approver.
+    const approved = await advance(before.id, { opKey: "approve" }, await cookieFor("USR-tshabalala"));
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    assert.notEqual((approved.body.trip as Trip).stage, "finance-approve");
+  });
+
+  it("a price rise re-resolves the route for the new amount in a new round, and audits the change", async () => {
+    const admin = await cookieFor(ADMIN);
+    const sipho = await cookieFor("USR-sipho");
+    const trip = (await startScenario("05", sipho)).body.trip as Trip;
+    assert.deepEqual(stepsOf(trip), ["approve:USR-tshabalala"]);
+    const total = trip.bookings.reduce((sum, booking) => sum + booking.amountZar, 0);
+    // Approved earlier at well under today's cart, now waiting at search.
+    const stored = tripOf(trip.id);
+    stored.approvals.push({ stepId: "approve", round: 1, approverId: "USR-tshabalala", decision: "approve", decidedAt: new Date().toISOString() });
+    Object.assign(stored, { stage: "search", status: "approved", approvedCapZar: Math.round(total / 2) });
+    assert.equal((await api.setPolicy({ dualApproval: { minTotalZar: total } }, admin)).status, 200);
+
+    const rerouted = await advance(trip.id, { opKey: "confirm-cart" }, sipho);
+    assert.equal(rerouted.status, 200, JSON.stringify(rerouted.body));
+    const now = rerouted.body.trip as Trip;
+    assert.equal(now.stage, "approve");
+    assert.equal(now.approvalWorkflow!.round, 2);
+    assert.deepEqual(stepsOf(now), ["approve:USR-tshabalala", "finance-approve:USR-mandla"], "upgraded to two decisions");
+    const entry = store.db.state.auditLog.findLast((item) => item.subjectId === trip.id && item.action === "approval:route:re-resolved")!;
+    assert.deepEqual(entry.payload.from, { kind: "single", round: 1, approvers: ["approve:USR-tshabalala"] });
+    assert.deepEqual(entry.payload.to, { kind: "dual", round: 2, approvers: ["approve:USR-tshabalala", "finance-approve:USR-mandla"] });
+    assert.equal(entry.payload.routeChanged, true);
+
+    // Both decisions of the new round are needed; the round-1 approval does not count.
+    assert.equal((await advance(trip.id, { opKey: "approve" }, await cookieFor("USR-tshabalala"))).status, 200);
+    assert.equal(tripOf(trip.id).stage, "finance-approve");
+    assert.equal((await advance(trip.id, { opKey: "finance-approve" }, await cookieFor("USR-mandla"))).status, 200);
+  });
+
+  it("with real sign-in nobody is routed to approve their own trip; demonstration sign-in keeps the old behaviour", async () => {
+    // Lerato has no manager and is the configured approver for people without one.
+    const lerato = await cookieFor("USR-tshabalala");
+    const own = await startScenario("03", lerato);
+    assert.equal(own.status, 409);
+    assert.equal(own.body.code, "approval_routing_unresolved");
+    assert.match(own.body.error, /nobody may approve their own trip/);
+    // Two-step approval naming the CFO for her own trip is refused too.
+    const mandlaOwn = await startScenario("02", await cookieFor("USR-mandla"));
+    assert.equal(mandlaOwn.status, 409);
+
+    delete process.env.SAFIRI_AUTH_MODE;
+    const fixture = scenarios.find((scenario) => scenario.id === "03")!;
+    const demo = await read(await startRoute.POST(request({ prompt: fixture.seedPrompt, actorId: "USR-tshabalala", pipeline: "booking", tripSeed: structuredClone(fixture.seedTrip) })));
+    assert.equal(demo.status, 200);
+    assert.deepEqual(stepsOf(demo.body.trip as Trip), ["approve:USR-tshabalala"]);
+  });
+});
+
+describe("reassigning a pending approval", () => {
+  it("hands the current gate to another person: the previous approver can no longer decide, the new one can", async () => {
+    const admin = await cookieFor(ADMIN);
+    const trip = (await startScenario("02", await cookieFor("USR-sipho"))).body.trip as Trip;
+    const deactivated = await api.deactivate("USR-tshabalala", admin);
+    assert.deepEqual(deactivated.body.warnings.pendingApprovals, [trip.id]);
+    await api.reactivate("USR-tshabalala", admin);
+
+    const moved = await api.reassign(trip.id, { toUserId: "USR-naledi", reason: "Lerato is on leave", expectedStage: "approve" }, admin);
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.deepEqual({ from: moved.body.from, to: moved.body.to, stage: moved.body.stage, round: moved.body.round },
+      { from: "USR-tshabalala", to: "USR-naledi", stage: "approve", round: 1 });
+    assert.deepEqual(stepsOf(tripOf(trip.id)), ["approve:USR-naledi", "finance-approve:USR-mandla"]);
+    const entry = store.db.state.auditLog.at(-1)!;
+    assert.equal(entry.action, "admin:approval:reassign");
+    assert.equal(entry.actorId, ADMIN);
+    assert.deepEqual(entry.payload, { stage: "approve", round: 1, fromApproverId: "USR-tshabalala", toApproverId: "USR-naledi", reason: "Lerato is on leave" });
+
+    const old = await advance(trip.id, { opKey: "approve" }, await cookieFor("USR-tshabalala"));
+    assert.equal(old.status, 404, "the previous approver no longer holds or sees the decision");
+    assert.equal(tripOf(trip.id).stage, "approve");
+    assert.equal((await advance(trip.id, { opKey: "approve" }, await cookieFor("USR-naledi"))).status, 200);
+    // The second gate can be reassigned too.
+    assert.equal((await api.reassign(trip.id, { toUserId: "USR-finance", reason: "CFO travelling" }, admin)).status, 200);
+    assert.equal((await advance(trip.id, { opKey: "finance-approve" }, await cookieFor("USR-mandla"))).status, 404);
+    const done = await advance(trip.id, { opKey: "finance-approve" }, await cookieFor("USR-finance"));
+    assert.equal(done.status, 200);
+    assert.deepEqual((done.body.trip as Trip).approvals.map((item) => item.approverId), ["USR-naledi", "USR-finance"]);
+    assert.equal((await api.reassign(trip.id, { toUserId: "USR-naledi", reason: "late" }, admin)).status, 409, "no gate is waiting any more");
+  });
+
+  it("refuses the owner, unusable people, stale or foreign trips and bad input", async () => {
+    const admin = await cookieFor(ADMIN);
+    const trip = (await startScenario("03", await cookieFor("USR-sipho"))).body.trip as Trip;
+    const owner = await api.reassign(trip.id, { toUserId: "USR-sipho", reason: "x" }, admin);
+    assert.equal(owner.status, 400);
+    assert.equal(owner.body.code, "owner_cannot_approve");
+    assert.equal((await api.reassign(trip.id, { toUserId: "USR-tshabalala", reason: "x" }, admin)).body.code, "same_approver");
+    await api.deactivate("USR-naledi", admin);
+    for (const toUserId of ["USR-naledi", OTHER_USER, "USR-nobody"]) {
+      const result = await api.reassign(trip.id, { toUserId, reason: "x" }, admin);
+      assert.equal(result.status, 400, toUserId);
+      assert.equal(result.body.field, "toUserId");
+    }
+    for (const body of [{ toUserId: "USR-mandla" }, { toUserId: "USR-mandla", reason: "" }, { toUserId: 5, reason: "x" }, { toUserId: "USR-mandla", reason: "x", actorId: ADMIN }]) {
+      assert.equal((await api.reassign(trip.id, body, admin)).status, 400, JSON.stringify(body));
+    }
+    assert.equal((await api.reassign(trip.id, { toUserId: "USR-mandla", reason: "x", expectedStage: "finance-approve" }, admin)).status, 409, "stale screen");
+    assert.equal((await api.reassign("TRIP-missing", { toUserId: "USR-mandla", reason: "x" }, admin)).status, 404);
+    assert.equal((await api.reassign(trip.id, { toUserId: OTHER_ADMIN, reason: "x" }, await cookieFor(OTHER_ADMIN))).status, 404, "other organisation's trip");
+    assert.deepEqual(stepsOf(tripOf(trip.id)), ["approve:USR-tshabalala"], "nothing changed");
   });
 });
