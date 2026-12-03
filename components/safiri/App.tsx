@@ -4,7 +4,11 @@ import { useEffect, useState } from "react";
 import { ThemeProvider } from "./atoms";
 import { Shell } from "./shell";
 import { DemoProvider } from "./demo-context";
-import { AuthProvider } from "./auth-context";
+import { AuthProvider, useAuth } from "./auth-context";
+import { AdminUsersPage } from "./admin-users";
+import { AdminPolicyPage } from "./admin-policy";
+import { PageHeader } from "./page-chrome";
+import { Icon } from "./atoms";
 import { Blueprint } from "./blueprint";
 import { AIHub } from "./hub";
 import { LiveTripStage } from "./live-trip-stage";
@@ -20,6 +24,8 @@ const Inner = () => {
   const [nav, setNav] = useState("hub");
   const [openTripId, setOpenTripId] = useState<string | null>(null);
   const [onbStage, setOnbStage] = useState("wizard");
+  const { sessionRequired, user } = useAuth();
+  const isAdmin = sessionRequired && user?.role === "admin";
 
   useEffect(() => {
     const syncLocation = () => {
@@ -53,7 +59,10 @@ const Inner = () => {
     if (nav === "trip-stage" && openTripId) {
       return <LiveTripStage tripId={openTripId} onBack={() => navigate("hub")} onOpenTrip={openLiveTrip}/>;
     }
+    if (nav.startsWith("admin-") && !isAdmin) return <AdminOnly/>;
     switch (nav) {
+      case "admin-users":  return <AdminUsersPage onNavigate={navigate}/>;
+      case "admin-policy": return <AdminPolicyPage/>;
       case "blueprint":    return <Blueprint/>;
       case "onboarding":
         if (onbStage === "people") return <PeopleImport onBack={() => setOnbStage("wizard")} onNext={() => setOnbStage("org")}/>;
@@ -86,6 +95,18 @@ const Inner = () => {
     </Shell>
   );
 };
+
+const AdminOnly = () => (
+  <div className="page">
+    <PageHeader section="Administration" title="Administration"/>
+    <div className="page-scroll"><div className="page-content">
+      <div className="access-note" data-testid="no-access">
+        <Icon name="lock" size={14}/>
+        <div><strong>Administrators only.</strong> Administration is available when sign-in is required and you are signed in as an administrator.</div>
+      </div>
+    </div></div>
+  </div>
+);
 
 export const App = () => (
   <ThemeProvider>

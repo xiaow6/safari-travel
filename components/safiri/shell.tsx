@@ -39,6 +39,13 @@ export const Shell = ({
         { id: "expenses", icon: "receipt", label: "Expenses" },
       ],
     },
+    ...(sessionRequired && user?.role === "admin" ? [{
+      label: "Administration",
+      items: [
+        { id: "admin-users", icon: "users", label: "Users" },
+        { id: "admin-policy", icon: "workflow", label: "Approval policy" },
+      ],
+    }] : []),
     ...(showReference ? [{
       label: "Design reference · preview only",
       items: [

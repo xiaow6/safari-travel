@@ -22,11 +22,11 @@
  * The human pane never waits for AI; the AI never blocks the human.
  */
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Chip, Icon, Rand, RunDot } from "./atoms";
 import { SafiriDSLRenderer } from "./dsl-renderer";
 import { STAGE_VIEWS } from "./stage-views";
-import { apiJson, useDemoConfig, NO_ACCESS_MESSAGE } from "./demo-context";
+import { apiJson, friendlyConflict, useDemoConfig, NO_ACCESS_MESSAGE } from "./demo-context";
 import { useAuth } from "./auth-context";
 import { TripItinerary } from "./trip-itinerary";
 import { ApprovalRoute } from "./approval-route";
@@ -46,6 +46,11 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   const [trip, setTrip] = useState<LiveTrip | null>(null);
   const [stages, setStages] = useState<StageMap | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+  // Action errors render at the top of the stage; bring them into view.
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [error]);
   const [pending, setPending] = useState(false);
   const [pendingOpKey, setPendingOpKey] = useState<string | null>(null);
   const [agentCollapsed, setAgentCollapsed] = useState(false);
@@ -106,7 +111,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
       if (r.status === 403) {
         const reviewer = currentReviewer(trip);
         setError(/actor not allowed/i.test(j.error ?? "") && reviewer ? `Only ${reviewer.actorName} (${reviewer.roleLabel}) can make this decision.` : NO_ACCESS_MESSAGE);
-      } else if (!r.ok) setError(j.error || `HTTP ${r.status}`);
+      } else if (!r.ok) setError((r.status === 409 && friendlyConflict(j.code)) || j.error || `HTTP ${r.status}`);
       else if (j.trip) {
         const fresh = await apiJson(`/api/trips/${trip.id}`);
         setTrip(fresh.trip);
@@ -306,7 +311,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
         <div data-testid="human-pane" className={"trip-human-pane" + (wide ? " is-wide" : "")}>
           <div style={{maxWidth: wide ? "none" : 900, margin: "0 auto"}}>
             {error && (
-              <div role="alert" style={{
+              <div role="alert" ref={errorRef} style={{
                 padding: 12, marginBottom: 16,
                 background: "var(--rose-tint)",
                 border: "1px solid var(--rose)", borderRadius: 8,
