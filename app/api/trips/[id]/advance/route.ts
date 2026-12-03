@@ -12,6 +12,7 @@ import { actorIdFor, advanceDenied, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import { advanceTrip } from "@/lib/pipeline/runner";
 import { ContractViolationError } from "@/lib/pipeline/contract-check";
+import { ApprovalRoutingError } from "@/lib/org/approval-policy";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -56,6 +57,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     if (e instanceof ContractViolationError) {
       return json({ error: e.message, stage: e.stage, check: e.check }, 422);
     }
+    if (e instanceof ApprovalRoutingError) return json({ error: e.message, code: e.code }, 409);
     const message = (e as Error).message;
     if (/trip not found/i.test(message)) return json({ error: message }, 404);
     if (/actor not allowed/i.test(message)) return json({ error: message }, 403);

@@ -43,7 +43,9 @@ export function userForToken(token: string | undefined, now = Date.now()): User 
   const tokenHash = hashToken(token);
   const session = (db.state.authSessions ?? []).find((candidate) => candidate.tokenHash === tokenHash);
   if (!session || !(Date.parse(session.expiresAt) > now)) return undefined;
-  return db.state.users.find((user) => user.id === session.userId);
+  const user = db.state.users.find((candidate) => candidate.id === session.userId);
+  // A deactivated account has no session, even one issued before deactivation.
+  return user && !user.deactivatedAt ? user : undefined;
 }
 
 export function readCookie(req: Request, name: string): string | undefined {
@@ -69,7 +71,9 @@ function secureFlag(): string {
 }
 
 export function sessionCookie(token: string, expiresAt: Date): string {
-  const maxAge = Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000));
+  // Rounded up: a few milliseconds of request time must not shorten the
+  // cookie by a whole second. The server still enforces expiresAt exactly.
+  const maxAge = Math.max(0, Math.ceil((expiresAt.getTime() - Date.now()) / 1000));
   return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureFlag()}`;
 }
 
