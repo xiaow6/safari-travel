@@ -25,14 +25,14 @@ lib/pipeline/runner.ts + stages.ts
 | 能力 | 当前演示 | 将来的替换点 |
 | --- | --- | --- |
 | 需求理解、助手文案、工具选择 | 有边界的解析器、固定模板与工具顺序 | `lib/pipeline/demo.ts` 对应 `lib/agents/runner.ts` 和 `lib/llm/glm.ts` 的模型路径 |
-| 航班与酒店搜索 | 固定场景报价、确定性本地库存 | `lib/agents/tools.ts` 中搜索工具，保留入参和标准化结果 |
-| 预订与出票 | 本地预订状态、稳定生成的模拟参考号 | 工具 handler，以及 `runner.ts` 的 `onEnterStage(book)` 副作用均需接入适配器；核价、订单和出票回执需独立状态 |
-| 支付 | 本地模拟付款记录 | 工具 handler 及 `runner.ts` 的 `applyEffect(set-payment)` 接入支付适配器、幂等键和交易回调 |
+| 航班与酒店搜索 | 固定场景报价、确定性本地库存（`lib/providers/demo/inventory.ts`） | 新增 `InventoryProvider`（`lib/providers/types.ts`）实现，在 `lib/providers/index.ts` 的 `getInventoryProvider()` 中选用；可单独替换（例如只读开放数据），预订与支付不受影响；搜索工具不变 |
+| 预订与出票 | 本地预订状态、稳定生成的模拟参考号（`lib/providers/demo/reservation.ts`） | 新增 `ReservationProvider` 实现的 `reserve` / `cancel`，在 `getReservationProvider()` 中选用。工具 `reserve_*` 与 `runner.ts` 进入 Book 阶段都只调用 `lib/providers/fulfilment.ts` 的 `reserveBookings`，无需再改两处；核价、订单和出票回执仍需独立状态 |
+| 支付 | 本地模拟付款记录（`lib/providers/demo/payment.ts`） | 新增 `PaymentProvider` 实现的 `charge` / `getPayment`，在 `getPaymentProvider()` 中选用。工具 `charge_card` 与 `set-payment` 效果都只调用 `fulfilment.ts` 的 `settleTripPayment`；交易回调仍需补充 |
 | 证件识别 | 固定、明确标记的 DEMO 字段 | `lib/collect/sessions.ts` 的显式 live OCR 路径 |
 | 通知和行程交付 | 本地状态和文件下载 | 消息/邮件适配器、投递回执及重试 |
 | 费用、VAT、总账 | 固定收据、本地核对、演示凭证 | 真实票据接入、企业会计规则和财务系统适配 |
 
-现有代码已经提供工具边界，尚未实现这些真实供应商适配器。实际集成可能需要补充供应商订单号、报价有效期、时区、币种、退款/改签和异步回调等字段。
+搜索、预订和支付已收拢在 `lib/providers/` 的类型化接口之后，目前只有演示实现；`assertBookingAuthorised` 在 `fulfilment.ts` 中对预订和付款统一执行。尚未实现真实供应商适配器。实际集成可能需要补充供应商订单号、报价有效期、时区、币种、退款/改签和异步回调等字段。
 
 ## 模式与保障
 

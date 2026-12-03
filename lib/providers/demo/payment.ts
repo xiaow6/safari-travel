@@ -1,0 +1,54 @@
+/**
+ * Demo payment provider: always settles in ZAR on a fixed test card and
+ * returns a stable simulated reference. Makes no network requests.
+ */
+
+import { demoReference } from "../../agents/demo-reference";
+import { db } from "../../db/store";
+import type { Trip } from "../../db/schema";
+import type { PaymentProvider, PaymentRequest, PaymentResult } from "../types";
+
+export const DEMO_CARD_LAST4 = "4242";
+
+type RecordedPayment = NonNullable<Trip["paymentRecord"]>;
+
+export interface DemoPaymentProviderOptions {
+  /** Where previously settled demo payments are found. Defaults to the local trip store. */
+  findRecorded?: (reference: string) => RecordedPayment | undefined;
+}
+
+function findInStore(reference: string): RecordedPayment | undefined {
+  return db.state.trips.find((trip) => trip.paymentRecord?.reference === reference)?.paymentRecord;
+}
+
+export function createDemoPaymentProvider(options: DemoPaymentProviderOptions = {}): PaymentProvider {
+  const findRecorded = options.findRecorded ?? findInStore;
+  return {
+    id: "demo",
+
+    async charge(request: PaymentRequest): Promise<PaymentResult> {
+      if (request.amount.currency !== "ZAR") {
+        throw new Error(`Demo payments are ZAR only (received ${request.amount.currency}).`);
+      }
+      return {
+        reference: demoReference("CHG", request.tripId, request.amount.amount),
+        status: "settled",
+        amount: { ...request.amount },
+        settledAt: new Date().toISOString(),
+        cardLast4: DEMO_CARD_LAST4,
+      };
+    },
+
+    async getPayment(reference: string): Promise<PaymentResult | undefined> {
+      const record = findRecorded(reference);
+      if (!record) return undefined;
+      return {
+        reference: record.reference,
+        status: "settled",
+        amount: { amount: record.chargedZar, currency: "ZAR" },
+        settledAt: record.settledAt,
+        cardLast4: record.cardLast4,
+      };
+    },
+  };
+}

@@ -1,0 +1,210 @@
+/**
+ * External supplier boundary.
+ *
+ * Everything an inventory, booking or payment supplier would do sits behind
+ * three interfaces — InventoryProvider (search), ReservationProvider
+ * (hold/cancel) and PaymentProvider — each selected independently, so search
+ * can come from a different source than booking and payment. The application only sees normalised offers whose
+ * prices are already in ZAR; supplier-specific detail travels in the optional
+ * fields below so a real implementation can carry it without changing callers.
+ *
+ * Field names here are Safiri's own vocabulary. A supplier implementation maps
+ * its wire format onto them; nothing in this file mirrors a specific vendor API.
+ */
+
+import type { BookingLeg } from "../db/schema";
+
+export type CabinClass = "eco" | "premium-eco" | "biz";
+export type BeeLevel = 1 | 2 | 3 | 4;
+
+/** An amount in a stated currency (ISO 4217 code, e.g. "ZAR"). */
+export interface Money {
+  amount: number;
+  currency: string;
+}
+
+/** Optional quote detail a real supplier returns with each offer. */
+export interface SupplierQuoteInfo {
+  /** Supplier's identifier for this offer, needed to price or book it later. */
+  offerId?: string;
+  /** ISO timestamp after which the quoted price may no longer be honoured. */
+  quoteExpiresAt?: string;
+  /** Price in the supplier's own currency, before conversion to ZAR. */
+  supplierPrice?: Money;
+}
+
+/* ------------------------------------------------------------------ */
+/* Search                                                              */
+/* ------------------------------------------------------------------ */
+
+export interface FlightSearchQuery {
+  /** IATA code or a city name the provider can resolve. */
+  origin: string;
+  destination: string;
+  /** Seats needed; offers with fewer seats available are excluded. */
+  passengers: number;
+  cabin: CabinClass;
+  /** ISO date (YYYY-MM-DD or full timestamp). Optional: the demo catalogue is date-independent. */
+  departureDate?: string;
+}
+
+export interface FlightOffer extends SupplierQuoteInfo {
+  carrier: string;
+  flightCode: string;
+  from: string;
+  to: string;
+  /** Local departure / arrival time, HH:MM 24h. */
+  depTime: string;
+  arrTime: string;
+  durationMinutes: number;
+  classCabin: CabinClass;
+  pricePerSeatZar: number;
+  bbeeLevel?: BeeLevel;
+  seatsAvailable: number;
+  /** pricePerSeatZar × passengers. */
+  totalForPaxZar: number;
+  aircraft?: string;
+  co2Kg?: number;
+  onTimePct?: number;
+}
+
+export interface FlightSearchResult {
+  /** Ordered by preference: B-BBEE level, then price. */
+  offers: FlightOffer[];
+}
+
+export interface HotelSearchQuery {
+  /** IATA city code or a city name the provider can resolve. */
+  city: string;
+  nights: number;
+  rooms: number;
+  /** ISO date. Optional: the demo catalogue is date-independent. */
+  checkIn?: string;
+}
+
+export interface HotelOffer extends SupplierQuoteInfo {
+  name: string;
+  area: string;
+  city: string;
+  perNightZar: number;
+  bbeeLevel?: BeeLevel;
+  rating: number;
+  eskomBackup: boolean;
+  walkingMinutesToHub: number;
+  distanceToOfficeKm?: number;
+  reviewsCount?: number;
+  withinPolicy: boolean;
+  /** perNightZar × nights × rooms. */
+  totalForStayZar: number;
+  nights: number;
+  rooms: number;
+}
+
+export interface HotelSearchResult {
+  /** Ordered by preference: B-BBEE level, then price. */
+  offers: HotelOffer[];
+}
+
+/* ------------------------------------------------------------------ */
+/* Reservation                                                         */
+/* ------------------------------------------------------------------ */
+
+export type ReservableKind = BookingLeg["kind"];
+
+export interface ReservationRequest {
+  tripId: string;
+  /** Position of the leg in the trip cart. */
+  legIndex: number;
+  kind: ReservableKind;
+  vendor: string;
+  /** Cart amount for this leg (all travellers), in ZAR. */
+  amountZar: number;
+  /** Offer chosen at search time, when the supplier issued one. */
+  offerId?: string;
+  travellerIds: string[];
+  /** Same key for a retried request of the same reservation. */
+  idempotencyKey: string;
+}
+
+export interface ReservationResult {
+  /** User-facing reference: PNR, confirmation number or voucher code. */
+  reference: string;
+  /** "held" = provisional, must be paid before it lapses; "confirmed" = ticketed/guaranteed. */
+  status: "held" | "confirmed";
+  /** ISO timestamp when a held reservation lapses. */
+  holdExpiresAt?: string;
+  /** Supplier's own order identifier, if different from `reference`. */
+  supplierOrderId?: string;
+  /** Price the supplier actually reserved at, if it reports one. */
+  price?: Money;
+}
+
+export interface CancellationRequest {
+  tripId: string;
+  kind: ReservableKind;
+  /** Reference returned by `reserve`. */
+  reference: string;
+  supplierOrderId?: string;
+  idempotencyKey: string;
+}
+
+export interface CancellationResult {
+  reference: string;
+  /** "pending" when the supplier processes cancellations asynchronously. */
+  status: "cancelled" | "pending";
+  cancelledAt?: string;
+  refund?: Money;
+}
+
+/**
+ * Read-only inventory search. Separate from reservation so search can come
+ * from one source (e.g. an open data feed) while booking stays with another.
+ */
+export interface InventoryProvider {
+  /** Short identifier, e.g. "demo". */
+  readonly id: string;
+  searchFlights(query: FlightSearchQuery): Promise<FlightSearchResult>;
+  searchHotels(query: HotelSearchQuery): Promise<HotelSearchResult>;
+}
+
+/** Holds, confirms and cancels cart legs with a supplier. */
+export interface ReservationProvider {
+  readonly id: string;
+  /** Nominal lifetime of a hold in milliseconds, when the provider has a fixed one. */
+  readonly holdTtlMs?: number;
+  reserve(request: ReservationRequest): Promise<ReservationResult>;
+  cancel(request: CancellationRequest): Promise<CancellationResult>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Payment                                                             */
+/* ------------------------------------------------------------------ */
+
+export interface PaymentRequest {
+  tripId: string;
+  amount: Money;
+  /** Same key for a retried request of the same charge. */
+  idempotencyKey: string;
+  description?: string;
+}
+
+export type PaymentStatus = "settled" | "pending" | "failed";
+
+export interface PaymentResult {
+  /** User-facing payment reference. */
+  reference: string;
+  status: PaymentStatus;
+  amount: Money;
+  settledAt?: string;
+  cardLast4?: string;
+  /** Processor's own transaction identifier, if different from `reference`. */
+  providerTransactionId?: string;
+  failureReason?: string;
+}
+
+export interface PaymentProvider {
+  readonly id: string;
+  charge(request: PaymentRequest): Promise<PaymentResult>;
+  /** Look up a previous charge by its reference; undefined if unknown. */
+  getPayment(reference: string): Promise<PaymentResult | undefined>;
+}
