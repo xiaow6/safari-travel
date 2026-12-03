@@ -69,7 +69,9 @@ function secureFlag(): string {
 }
 
 export function sessionCookie(token: string, expiresAt: Date): string {
-  const maxAge = Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000));
+  // Round up: a few milliseconds between creating the session and writing the
+  // cookie must not shorten a 12-hour lifetime to 43,199 seconds.
+  const maxAge = Math.max(0, Math.ceil((expiresAt.getTime() - Date.now()) / 1000));
   return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureFlag()}`;
 }
 
