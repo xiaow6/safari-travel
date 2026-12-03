@@ -17,6 +17,8 @@
     "test:roles:live": "LIVE_GLM=1 node --import tsx --test --test-timeout=600000 tests/role-smoke.test.ts",
     "test": "npm run typecheck && npm run test:unit && npm run test:demo",
     "test:e2e": "playwright test",
+    "test:e2e:demo": "playwright test --project=chromium",
+    "test:e2e:auth": "playwright test --project=required-auth",
     "db:migrate": "tsx scripts/db-migrate.ts",
     "db:import": "tsx scripts/db-import.ts"
   },
