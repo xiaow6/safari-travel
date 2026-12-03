@@ -154,6 +154,7 @@ const iconPaths: Record<string, ReactNode> = {
   ),
   download: <path d="M12 3v13M7 11l5 5 5-5M5 21h14" />,
   upload: <path d="M12 21V8M7 13l5-5 5 5M5 3h14" />,
+  logout: <path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10" />,
   flag: <path d="M4 21V4l14 1-3 5 3 5-14-1" />,
   alert: (
     <>
@@ -489,20 +490,28 @@ export const Avatar = ({
   );
 };
 
+/** "29 860": whole rand, grouped in threes with non-breaking spaces (South African style). */
+export const formatZarNumber = (amount: number) => {
+  const rounded = Math.round(Math.abs(amount));
+  const grouped = String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0");
+  return `${amount < 0 && rounded !== 0 ? "−" : ""}${grouped}`;
+};
+
+/** "R 29 860". */
+export const formatZar = (amount: number) => `R\u00A0${formatZarNumber(amount)}`;
+
 export const Rand = ({
   amount,
-  big,
   color,
 }: {
   amount: number | string;
+  /** Kept for existing callers; the prefix is the same size everywhere. */
   big?: boolean;
   color?: string;
 }) => (
-  <span className="tnum mono" style={{ color, whiteSpace: "nowrap" }}>
-    <span style={{ opacity: 0.55, marginRight: 2, fontSize: big ? "0.7em" : "0.85em" }}>R</span>
-    {typeof amount === "number"
-      ? amount.toLocaleString("en-ZA", { minimumFractionDigits: 0, maximumFractionDigits: 0 })
-      : amount}
+  <span className="tnum mono rand" style={{ color, whiteSpace: "nowrap" }}>
+    <span className="rand-prefix">R</span>{"\u00A0"}
+    {typeof amount === "number" ? formatZarNumber(amount) : amount}
   </span>
 );
 

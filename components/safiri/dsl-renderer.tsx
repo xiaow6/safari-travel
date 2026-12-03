@@ -10,6 +10,8 @@ import {
 
 export interface SafiriDSLRendererProps {
   disabled?: boolean;
+  /** Transcript only: actions are not rendered and choices show just their prompt. */
+  readOnly?: boolean;
   nodes: DSLNode[];
   /** Bound data slots for `<safiri:data path="…"/>` resolution. */
   context?: unknown;
@@ -33,8 +35,9 @@ export function SafiriDSLRenderer({
   onChoose,
   actionTones,
   disabled,
+  readOnly,
 }: SafiriDSLRendererProps) {
-  return <Renderer nodes={nodes} context={context} onLink={onLink} onAction={onAction} onChoose={onChoose} actionTones={actionTones} disabled={disabled} />;
+  return <Renderer nodes={nodes} context={context} onLink={onLink} onAction={onAction} onChoose={onChoose} actionTones={actionTones} disabled={disabled} readOnly={readOnly} />;
 }
 
 function Renderer({
@@ -45,11 +48,12 @@ function Renderer({
   onChoose,
   actionTones,
   disabled,
+  readOnly,
 }: SafiriDSLRendererProps): ReactNode {
   return (
     <>
       {nodes.map((n, i) => (
-        <Fragment key={i}>{renderNode(n, { context, onLink, onAction, onChoose, actionTones, disabled })}</Fragment>
+        <Fragment key={i}>{renderNode(n, { context, onLink, onAction, onChoose, actionTones, disabled, readOnly })}</Fragment>
       ))}
     </>
   );
@@ -107,6 +111,7 @@ function renderNode(n: DSLNode, ctx: Ctx): ReactNode {
       );
     }
     case "action": {
+      if (ctx.readOnly) return null;
       const tone = ctx.actionTones?.[n.call] ?? "primary";
       const cls =
         tone === "primary" ? "btn btn--primary" :
@@ -214,8 +219,8 @@ function renderNode(n: DSLNode, ctx: Ctx): ReactNode {
             borderRadius: 10,
           }}
         >
-          <div style={{ fontSize: 13, color: "var(--text-strong)", marginBottom: 10 }}>{n.prompt}</div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <div style={{ fontSize: 13, color: "var(--text-strong)", marginBottom: ctx.readOnly ? 0 : 10 }}>{n.prompt}</div>
+          {!ctx.readOnly && <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {n.options.map((o) => (
               <button
                 key={o.value}
@@ -229,7 +234,7 @@ function renderNode(n: DSLNode, ctx: Ctx): ReactNode {
                 {o.label}
               </button>
             ))}
-          </div>
+          </div>}
         </div>
       );
     case "agent":

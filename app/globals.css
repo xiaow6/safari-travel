@@ -317,7 +317,7 @@ input, textarea, button { font-family: inherit; }
 .demo-notice strong { display: block; color: var(--brand); }
 .shell-user { margin-top: 8px; padding: 8px 6px 4px; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 8px; }
 .shell-user-name { flex: 1; min-width: 0; }
-.shell-user-name > div:first-child { font-size: 12px; font-weight: 500; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shell-user-name > div:first-child { font-size: 12px; font-weight: 500; color: var(--text-strong); overflow-wrap: anywhere; line-height: 1.35; }
 .shell-user-name > div:last-child { font-size: 10px; color: var(--text-3); }
 button.nav-item { border: 0; background: transparent; width: 100%; text-align: left; font-family: inherit; }
 button.nav-item:hover { background: var(--hover); }
@@ -556,3 +556,38 @@ button.nav-item.is-active { background: var(--surface-2); }
 .decision-jump { display: inline-block; margin-top: 10px; font-size: 12px; color: var(--brand); text-decoration: none; }
 .decision-jump:hover { text-decoration: underline; }
 @media (max-width: 700px) { .decision-amount { align-items: flex-start; text-align: left; } }
+
+/* === Sign-in, access and simulation markers === */
+.app-gate { height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; background: var(--bg); }
+.app-gate .page-error { max-width: 420px; }
+.simulation-notice { padding: 10px; margin: 8px 0; border: 1px dashed var(--border-strong); border-radius: 10px; font-size: 11px; line-height: 1.6; color: var(--text-3); }
+.sim-badge { text-transform: none; font-family: var(--font-sans); display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; border: 1px dashed var(--indigo); background: var(--indigo-tint); color: var(--indigo); font-size: 10px; font-weight: 500; letter-spacing: 0.03em; white-space: nowrap; line-height: 1.6; vertical-align: middle; cursor: help; }
+.access-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border-strong); font-size: 12px; line-height: 1.6; color: var(--text-2); }
+.access-note strong { color: var(--text-strong); font-weight: 500; }
+.waiting-note { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px; border-radius: 10px; background: var(--amber-tint); border: 1px solid var(--amber); font-size: 13px; color: var(--text-strong); }
+.waiting-note span { color: var(--text-2); font-size: 12px; }
+.workspace-header-user { font-size: 12px; color: var(--text-3); }
+
+/* === Sign-in page === */
+.login-page { height: 100vh; overflow-y: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 32px 16px; background: var(--bg); color: var(--text); }
+.login-panel { width: 100%; max-width: 400px; padding: 28px; }
+.login-brand { margin-bottom: 22px; }
+.login-status { padding: 12px 0; }
+.login-body { display: grid; gap: 16px; }
+.login-title { font-size: 34px; line-height: 1.1; font-weight: 400; color: var(--text-strong); margin: 0 0 6px; letter-spacing: -0.5px; }
+.login-sub { margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-3); }
+.login-field { display: grid; gap: 6px; font-size: 12px; color: var(--text-2); }
+.login-field .input { font-size: 14px; padding: 10px 12px; }
+.login-field .input:disabled { opacity: 0.6; }
+.login-submit { width: 100%; justify-content: center; padding: 10px 14px; font-size: 14px; text-decoration: none; }
+.login-alert { display: flex; gap: 10px; align-items: flex-start; padding: 11px 12px; border-radius: var(--r-md); font-size: 12px; line-height: 1.55; background: var(--rose-tint); border: 1px solid var(--rose); color: var(--rose); }
+.login-alert svg { margin-top: 2px; }
+.login-alert strong { display: block; font-weight: 500; color: var(--text-strong); }
+.login-alert span { color: var(--text-2); }
+.login-alert--rate-limited { background: var(--amber-tint); border-color: var(--amber); color: var(--amber); }
+.login-help { margin: 0; font-size: 12px; color: var(--text-3); }
+.login-footnote { margin: 0; font-size: 11px; color: var(--text-3); }
+.rand-prefix { opacity: 0.6; }
+.sim-strip { display: flex; align-items: center; gap: 8px; padding: 7px 16px; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 11px; color: var(--text-3); }
+.itinerary-ref { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.flight-info-reference > span { display: flex !important; align-items: center; justify-content: flex-end; gap: 6px; }

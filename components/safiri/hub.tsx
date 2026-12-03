@@ -5,6 +5,7 @@ import type { Trip } from "@/lib/db/schema";
 import type { ScenarioFixture } from "@/lib/pipeline/scenarios";
 import { Chip, Icon, Rand, RunDot } from "./atoms";
 import { apiJson, useDemoConfig } from "./demo-context";
+import { useAuth } from "./auth-context";
 import { awaitingReviewer, stageLabel, workflowLabel } from "@/lib/travel/workflow-display";
 
 const walkthroughs = [
@@ -15,6 +16,7 @@ const walkthroughs = [
 
 export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?: unknown[] }) => {
   const { mode, baseDate } = useDemoConfig();
+  const { sessionRequired, user } = useAuth();
   const [prompt, setPrompt] = useState("");
   const [scenarios, setScenarios] = useState<ScenarioFixture[]>([]);
   const [trips, setTrips] = useState<Trip[]>([]);
@@ -49,7 +51,9 @@ export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?
       const { trip } = await apiJson<{ trip: Trip }>("/api/trips/start", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify(selectedScenario ? {
-          prompt: selectedScenario.seedPrompt, actorId: selectedScenario.seedActorId,
+          prompt: selectedScenario.seedPrompt,
+          // Demo mode acts as the scenario's demo role; with sign-in the session decides.
+          ...(sessionRequired ? {} : { actorId: selectedScenario.seedActorId }),
           pipeline: selectedScenario.pipeline, tripSeed: selectedScenario.seedTrip,
         } : { prompt: prompt.trim() }),
       });
@@ -67,12 +71,14 @@ export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?
     <div className="hub-page">
       <header className="workspace-header">
         <span className="section-label">Your travel workspace</span>
-        <Chip tone="brand">{mode === "live" ? "Live AI" : "Scripted demo"}</Chip>
+        {sessionRequired
+          ? <span className="workspace-header-user">Signed in as {user ? `${user.firstName} ${user.lastName}` : "—"}</span>
+          : <Chip tone="brand">{mode === "live" ? "Live AI" : "Scripted demo"}</Chip>}
       </header>
       <div className="hub-scroll">
         <div className="hub-content">
           <div className="section-label" style={{marginBottom: 14}}>
-            {mode === "demo" ? "Demo workspace" : new Date().toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"})} · Standard Bank
+            {mode === "demo" && !sessionRequired ? "Demo workspace" : (baseDate ? new Date(`${baseDate}T12:00:00`) : new Date()).toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"})} · Standard Bank
           </div>
           <h1 className="serif hub-title">Where does work<br/>take you next?</h1>
           <p className="hub-intro">Tell Safiri what you need. Your itinerary, budget and approval request arrive prepared — you make the decisions.</p>

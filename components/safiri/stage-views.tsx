@@ -15,9 +15,10 @@
 import { useEffect, useState } from "react";
 import { TripItinerary } from "./trip-itinerary";
 import { FlightCard } from "./flight-card";
-import { Avatar, Chip, Icon, Rand, RunDot } from "./atoms";
+import { Avatar, Chip, Icon, Rand, RunDot, formatZarNumber } from "./atoms";
 import { BookingSearchView, ConfirmationHeroView } from "./booking-views";
 import { apiJson } from "./demo-context";
+import { SimulatedBadge } from "./simulated";
 import { currentReviewer } from "@/lib/travel/workflow-display";
 
 /* ============================================================ */
@@ -35,6 +36,8 @@ interface ViewProps {
   operations: Operation[];
   onAdvance: (opKey: string, note?: string) => void;
   pending?: boolean;
+  /** False when the current decision belongs to another signed-in user. */
+  canAct?: boolean;
 }
 
 const OpButton = ({ op, onAdvance, pending }: { op: Operation; onAdvance: ViewProps["onAdvance"]; pending?: boolean }) => (
@@ -315,7 +318,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
 /* APPROVE — Approval decision card                              */
 /* ============================================================ */
 
-const ApprovalCardView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
+const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true }: ViewProps) => {
   const [note, setNote] = useState("");
   const self = trip.stage === "self-confirm";
   const finance = trip.stage === "finance-approve";
@@ -435,7 +438,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =
           </div>
         )}
 
-        <div className="section-label" style={{marginBottom: 8}}>Prepared travel options</div>
+        <div className="section-label" style={{marginBottom: 8, display: "flex", alignItems: "center", gap: 8}}>Prepared travel options <SimulatedBadge detail="Simulated quotes: fixed example schedules and prices."/></div>
         <div style={{marginBottom: 20}}>
           {trip.bookings.map((leg, i) => leg.kind === "flight" ? <FlightCard key={i} leg={leg} travellers={trip.travellerIds.length}/> : <div key={i} style={{display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderBottom: "1px solid var(--divider)", fontSize: 12}}>
             <Icon name={leg.kind === "flight" ? "plane" : leg.kind === "hotel" ? "hotel" : "car"} size={14} color="var(--brand)"/>
@@ -444,7 +447,14 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =
           </div>)}
         </div>
         <p style={{fontSize: 11, color: "var(--text-3)", lineHeight: 1.6}}>This is a fixed demonstration. No real booking or charge will be made.</p>
-        {!self && <>
+        {!canAct && reviewer && (
+          <div className="waiting-note" id="trip-decision" data-testid="waiting-on">
+            <Icon name="clock" size={14} color="var(--amber)"/>
+            <strong>Waiting on {reviewer.actorName} · {reviewer.roleLabel}</strong>
+            <span>Only they can make this decision. You can follow its progress here.</span>
+          </div>
+        )}
+        {canAct && !self && <>
         <div className="section-label" style={{marginBottom: 8}}>Decision note (optional)</div>
         <textarea
           value={note}
@@ -456,7 +466,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =
         />
         </>}
 
-        <div id="trip-decision" style={{marginTop: 16, display: "flex", gap: 10, flexWrap: "wrap", scrollMarginTop: 24}}>
+        {canAct && <div id="trip-decision" style={{marginTop: 16, display: "flex", gap: 10, flexWrap: "wrap", scrollMarginTop: 24}}>
           {operations.map((op) => (
             <button
               key={op.key}
@@ -469,7 +479,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =
               <Icon name={op.tone === "danger" ? "x" : "check"} size={12}/> {dual && !finance && op.key === "approve" ? "Approve as department head" : dual && !finance && op.key === "decline" ? "Decline as department head" : op.label}
             </button>
           ))}
-        </div>
+        </div>}
       </div>
     </div>
   );
@@ -794,6 +804,7 @@ const CollectPanel = ({ trip }: any) => {
     <div style={{ marginTop: 8, padding: 14, background: "var(--surface-2)", border: "1px solid var(--border)", borderRadius: 10 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
         <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-strong)" }}>Passport collection</span>
+        <SimulatedBadge detail="Simulated document reading: extracted passport details are fixed example data."/>
         <Chip tone={done === sessions.length ? "savanna" : "indigo"}>{done}/{sessions.length} done</Chip>
         <div style={{ flex: 1 }} />
         {done < sessions.length && <RunDot color="var(--brand)" />}
@@ -1150,6 +1161,7 @@ const PaymentCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =>
         <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 14, flexWrap: "wrap"}}>
           <Icon name="wallet" size={16} color={settled ? "var(--savanna)" : "var(--brand)"}/>
           <div className="section-label">{settled ? "Receipt" : "Payment authorisation"} — Pay stage</div>
+          <SimulatedBadge detail="Simulated payment: no card is charged."/>
           <div style={{flex: 1}}/>
           {settled ? (
             <Chip tone="savanna" dot>settled</Chip>
@@ -1280,7 +1292,7 @@ const PaymentCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =>
           <div style={{display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--text-mute)", marginTop: 6, fontFamily: "var(--font-mono)"}}>
             <span>vs approved cap</span>
             <span style={{color: overTolerance ? "var(--rose)" : "var(--savanna)"}}>
-              <Rand amount={approved}/>{delta !== 0 ? ` (${delta > 0 ? "+" : "−"}${Math.abs(delta).toLocaleString("en-ZA")})` : ""}
+              <Rand amount={approved}/>{delta !== 0 ? ` (${delta > 0 ? "+" : "−"}R\u00A0${formatZarNumber(Math.abs(delta))})` : ""}
             </span>
           </div>
         </div>
@@ -1413,7 +1425,7 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
                   </div>
                   <span className="mono" style={{fontSize: 11, color: "var(--text-3)"}}>{r.date}</span>
                   <span className="mono tnum" style={{fontSize: 11, color: "var(--text-3)", textAlign: "right"}}>
-                    {r.vatZar > 0 ? <>R {r.vatZar}</> : "—"}
+                    {r.vatZar > 0 ? <Rand amount={r.vatZar}/> : "—"}
                   </span>
                   <span className="mono tnum" style={{textAlign: "right", color: "var(--text-strong)"}}>
                     {r.amountZar > 0 ? <Rand amount={r.amountZar}/> : "incl."}
@@ -1517,7 +1529,7 @@ const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps)
               </span>
             </div>
             <div style={{fontSize: 11, color: "var(--text-3)", marginBottom: 12}}>
-              {r.date} · VAT R {r.vatZar} · no matched calendar event
+              {r.date} · VAT <Rand amount={r.vatZar}/> · no matched calendar event
             </div>
             <div style={{fontSize: 12, color: "var(--text-2)", marginBottom: 10}}>Was this a business expense?</div>
             <div style={{display: "flex", gap: 8, flexWrap: "wrap"}}>
@@ -1592,7 +1604,7 @@ const VatBatchView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
       <div className="card card-shadow" style={{padding: 20}}>
         <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 14}}>
           <div className="section-label">VAT summary — this trip</div>
-          <Chip tone="savanna">Simulated</Chip>
+          <SimulatedBadge detail="Simulated VAT: demonstration rules only. Nothing is filed with SARS."/>
         </div>
         {error ? <div role="alert" style={{color: "var(--rose)", fontSize: 12}}>{error} <button className="btn btn--secondary" onClick={() => setReload((n) => n + 1)}>Retry</button></div> : !data ? <div style={{fontSize: 12, color: "var(--text-3)"}}><RunDot/> Loading receipts and VAT…</div> : <>
           <div style={{display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 16, marginBottom: 14}}>
@@ -1635,6 +1647,7 @@ const PostGlView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
         <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 14}}>
           <Icon name={posted ? "check" : "file"} size={16} color={posted ? "var(--savanna)" : "var(--brand)"}/>
           <div className="section-label">{posted ? "Simulated journal posted" : "Simulated journal — pending posting"}</div>
+          <SimulatedBadge detail="Simulated journal entry: nothing is posted to an external ledger."/>
           <Chip tone={posted ? "savanna" : "amber"}>{posted ? "Posted" : "Pending"}</Chip>
         </div>
         {error ? <div role="alert" style={{color: "var(--rose)", fontSize: 12}}>{error} <button className="btn btn--secondary" onClick={() => setReload((n) => n + 1)}>Retry</button></div> : !data ? <div style={{fontSize: 12, color: "var(--text-3)"}}><RunDot/> Loading journal summary…</div> : <>

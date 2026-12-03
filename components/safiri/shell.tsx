@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { Avatar, Icon, Logo, ThemeToggle, useTheme } from "./atoms";
 import { useDemoConfig } from "./demo-context";
+import { roleLabel, useAuth } from "./auth-context";
 
 type NavItem = { id: string; icon: string; label: string };
 type NavGroup = { label: string | null; items: NavItem[] };
@@ -18,6 +19,9 @@ export const Shell = ({
 }) => {
   useTheme(); // ensure mounted with theme
   const { mode } = useDemoConfig();
+  const { sessionRequired, user, signOut } = useAuth();
+  const displayName = sessionRequired && user ? `${user.firstName} ${user.lastName}` : "Sipho van Rooyen";
+  const displayRole = sessionRequired && user ? [roleLabel(user.role), user.department].filter(Boolean).join(" · ") : "Director · Risk";
   const [showReference, setShowReference] = useState(false);
 
   const groups: NavGroup[] = [
@@ -89,18 +93,29 @@ export const Shell = ({
           </button>
         </nav>
 
-        <div className="demo-notice">
-          <strong>{mode === "live" ? "Live AI · demo workspace" : "Scripted demo"}</strong>
-          {mode === "demo" ? "Fixed responses. No model calls. Inventory and payments are simulated. " : "Inventory and payments are simulated. "}No tickets are issued.
-        </div>
+        {sessionRequired ? (
+          <div className="simulation-notice">
+            Inventory, bookings and payments are simulated. No tickets are issued.
+          </div>
+        ) : (
+          <div className="demo-notice">
+            <strong>{mode === "live" ? "Live AI · demo workspace" : "Scripted demo"}</strong>
+            {mode === "demo" ? "Fixed responses. No model calls. Inventory and payments are simulated. " : "Inventory and payments are simulated. "}No tickets are issued.
+          </div>
+        )}
 
         <div className="shell-user">
-          <Avatar name="Sipho van Rooyen" size={28} />
-          <div className="shell-user-name">
-            <div>Sipho van Rooyen</div>
-            <div>Director · Risk</div>
+          <Avatar name={displayName} size={28} />
+          <div className="shell-user-name" data-testid="signed-in-user">
+            <div title={displayName}>{displayName}</div>
+            <div>{displayRole}</div>
           </div>
           <ThemeToggle />
+          {sessionRequired && (
+            <button type="button" className="btn btn--ghost btn--icon" onClick={() => void signOut()} title="Sign out" aria-label="Sign out">
+              <Icon name="logout" size={15} />
+            </button>
+          )}
         </div>
       </aside>
 

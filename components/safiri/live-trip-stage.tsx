@@ -26,7 +26,8 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Chip, Icon, Rand, RunDot } from "./atoms";
 import { SafiriDSLRenderer } from "./dsl-renderer";
 import { STAGE_VIEWS } from "./stage-views";
-import { apiJson, useDemoConfig } from "./demo-context";
+import { apiJson, useDemoConfig, NO_ACCESS_MESSAGE } from "./demo-context";
+import { useAuth } from "./auth-context";
 import { TripItinerary } from "./trip-itinerary";
 import { ApprovalRoute } from "./approval-route";
 import { currentReviewer, stageLabel, tripProgress, workflowLabel } from "@/lib/travel/workflow-display";
@@ -49,19 +50,24 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   const [pendingOpKey, setPendingOpKey] = useState<string | null>(null);
   const [agentCollapsed, setAgentCollapsed] = useState(false);
   const [userToggledAgent, setUserToggledAgent] = useState(false);
+  const { sessionRequired, isCurrentUser } = useAuth();
 
   useEffect(() => {
     let dead = false;
     setTrip(null);
     setError(null);
     Promise.all([
-      fetch(`/api/trips/${tripId}`).then((r) => r.json()),
+      fetch(`/api/trips/${tripId}`).then(async (r) => ({ status: r.status, body: await r.json().catch(() => ({})) })),
       fetch("/api/stages").then((r) => r.json()).catch(() => ({ stages: null })),
     ])
-      .then(([tj, sj]) => {
+      .then(([{ status, body: tj }, sj]) => {
         if (dead) return;
+        if (status === 403) {
+          setError(NO_ACCESS_MESSAGE);
+          return;
+        }
         if (!tj.trip) {
-          setError("Trip not found.");
+          setError(sessionRequired ? "This trip doesn't exist, or it isn't shared with you." : "Trip not found.");
           return;
         }
         setTrip(tj.trip);
@@ -89,10 +95,18 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
       const r = await fetch(`/api/trips/${trip.id}/advance`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ opKey, note, actorId: currentReviewer(trip)?.actorId, expectedStage: trip.stage, expectedApprovalRound: trip.approvalWorkflow?.round }),
+        body: JSON.stringify({
+          opKey, note,
+          // Demo mode acts as the step's demo role; with sign-in the server uses the session.
+          ...(sessionRequired ? {} : { actorId: currentReviewer(trip)?.actorId }),
+          expectedStage: trip.stage, expectedApprovalRound: trip.approvalWorkflow?.round,
+        }),
       });
-      const j = await r.json();
-      if (!r.ok) setError(j.error || `HTTP ${r.status}`);
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 403) {
+        const reviewer = currentReviewer(trip);
+        setError(/actor not allowed/i.test(j.error ?? "") && reviewer ? `Only ${reviewer.actorName} (${reviewer.roleLabel}) can make this decision.` : NO_ACCESS_MESSAGE);
+      } else if (!r.ok) setError(j.error || `HTTP ${r.status}`);
       else if (j.trip) {
         const fresh = await apiJson(`/api/trips/${trip.id}`);
         setTrip(fresh.trip);
@@ -176,7 +190,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
       <div style={{flex: 1, display: "grid", placeItems: "center", padding: 40}}>
         <div style={{textAlign: "center"}}>
           <Icon name="alert" size={32} color="var(--rose)" style={{marginBottom: 12}}/>
-          <div style={{fontSize: 14, color: "var(--text-strong)", marginBottom: 6}}>Trip failed to load</div>
+          <div style={{fontSize: 14, color: "var(--text-strong)", marginBottom: 6}}>Trip not available</div>
           <div style={{fontSize: 12, color: "var(--text-3)", maxWidth: 480}}>{error}</div>
           <button onClick={onBack} className="btn btn--secondary" style={{marginTop: 16}}>Back</button>
         </div>
@@ -200,6 +214,9 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   const progress = tripProgress(trip);
   const progressIndex = currentStageKey === "done" ? progress.length : progress.findIndex(([key]) => key === currentStageKey);
   const waitingOn = !isTerminal ? currentReviewer(trip) : undefined;
+  // Demo mode: the presenter acts at every step. With sign-in: only the recorded reviewer.
+  const canAct = !waitingOn || isCurrentUser(waitingOn.actorId);
+  const myDecision = sessionRequired && Boolean(waitingOn) && canAct;
 
   return (
     <div style={{flex: 1, display: "flex", flexDirection: "column", overflow: "hidden"}}>
@@ -230,7 +247,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
         <Kv l={trip.pipeline === "expense" ? "Expense claim" : "Trip"} v={`${trip.origin && trip.pipeline !== "expense" ? `${trip.origin} → ` : ""}${trip.destination || "—"}`}/>
         <Kv l="Workflow" v={workflowLabel(trip)}/>
         <Kv l="Travellers" v={String(trip.travellerIds?.length ?? 0)}/>
-        <Kv l={isTerminal ? "Status" : waitingOn ? "Waiting on" : "Next step"} v={isTerminal ? (trip.status === "cancelled" ? "Cancelled" : trip.pipeline === "expense" ? "Reconciled" : "Completed") : waitingOn ? `${waitingOn.actorName} · ${waitingOn.roleLabel}` : stageLabel(trip)} strong={Boolean(waitingOn)}/>
+        <Kv l={isTerminal ? "Status" : myDecision ? "Your decision" : waitingOn ? "Waiting on" : "Next step"} v={isTerminal ? (trip.status === "cancelled" ? "Cancelled" : trip.pipeline === "expense" ? "Reconciled" : "Completed") : waitingOn ? `${waitingOn.actorName} · ${waitingOn.roleLabel}` : stageLabel(trip)} strong={Boolean(waitingOn)}/>
         <Kv l={trip.pipeline === "expense" ? "Claim total" : "Trip total"} v={<Rand amount={totalZar}/>} mono total/>
       </div>
 
@@ -362,6 +379,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
                   operations={currentSpec?.operations ?? []}
                   onAdvance={(opKey: string, note?: string) => { void advance(opKey, note); }}
                   pending={pending}
+                  canAct={canAct}
                 />
               );
             })()}
@@ -377,6 +395,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
             stages={stages}
             currentStageKey={currentStageKey}
             pending={pending}
+            canAct={canAct}
             onAction={(call) => { void advance(call); }}
             onChoose={(_, value) => { void advance(value); }}
             onCollapse={() => setAgentCollapsed(true)}
@@ -397,13 +416,14 @@ type AIAgentPanelProps = {
   stages: StageMap | null;
   currentStageKey: string;
   pending: boolean;
+  canAct: boolean;
   onAction: (call: string) => void;
   onChoose: (prompt: string, value: string) => void;
   onCollapse: () => void;
   onRetry: () => void;
 };
 
-const AIAgentPanel = ({ trip, stages, currentStageKey, pending, onAction, onChoose, onCollapse, onRetry }: AIAgentPanelProps) => {
+const AIAgentPanel = ({ trip, stages, currentStageKey, pending, canAct, onAction, onChoose, onCollapse, onRetry }: AIAgentPanelProps) => {
   const { mode } = useDemoConfig();
   // Chronologically ordered stage outputs.
   const bubbles = useMemo(() => trip.stageOutputs ?? [], [trip.stageOutputs]);
@@ -464,7 +484,7 @@ const AIAgentPanel = ({ trip, stages, currentStageKey, pending, onAction, onChoo
           const isLatestForStage = !bubbles.slice(i + 1).some((x) => x.stage === b.stage);
           // Retry is only meaningful on the current stage's latest bubble.
           const retryHandler = isCurrent && isLatestForStage ? onRetry : undefined;
-          return <StageBubble key={i} bubble={b} trip={trip} actionTones={tones} onAction={onAction} onChoose={onChoose} onRetry={retryHandler} pending={pending || !isCurrent || !isLatestForStage}/>;
+          return <StageBubble key={i} bubble={b} trip={trip} actionTones={tones} onAction={onAction} onChoose={onChoose} onRetry={retryHandler} pending={pending} readOnly={!isCurrent || !isLatestForStage || !canAct}/>;
         })}
 
         {aiThinking && (
@@ -511,9 +531,11 @@ type StageBubbleProps = {
   onChoose: (prompt: string, value: string) => void;
   onRetry?: () => void;
   pending: boolean;
+  /** Past stages and decisions that belong to someone else: text only, no buttons. */
+  readOnly: boolean;
 };
 
-const StageBubble = ({ bubble, trip, actionTones, onAction, onChoose, onRetry, pending }: StageBubbleProps) => {
+const StageBubble = ({ bubble, trip, actionTones, onAction, onChoose, onRetry, pending, readOnly }: StageBubbleProps) => {
   const ok = bubble.contractOk;
   const nodes: DSLNode[] = Array.isArray(bubble.nodes) ? bubble.nodes : [];
 
@@ -580,6 +602,7 @@ const StageBubble = ({ bubble, trip, actionTones, onAction, onChoose, onRetry, p
           context={{ trip }}
           actionTones={actionTones}
           disabled={pending}
+          readOnly={readOnly}
           onAction={(call) => onAction(call)}
           onChoose={(p, value) => onChoose(p, value)}
           onLink={() => {}}
