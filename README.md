@@ -70,20 +70,17 @@ lib/db/store.ts                     内存数据、JSON 持久化、事务、哈
 lib/server/bootstrap.ts             恢复本地数据；空库才生成示例企业
 ```
 
-`lib/patterns`、`lib/agents/index.ts` 和部分旧组件属于早期原型路径，仍保留供对照。当前工作台使用 `/api/trips/start` 与 `/api/trips/:id/advance` 的 pipeline。
+早期原型路径（`lib/patterns`、`lib/agents/index.ts`、旧的 plan/agents/tasks/patterns/parser/approvals 接口及其组件）已于 2026-12-03 移除，可在 Git 历史中查阅。工作台只使用 `/api/trips/start` 与 `/api/trips/:id/advance` 的 pipeline，审批也只经由 `advance`。
 
 ## 验证
 
 ```sh
-npm run typecheck
-npm run test:unit
-node --import tsx --test tests/contract.test.ts
-npm run test:demo
+npm test
 npm run build
 ```
 
-`test:demo` 隔离运行实际 route 和状态机，放入假密钥并禁止网络请求，不修改本地演示数据。覆盖自然语言需求、中英文补问、全部场景的重复回放、固定业务日期、OCR 和遗留模型入口、审批后的自动预订、重复操作防护、费用复用、VAT 去重和跨进程恢复。
+`npm test` 依次执行类型检查、`test:unit`（DSL 解析与阶段契约）和 `test:demo`。`test:demo` 隔离运行实际 route 和状态机，放入假密钥并禁止网络请求，不修改本地演示数据。覆盖自然语言需求、中英文补问、全部场景的重复回放、固定业务日期、OCR、审批后的自动预订、重复操作防护、费用复用、VAT 去重和跨进程恢复。
 
-历史 `test:ui` 只是 SSR HTML / HTTP 检查，不是浏览器点击测试；历史 `test:pipeline` / `test:roles` 有旧的手动逐步推进假设。其中部分旧套件会读取 `.env.local` 发起真实模型请求，不应作为默认演示验收命令。
+历史 `test:pipeline` / `test:roles` / `test:ai-additive` 需要先启动服务，带有旧的手动逐步推进假设，并可能读取 `.env.local` 发起真实模型请求，不应作为默认验收命令。目前还没有浏览器点击回归。
 
 保留的原型文件原先已有 `@ts-nocheck`，现已移到正确位置；新类型检查通过不等于所有历史 UI 都已完成类型改造。生产构建不再全局忽略 TypeScript 错误。

@@ -53,24 +53,28 @@ live validation. Enabling the model does not enable real inventory,
 booking, payments, tax filing, notification delivery or ERP posting.
 Do not use credentials or contact external services for demo verification.
 
-`lib/patterns`, parts of `lib/agents/index.ts`, legacy `/api/plan`, and the
-UI's Product reference section are older prototype paths. Demo agent
-routes give a local explanation rather than requiring model credentials.
+The earlier prototype paths (`lib/patterns`, `lib/agents/index.ts`, the
+`/api/plan`, `/api/agents`, `/api/tasks`, `/api/patterns`, `/api/parser` and
+`/api/approvals` routes, and their unused components) were removed on
+2026-12-03; they remain in Git history. Approvals go only through
+`/api/trips/:id/advance`. The UI's Product reference section is still a
+design reference, not saved configuration.
 `docs/AI-PRD.md` records historical intent, not completed functionality.
 
 ## Verification
 
-Safe checks: `npm run typecheck`, `npm run test:unit`,
-`node --import tsx --test tests/contract.test.ts`, `npm run test:demo`,
-and `npm run demo` (build plus production start).
+Safe checks: `npm test` (typecheck, then `test:unit` for the DSL parser and
+stage contracts, then `test:demo`) and `npm run demo` (build plus production
+start).
 
 `test:demo` exercises actual routes with a fake model credential, network
 requests blocked, and model-call counters. It covers fixed replay, business
-date stability, approval/booking/expenses, legacy agent entry points, OCR,
+date stability, approval/booking/expenses, OCR,
 exports and persistence. It does not modify ordinary demo data.
 
-Historical `test:pipeline` / `test:roles` assume older manual transitions;
-some legacy suites load `.env.local` and call the model. Do not run them
-as offline/demo acceptance. `test:ui` is HTTP/SSR smoke, not browser actions.
+Historical `test:pipeline` / `test:roles` / `test:ai-additive` need a running
+server, assume older manual transitions, and may load `.env.local` and call
+the model. Do not run them as offline/demo acceptance. There is no browser
+regression suite yet.
 Existing prototype files with `@ts-nocheck` are not fully typed; production
 builds no longer globally ignore TypeScript failures.

@@ -583,26 +583,6 @@ describe("Offline demo product flow", () => {
     assert.equal(store.db.state.trips.find((item) => item.id === booked.id)?.totalZar, booked.paymentRecord?.chargedZar);
   });
 
-  it("the legacy approvals endpoint cannot reinterpret a department action as CFO approval", async () => {
-    const approvals = await import("../app/api/approvals/route");
-    let trip = await startScenario("02");
-    const firstDecision = { tripId: trip.id, approverId: "USR-tshabalala", decision: "approve", expectedStage: "approve" };
-    trip = await tripResponse(await approvals.POST(request(firstDecision)));
-    assert.equal(trip.stage, "finance-approve");
-    assertNotBooked(trip);
-    const stale = await approvals.POST(request(firstDecision));
-    assert.equal(stale.status, 409, await stale.text());
-    const cfoViaLegacy = await approvals.POST(request({
-      tripId: trip.id, approverId: "USR-mandla", decision: "approve", expectedStage: "finance-approve",
-    }));
-    assert.equal(cfoViaLegacy.status, 409, await cfoViaLegacy.text());
-    assertNotBooked(store.db.state.trips.find((item) => item.id === trip.id)!);
-    trip = await advance(trip, "finance-approve", "USR-mandla");
-    assert.equal(trip.stage, "distribute");
-    assert.equal(trip.approvals.length, 2);
-    assert.equal(store.db.state.auditLog.filter((entry) => entry.subjectId === trip.id && entry.action === "payment:paid").length, 1);
-  });
-
   it("team approval remains one manager step and pre-workflow records retain their legacy behavior", async () => {
     for (const legacy of [false, true]) {
       let trip = await startScenario("03");
@@ -738,29 +718,6 @@ describe("Offline demo product flow", () => {
     assert.equal(trip.stage, "approve");
     assert.deepEqual(businessValue(trip.stageOutputs?.at(-1)), before);
     assert.equal(trip.paymentRecord, undefined, "retry does not bypass the human approval gate");
-  });
-
-  it("legacy planning and agent endpoints return local demo output without invoking a model", async () => {
-    const plan = await import("../app/api/plan/route");
-    const agent = await import("../app/api/agents/[scenario]/route");
-    const { SCENARIOS } = await import("../lib/agents/scenarios");
-    const routes: Array<() => Promise<Response>> = [
-      () => plan.POST(request({ prompt: "Plan a demo trip to Cape Town", actorId: "USR-sipho" })),
-      ...Object.keys(SCENARIOS).map((scenario) => () => agent.POST(
-        request({ prompt: "Show the prepared demonstration", actorId: "USR-sipho" }),
-        { params: Promise.resolve({ scenario }) },
-      )),
-    ];
-    for (const invoke of routes) {
-      const response = await invoke();
-      const body = await response.json();
-      assert.equal(response.status, 200, JSON.stringify(body));
-      assert.equal(typeof body.dsl, "string");
-      assert.ok(body.dsl.length > 0);
-      assert.ok(Array.isArray(body.nodes) && body.nodes.length > 0);
-    }
-    assert.equal(modelCalls, 0);
-    assert.equal(networkCalls, 0);
   });
 
   it("the direct model client rejects demo requests before reaching its transport", async () => {
