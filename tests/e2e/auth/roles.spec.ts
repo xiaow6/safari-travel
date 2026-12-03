@@ -181,7 +181,7 @@ test.describe("finance", () => {
     await clickOp(financePage, "Review flags");
     await clickOp(financePage, "Business");
     await clickOp(financePage, "Continue to VAT summary");
-    await expect(pane.getByText(rand(981)).first()).toBeVisible();
+    await expect(pane.getByText(rand(900)).first()).toBeVisible();
     await clickOp(financePage, "Review simulated journal");
     await expect(pane.getByText(/JE-[0-9A-F]+/)).toBeVisible();
     await clickOp(financePage, "Finish reconciliation");

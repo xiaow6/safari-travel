@@ -10,11 +10,10 @@ import { expect, openHub, watchConsole } from "./fixtures";
  */
 
 base("every page load is free of 404 resource errors (missing favicon)", async ({ playwright, browserName, channel, baseURL }) => {
-  // Repro: `npm run demo`, open http://localhost:3000 in desktop Chrome, open
+  // Fixed by app/icon.svg; kept as a regression test. Original repro: `npm run demo`, open http://localhost:3000 in desktop Chrome, open
   // DevTools → Console: "Failed to load resource: 404" for /favicon.ico.
   // The app ships no app/icon.* or app/favicon.ico, and layout.tsx declares
   // no icon, so the browser's default request fails on every load.
-  base.fail();
   // Chrome caches the icon lookup per browser profile, so earlier tests in the
   // shared browser would hide it. A fresh browser sees a first visit.
   const browser = await playwright[browserName].launch({ channel });

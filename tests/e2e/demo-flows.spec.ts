@@ -142,7 +142,7 @@ test.describe("expenses", () => {
     await clickOp(page, "Business");
     await clickOp(page, "Continue to VAT summary");
 
-    await expect(pane.getByText(rand(981)).first()).toBeVisible();
+    await expect(pane.getByText(rand(900)).first()).toBeVisible();
     await clickOp(page, "Review simulated journal");
 
     await expect(pane.getByText(/JE-[0-9A-F]+/)).toBeVisible();

@@ -10,14 +10,9 @@ import { expect, resourceStatus, signIn, test } from "./auth-fixtures";
  * The authorisation gaps found at the API are in api-access.spec.ts.
  */
 
-test("a setup link opens a page where the person can choose a password", async ({ page, newVisitor, allowResourceError }) => {
-  // Repro: SAFIRI_AUTH_MODE=required, sign in as an administrator,
-  // POST /api/admin/users/{id}/invite → { path: "/set-password#token=…" }.
-  // Opening that address answers 404: app/set-password/page.tsx does not
-  // exist, so a person cannot use the link they are given; only a direct
-  // POST /api/auth/set-password works.
-  test.fail();
-  allowResourceError(/^\/set-password$/, 404);
+test("a setup link opens a page where the person can choose a password", async ({ page, newVisitor }) => {
+  // Fixed: app/set-password/page.tsx now serves the link an administrator
+  // generates with POST /api/admin/users/{id}/invite. Kept as a regression test.
   await signIn(page, "admin");
   const users = await (await page.request.get("/api/admin/users?status=active&pageSize=1&q=marais")).json();
   const invite = await page.request.post(`/api/admin/users/${users.users[0].id}/invite`, { data: {} });
