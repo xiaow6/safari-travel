@@ -28,7 +28,7 @@ npm run demo
 npm run dev:demo
 ```
 
-不要同时在同一数据文件上运行多份应用实例。当前持久化适合单进程本地演示。
+不要同时在同一数据文件上运行多份应用实例。当前持久化适合单进程本地演示。配置 `DATABASE_URL` 后改用 Postgres（同样只允许单实例，由咨询锁强制），见 `docs/DATABASE.zh-CN.md`。
 
 纯演示无需配置密钥。`.env.example` 提供可选配置模板；真实密钥保存在本机 `.env.local`。运行数据、生成的文档、内部客户方案和本地备份副本不纳入 Git。
 
@@ -40,6 +40,7 @@ npm run dev:demo
 | `SAFIRI_DEMO_DATE` | `2026-09-15`；固定业务基准日，场景和相对日期以此计算 |
 | `SAFIRI_DATA_FILE` | `.local/safiri-demo.json`，保存行程、费用、审计日志和 ID 序列 |
 | `SAFIRI_DATA_FILE=:memory:` | 仅内存，用于隔离测试 |
+| `DATABASE_URL` | 设置后使用 Postgres（先 `npm run db:migrate`）；与 `SAFIRI_DATA_FILE` 同时设置会拒绝启动 |
 | `ZHIPU_API_KEY` | 仅 live 模式需要，保存在未跟踪的 `.env.local` |
 | `ZHIPU_BASE_URL` / `ZHIPU_MODEL` | 沿用现有 GLM client 配置 |
 
@@ -66,7 +67,10 @@ lib/pipeline/scenarios.ts           六个演示场景数据
 lib/agents/runner.ts                真实 GLM 的 tool-use 循环
 lib/agents/tools.ts                 库存、政策、审批、预订、费用工具
 lib/parser/dsl.ts                   SafiriDSL 解析与数据绑定
-lib/db/store.ts                     内存数据、JSON 持久化、事务、哈希审计链
+lib/db/store.ts                     内存数据、事务、哈希审计链；持久化后端可替换
+lib/db/json-backend.ts              JSON 文件后端
+lib/db/postgres/                    Postgres 后端、迁移执行、导入
+db/migrations/                      带版本号的 SQL 迁移
 lib/server/bootstrap.ts             恢复本地数据；空库才生成示例企业
 ```
 

@@ -23,6 +23,11 @@ The working UI uses `/api/trips/start` and `/api/trips/:id/advance` through
   returns clearly identified fixed OCR data in demo, even with credentials.
 - Normal data persists in `.local/safiri-demo.json`; tests must use memory
   or temporary files. Run one application process per data file.
+- Persistence is a replaceable backend (`lib/db/backend.ts`): memory, JSON
+  file, or Postgres when `DATABASE_URL` is set (opened in
+  `instrumentation.ts`; schema via `npm run db:migrate`; single instance
+  enforced by an advisory lock). See `docs/DATABASE.zh-CN.md`. A new DBState
+  collection needs a migration and an `EXPECTED_SCHEMA_VERSION` bump.
 - Fonts are bundled locally. Do not add a runtime or build-time font CDN
   dependency to the offline demonstration.
 

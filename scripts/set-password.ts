@@ -5,12 +5,13 @@
  *
  * The password is read from SAFIRI_NEW_PASSWORD, or typed at a hidden prompt
  * (twice). It is never accepted as a command-line argument. Uses the same
- * data file as the app (SAFIRI_DATA_FILE, default .local/safiri-demo.json);
- * stop the application first — one process per data file. Existing sessions
+ * store as the app (DATABASE_URL, or SAFIRI_DATA_FILE, default
+ * .local/safiri-demo.json); stop the application first — one process per
+ * data file or database (Postgres enforces it with an advisory lock). Existing sessions
  * of that user are revoked.
  */
 import { appendAudit, db } from "../lib/db/store";
-import { ensureBooted } from "../lib/server/bootstrap";
+import { bootStore, shutdownStore } from "../lib/server/bootstrap";
 import { hashPassword, validateNewPassword } from "../lib/auth/password";
 import { revokeUserSessions } from "../lib/auth/session";
 
@@ -52,7 +53,7 @@ async function main() {
     process.exit(2);
   }
   const target = args[0].trim().toLowerCase();
-  ensureBooted();
+  await bootStore();
   const user = db.state.users.find((candidate) => candidate.id.toLowerCase() === target || candidate.email.toLowerCase() === target);
   if (!user) throw new Error(`No user matches ${args[0]}.`);
 
@@ -86,7 +87,7 @@ async function main() {
   console.log(`Password set for ${user.email} (${user.id}, role ${user.role}). Existing sessions revoked.`);
 }
 
-main().catch((error: unknown) => {
+main().then(() => shutdownStore()).catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
 });
