@@ -1,0 +1,66 @@
+/**
+ * POST /api/trips/start
+ * Body: { prompt: string, actorId?: string, pipeline?: "booking" | "expense",
+ *         tripSeed?: Partial<Trip> }
+ *
+ * Starts a fresh Trip, runs Stage 1 (PLAN for booking / MATCH for expense)
+ * via the pipeline runner. Returns the full Trip including the first
+ * stageOutput so the UI can render immediately.
+ *
+ * 400 on bad input.
+ * 422 (Unprocessable Entity) when the AI's output violates the stage contract.
+ */
+
+import { ensureBooted } from "@/lib/server/bootstrap";
+import { db } from "@/lib/db/store";
+import { startTrip } from "@/lib/pipeline/runner";
+import { ContractViolationError } from "@/lib/pipeline/contract-check";
+
+export const runtime = "nodejs";
+export const maxDuration = 300;
+
+export async function POST(req: Request) {
+  ensureBooted();
+  const body = (await req.json().catch(() => null)) as {
+    prompt?: string;
+    actorId?: string;
+    pipeline?: "booking" | "expense";
+    tripSeed?: Record<string, unknown>;
+    deterministic?: boolean;
+    strict?: boolean;
+  } | null;
+  if (typeof body?.prompt !== "string" || !body.prompt.trim()) {
+    return json({ error: "prompt required" }, 400);
+  }
+  if (body.prompt.length > 10_000) return json({ error: "prompt is too long" }, 400);
+  if (body.pipeline && body.pipeline !== "booking" && body.pipeline !== "expense") {
+    return json({ error: "pipeline must be booking or expense" }, 400);
+  }
+  if (body.tripSeed && (typeof body.tripSeed !== "object" || Array.isArray(body.tripSeed))) {
+    return json({ error: "tripSeed must be an object" }, 400);
+  }
+  try {
+    const trip = await db.tx(() =>
+      startTrip(body.prompt!.trim(), {
+        initiatorId: body.actorId,
+        pipeline: body.pipeline,
+        tripSeed: body.tripSeed as never,
+        deterministic: body.deterministic,
+        strict: body.strict,
+      }),
+    );
+    return json({ trip });
+  } catch (e) {
+    if (e instanceof ContractViolationError) {
+      return json({ error: e.message, stage: e.stage, check: e.check }, 422);
+    }
+    return json({ error: (e as Error).message }, 500);
+  }
+}
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}

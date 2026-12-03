@@ -1,0 +1,50 @@
+/**
+ * POST /api/trips/{id}/clarify
+ * Body: { reply: string }
+ *
+ * Feeds the user's reply into the multi-turn BRIEF parser. The trip either
+ * gets another clarifying question (brief.status stays "needs-clarification")
+ * or becomes "complete" and the PLAN stage runs. Returns the updated Trip.
+ */
+
+import { ensureBooted } from "@/lib/server/bootstrap";
+import { db } from "@/lib/db/store";
+import { clarifyTrip } from "@/lib/pipeline/runner";
+import { ContractViolationError } from "@/lib/pipeline/contract-check";
+
+export const runtime = "nodejs";
+export const maxDuration = 300;
+
+export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  ensureBooted();
+  const { id } = await ctx.params;
+  const body = (await req.json().catch(() => null)) as {
+    reply?: string;
+    deterministic?: boolean;
+    strict?: boolean;
+  } | null;
+  if (!body?.reply || typeof body.reply !== "string") {
+    return json({ error: "reply required" }, 400);
+  }
+  try {
+    const trip = await db.tx(() =>
+      clarifyTrip(id, body.reply!, {
+        deterministic: body.deterministic,
+        strict: body.strict,
+      }),
+    );
+    return json({ trip });
+  } catch (e) {
+    if (e instanceof ContractViolationError) {
+      return json({ error: e.message, stage: e.stage, check: e.check }, 422);
+    }
+    return json({ error: (e as Error).message }, 500);
+  }
+}
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}

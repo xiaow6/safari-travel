@@ -1,0 +1,89 @@
+# Safiri AI
+
+面向非洲企业差旅的 AI 工作台。员工描述出差需求，系统准备行程、预算和审批材料；审批后推进模拟预订、付款、行程交付，再进入费用核对。
+
+**当前定位：固定输出的纯本地演示版。** 助手文案、航班报价、证件识别、预订和支付均使用本地演示响应，不需要模型 API key。业务状态和审计实际保存在本地。原有 Zhipu GLM 工具调用路径保留，可显式启用。
+
+- [项目阅读报告](docs/PROJECT-REVIEW.zh-CN.md)：架构、现状、已修复的问题、真实与模拟的边界、后续路线。
+- [5 分钟演示脚本](docs/DEMO.zh-CN.md)：推荐场景和讲解顺序。
+- [真实服务接入说明](docs/INTEGRATIONS.zh-CN.md)：模型和各供应商的替换位置。
+- [原 AI 产品设计](docs/AI-PRD.md)：历史设计意图，部分内容尚未实现。
+
+## 启动
+
+仓库 `.nvmrc` 指定 Node 22.21.1。当前代码是根目录下的 Next.js 应用；早期 pnpm 多应用版本保留在 Git 历史中。
+
+```sh
+npm ci
+npm run demo
+```
+
+打开 http://localhost:3000，点击 **Start guided demo**，开始 5 人开普敦固定场景。首页可展开操作步骤；每次创建新行程，报价始终为 R 29,860。三个主业务页面是 My Trips、Approvals、Expenses。Product reference 保留设计参考。
+
+首页还有两条独立可操作路径：**Start self-service demo**（德班 R 1,840，政策通过后由员工确认），以及 **Start two-step approval**（拉各斯 R 41,240，部门负责人和 CFO 分别审批）。两级审批在一级通过后暂停，二级通过后才预订付款；页面展示当前演示角色和每级决策记录。
+
+`npm run demo` 自动先构建再启动生产服务，并强制 `SAFIRI_AI_MODE=demo`，即使 `.env.local` 或 shell 中保存了 live 设置也不会启用模型。开发时使用：
+
+```sh
+npm run dev:demo
+```
+
+不要同时在同一数据文件上运行多份应用实例。当前持久化适合单进程本地演示。
+
+纯演示无需配置密钥。`.env.example` 提供可选配置模板；真实密钥保存在本机 `.env.local`。运行数据、生成的文档、内部客户方案和本地备份副本不纳入 Git。
+
+## 运行模式与数据
+
+| 配置 | 默认行为 |
+| --- | --- |
+| `SAFIRI_AI_MODE` | `demo`；仅显式设为 `live` 时调用 GLM |
+| `SAFIRI_DEMO_DATE` | `2026-09-15`；固定业务基准日，场景和相对日期以此计算 |
+| `SAFIRI_DATA_FILE` | `.local/safiri-demo.json`，保存行程、费用、审计日志和 ID 序列 |
+| `SAFIRI_DATA_FILE=:memory:` | 仅内存，用于隔离测试 |
+| `ZHIPU_API_KEY` | 仅 live 模式需要，保存在未跟踪的 `.env.local` |
+| `ZHIPU_BASE_URL` / `ZHIPU_MODEL` | 沿用现有 GLM client 配置 |
+
+`GET /api/demo` 返回不含密钥的模式信息、`modelCalls: disabled` 和固定业务日期；`GET /api/health` 返回审计链、数据数量和持久化状态。运行时不访问外部模型或供应商，字体已本地化；首次安装依赖仍需要网络。
+
+预置场景的文案、航班、报价、收据和业务日期固定。行程 ID、操作时间、审计记录会变化，以区分每次演示；同一行程的模拟预订/支付参考号稳定。重复演示从首页重新开始即可，不清空已有结果。
+
+演示助手使用有边界的中英文规则解析器。支持项目城市目录中的城市、ISO 日期、tomorrow/next Tuesday/明天/下周二等常见日期；缺少地点、出发或返回日期时追问。它用于演示业务流程，不能代表真实大模型的语言理解能力。真实模式未在本次修改中进行在线验证。
+
+## 主要代码
+
+```text
+app/page.tsx                        应用入口
+components/safiri/App.tsx           页面导航、行程 hash 地址和刷新恢复
+components/safiri/hub.tsx           需求输入、场景启动、真实工作队列
+components/safiri/live-trip-stage.tsx 阶段主页面与助手输出
+components/safiri/stage-views.tsx   审批、费用、VAT、入账等业务页面
+components/safiri/trip-itinerary.tsx 行程确认
+app/api/trips/[id]/export/route.ts  TXT 行程 / ICS 日历下载
+lib/pipeline/stages.ts              预订与费用的阶段、操作、转换
+lib/pipeline/runner.ts              主流程、自动推进和人工确认关口
+lib/pipeline/demo.ts                演示需求解析、真实本地工具调用和阶段摘要
+lib/pipeline/scenarios.ts           六个演示场景数据
+lib/agents/runner.ts                真实 GLM 的 tool-use 循环
+lib/agents/tools.ts                 库存、政策、审批、预订、费用工具
+lib/parser/dsl.ts                   SafiriDSL 解析与数据绑定
+lib/db/store.ts                     内存数据、JSON 持久化、事务、哈希审计链
+lib/server/bootstrap.ts             恢复本地数据；空库才生成示例企业
+```
+
+`lib/patterns`、`lib/agents/index.ts` 和部分旧组件属于早期原型路径，仍保留供对照。当前工作台使用 `/api/trips/start` 与 `/api/trips/:id/advance` 的 pipeline。
+
+## 验证
+
+```sh
+npm run typecheck
+npm run test:unit
+node --import tsx --test tests/contract.test.ts
+npm run test:demo
+npm run build
+```
+
+`test:demo` 隔离运行实际 route 和状态机，放入假密钥并禁止网络请求，不修改本地演示数据。覆盖自然语言需求、中英文补问、全部场景的重复回放、固定业务日期、OCR 和遗留模型入口、审批后的自动预订、重复操作防护、费用复用、VAT 去重和跨进程恢复。
+
+历史 `test:ui` 只是 SSR HTML / HTTP 检查，不是浏览器点击测试；历史 `test:pipeline` / `test:roles` 有旧的手动逐步推进假设。其中部分旧套件会读取 `.env.local` 发起真实模型请求，不应作为默认演示验收命令。
+
+保留的原型文件原先已有 `@ts-nocheck`，现已移到正确位置；新类型检查通过不等于所有历史 UI 都已完成类型改造。生产构建不再全局忽略 TypeScript 错误。

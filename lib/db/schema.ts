@@ -1,0 +1,383 @@
+/**
+ * Safiri AI data model — Spec v0.4 §6 entities, typed.
+ *
+ * The shape here is what would map onto Postgres tables in production.
+ * For v1 we keep an in-memory store with JSON persistence (lib/db/store.ts);
+ * the swap to Drizzle + Neon (af-south-1) is a one-shot replacement of
+ * the store implementation behind the same API.
+ */
+
+export type Tier = 1 | 2 | 3 | 4 | 5;
+export type Role =
+  | "employee"
+  | "manager"
+  | "director"
+  | "executive"
+  | "travel_manager"
+  | "finance"
+  | "admin";
+
+export interface Organization {
+  id: string;
+  name: string;
+  country: "ZA" | "NG" | "KE" | "EG" | "MA";
+  bbeeRating?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+}
+
+export interface LegalEntity {
+  id: string;
+  orgId: string;
+  name: string;
+  taxNumber: string;
+  vatRegistered: boolean;
+}
+
+export interface OnBehalfGrant {
+  id: string;
+  granteeId: string; // user who can book on behalf
+  grantorId: string; // user for whom they can book
+  validUntil: string; // ISO date
+}
+
+export interface User {
+  id: string;
+  orgId: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  role: Role;
+  tier: Tier;
+  costCentreId: string;
+  managerId?: string;
+  bbeeLevel?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  passportEnc?: string; // encrypted blob (mock)
+  onBehalfGrants?: OnBehalfGrant[];
+  department: string;
+  salaryBand?: string;
+}
+
+export interface CostCentre {
+  id: string;
+  orgId: string;
+  legalEntityId: string;
+  code: string;
+  ownerId: string;
+  budgetZarFy: number;
+  spentZarFy: number;
+  fiscalYear: number;
+}
+
+export interface PolicyRule {
+  id: string;
+  description: string;
+  /** A predicate over trip metadata: returns "pass" | "warn" | "fail" */
+  matcher: (ctx: PolicyContext) => "pass" | "warn" | "fail";
+  /** Human-readable reason emitted on match */
+  reason: (ctx: PolicyContext) => string;
+}
+
+export interface PolicyContext {
+  trip: Trip;
+  user: User;
+  costCentre?: CostCentre;
+  totalZar: number;
+}
+
+export interface ApprovalFlowStep {
+  id: string;
+  kind:
+    | "submit"
+    | "ai-compliance"
+    | "auto-approve"
+    | "manager"
+    | "dept-head"
+    | "finance"
+    | "cfo";
+  /** When to fire — for branch steps */
+  condition?: "always" | "over-cap" | "over-policy" | "group";
+  slaMinutes?: number;
+  threshold?: number; // ZAR threshold for finance / cfo
+}
+
+export interface ApprovalFlow {
+  id: string;
+  orgId: string;
+  version: string;
+  scope: string; // e.g. "domestic", "international", "group"
+  isLive: boolean;
+  steps: ApprovalFlowStep[];
+}
+
+export type BookingStatus = "draft" | "held" | "confirmed" | "cancelled";
+
+export interface BookingLeg {
+  kind: "flight" | "hotel" | "ground" | "visa" | "meal";
+  vendor: string;
+  reference?: string; // PNR / confirmation code (assigned at reservation)
+  amountZar: number;
+  vatZar: number;
+  status?: BookingStatus; // defaults to "draft" until reserve_* tool runs
+  /** ISO timestamp when a "held" reservation expires (PRD §12 Q4). After this,
+   *  the hold is released and SEARCH re-quotes on resume. */
+  heldUntil?: string;
+  metadata: Record<string, unknown>;
+}
+
+/** Single stage's AI output snapshot, stored on the Trip. */
+export interface StageOutput {
+  stage: string;
+  dsl: string;
+  /** Parsed DSL nodes (serialisable). */
+  nodes: unknown;
+  toolCalls: AiToolCall[];
+  contractOk: boolean;
+  ranAt: string;
+  /** Generation latency in ms (model + tools). */
+  durationMs: number;
+}
+
+export type TripStatus =
+  | "draft"
+  | "awaiting-approval"
+  | "approved"
+  | "booked"
+  | "in-flight"
+  | "completed"
+  | "cancelled";
+
+export type TripStage =
+  | "plan"
+  | "self-confirm"
+  | "approve"
+  | "finance-approve"
+  | "search"
+  | "book"
+  | "pay"
+  | "distribute"
+  | "match"
+  | "resolve"
+  | "vat-batch"
+  | "post-gl"
+  | "done"
+  | "cancelled";
+
+export type PipelineKind = "booking" | "expense";
+
+export interface TripApprovalWorkflow {
+  kind: "self" | "single" | "dual";
+  /** Increased after a re-quote so old decisions cannot authorise a new round. */
+  round?: number;
+  selfCapZar?: number;
+  /** Gate names also identify their records in trip.approvals. */
+  steps: Array<{
+    key: "policy-auto" | "self-confirm" | "approve" | "finance-approve";
+    actorId: string;
+    actorName: string;
+    roleLabel: string;
+  }>;
+}
+
+export interface Trip {
+  /** Booking that this expense workflow reconciles; used for idempotent creation. */
+  sourceTripId?: string;
+  id: string;
+  orgId: string;
+  /** Historical 6-pattern label kept for back-compat; canonical model uses `stage`. */
+  pattern: "01" | "02" | "03" | "04" | "05" | "06";
+  pipeline?: PipelineKind;
+  ownerId: string;
+  travellerIds: string[];
+  /** Where the traveller departs from (free-form city or IATA, parsed from prompt). */
+  origin?: string;
+  destination: string;
+  startDate: string;
+  endDate: string;
+  costCentreId: string;
+  status: TripStatus;
+  /** Current stage in the pipeline. */
+  stage?: TripStage;
+  /** Missing on older records, which retain the single-approver workflow. */
+  approvalWorkflow?: TripApprovalWorkflow;
+  /** One snapshot per stage that has run on this trip. */
+  stageOutputs?: StageOutput[];
+  /** Free-text seed prompt that started this trip. */
+  initialPrompt?: string;
+  /** Structured brief parsed from the initial prompt (LLM JSON output).
+   *  Preserves time constraints, purpose, and notes that don't fit elsewhere.
+   *  Also tracks multi-turn clarification state when the initial prompt
+   *  doesn't contain enough info for the planner to proceed. */
+  brief?: {
+    purpose?: string;
+    arriveByLocal?: string;
+    departByLocal?: string;
+    notes?: string;
+    /** "complete" → all critical fields known, PLAN may proceed.
+     *  "needs-clarification" → AI has asked a question, waiting for user reply. */
+    status?: "complete" | "needs-clarification";
+    /** The question the AI is currently asking the user (when needs-clarification). */
+    pendingQuestion?: string;
+    /** What fields are missing — for UI hinting + debugging. */
+    missing?: string[];
+    /** Back-and-forth between user and brief-parser AI before the trip is fully specified. */
+    conversation?: Array<{ role: "user" | "assistant"; content: string; at: string }>;
+  };
+  /** Set by Stage PAY when the current total exceeds the approved cap by > tolerance. */
+  dynamicReapprovalDeltaZar?: number;
+  /** Cap that was last approved by an approver. */
+  approvedCapZar?: number;
+  /** True if this trip has been rerouted back to Approve from Pay due to a
+   *  price delta. Used so the next manager approval can short-circuit
+   *  Search/Book and resume directly at Pay (cart hasn't changed). */
+  rerouteFromPay?: boolean;
+  /** True if held inventory expired and the trip was bounced back to SEARCH to
+   *  re-quote (PRD §12 Q4). Lets the UI explain why the cart was refreshed. */
+  holdsExpired?: boolean;
+  /** Settled payment record. */
+  paymentRecord?: {
+    chargedZar: number;
+    cardLast4: string;
+    settledAt: string;
+    reference: string;
+  };
+  totalZar: number;
+  bookings: BookingLeg[];
+  approvals: ApprovalDecision[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ApprovalDecision {
+  stepId: string;
+  round?: number;
+  approverId: string;
+  decision: "approve" | "approve-with-note" | "decline" | "auto";
+  note?: string;
+  decidedAt: string;
+}
+
+export interface Receipt {
+  resolution?: "business" | "personal";
+  id: string;
+  tripId: string;
+  vendor: string;
+  amountZar: number;
+  vatZar: number;
+  date: string;
+  category: "flight" | "hotel" | "ground" | "meals" | "other";
+  status: "matched" | "auto" | "flag";
+}
+
+/** Passport / travel-doc fields lifted off a photo by OCR (PRD §12 Q8). */
+export interface PassportFields {
+  passportNumber?: string;
+  surname?: string;
+  givenNames?: string;
+  nationality?: string;
+  dateOfBirth?: string; // ISO yyyy-mm-dd
+  sex?: string;
+  expiryDate?: string; // ISO yyyy-mm-dd
+}
+
+/**
+ * One per (group trip × traveller) info-collection invite. The organizer
+ * shares a per-traveller link; the traveller opens it on their phone, snaps a
+ * passport photo, OCR fills the fields, they confirm. Lives in the store so the
+ * organizer's dashboard can poll progress.
+ */
+export interface CollectionSession {
+  token: string; // random share secret — the URL slug
+  tripId: string;
+  travellerId: string;
+  /** pending → traveller hasn't opened/scanned. scanning → OCR in flight.
+   *  review → fields extracted, awaiting traveller confirm. collected → done. */
+  status: "pending" | "scanning" | "review" | "collected";
+  extracted?: PassportFields;
+  /** Extra travel prefs we collect at the same time. */
+  dietary?: string;
+  seatPreference?: "window" | "aisle" | "no-preference";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VatInvoice {
+  id: string;
+  tripId: string;
+  receiptId: string;
+  amountZar: number;
+  vatZar: number;
+  sarsValid: boolean;
+  batchId?: string;
+}
+
+export interface AiAgentRun {
+  id: string;
+  agent: string; // e.g. "Booking-04A"
+  taskId: string;
+  stepIdx: number;
+  toolCalls: AiToolCall[];
+  rawOutput: string;
+  parsedDsl: unknown;
+  startedAt: string;
+  completedAt?: string;
+  status: "running" | "done" | "blocked" | "failed";
+}
+
+export interface AiToolCall {
+  fn: string;
+  args: Record<string, unknown>;
+  result?: unknown;
+  ok: boolean;
+  ms: number;
+}
+
+export interface AiTask {
+  id: string;
+  orgId: string;
+  pattern: "01" | "02" | "03" | "04" | "05" | "06";
+  initiatorId: string;
+  userPrompt: string;
+  status:
+    | "running"
+    | "needs-input"
+    | "awaiting-approval"
+    | "completed"
+    | "cancelled";
+  currentStep: number;
+  totalSteps: number;
+  steps: AiTaskStep[];
+  tripId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiTaskStep {
+  idx: number;
+  title: string;
+  agent: string;
+  state: "pending" | "running" | "needs-input" | "done" | "blocked";
+  aiSay: string;
+  thought: string;
+  toolCalls: AiToolCall[];
+  output?: unknown;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  orgId: string;
+  actorId: string;
+  actorKind: "human" | "ai" | "system";
+  action: string;
+  subjectKind:
+    | "trip"
+    | "task"
+    | "approval"
+    | "user"
+    | "policy"
+    | "receipt"
+    | "vat";
+  subjectId: string;
+  payload: Record<string, unknown>;
+  hashPrev: string | null;
+  hash: string;
+  at: string;
+}

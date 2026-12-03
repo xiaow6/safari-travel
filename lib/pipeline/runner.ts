@@ -1,0 +1,1434 @@
+/**
+ * Pipeline runner.
+ *
+ *   startTrip(prompt, initiator)     — creates a Trip and runs Stage 1 (PLAN)
+ *   advanceTrip(tripId, opKey)       — applies the op's effects, advances stage,
+ *                                       runs the next stage's AI
+ *   runStageAI(trip, stage)          — composes prompt + tools, calls GLM via
+ *                                       runAgentWith, validates output against
+ *                                       contract, persists snapshot
+ *
+ * The runner is the ONLY place that can mutate `trip.stage` and that combines
+ * effects with AI calls. Everything else is a pure helper.
+ */
+
+import { appendAudit, db, newId } from "../db/store";
+import { getGLM } from "../llm/glm";
+import { runAgentWith } from "../agents/runner";
+import { resolveCity } from "../agents/inventory-gen";
+import { demoReference } from "../agents/demo-reference";
+import { callTool } from "../agents/tools";
+import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, hasGateApproval } from "./approval";
+import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
+import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
+import { personas, safiriDslPrimer } from "../agents/prompts";
+import { parseDSL, type DSLNode } from "../parser/dsl";
+import {
+  ContractViolationError,
+  validateAgainstContract,
+} from "./contract-check";
+import {
+  BOOKING_PIPELINE,
+  EXPENSE_PIPELINE,
+  ALL_STAGES,
+  getStage,
+  operationFor,
+  pipelineForStage,
+  type EffectSpec,
+  type StageSpec,
+  type StageKey,
+  type OperationSpec,
+} from "./stages";
+import type {
+  AiToolCall,
+  PipelineKind,
+  StageOutput,
+  Trip,
+  TripStage,
+  User,
+} from "../db/schema";
+
+/* ============================================================ */
+/* Pipeline tuning constants                                     */
+/* ============================================================ */
+
+/** Re-approval trigger: cart total over approved cap by more than this
+ *  fraction reroutes PAY → APPROVE. (PRD §12 Q5 — per-org override later.) */
+const REAPPROVAL_THRESHOLD = 0.05;
+
+/** Confirm-cart fast-forward (PRD §12 Q2): if the SEARCH cart is within this
+ *  fraction of the approved estimate, auto-advance past confirm-cart — the
+ *  human already signed off on that number. Any larger drift stops the
+ *  cascade so the traveller confirms the *actual* itinerary once. */
+const CONFIRM_CART_SOFT_THRESHOLD = 0.005;
+
+/** PNR hold lifetime (PRD §12 Q4). Real Amadeus holds expire ~24h; if a trip
+ *  sits at a human gate (re-approval, confirm-cart) past this, the held
+ *  inventory is released and SEARCH re-quotes on resume. */
+const HOLD_TTL_MS = 24 * 60 * 60 * 1000;
+
+/* ============================================================ */
+/* Brief extraction — turns free-text prompt into structured     */
+/* destination + dates + paxCount BEFORE the PLAN-stage agent    */
+/* runs. Falls back to defaults if GLM unavailable.              */
+/* ============================================================ */
+
+export interface ParsedBrief {
+  destination?: string;
+  origin?: string;
+  startDate?: string; // ISO
+  endDate?: string;   // ISO
+  paxCount?: number;
+  purpose?: string;
+  /** Hard time constraint at destination, e.g. "17:00" — user said "must arrive by 5pm". */
+  arriveByLocal?: string;
+  /** Hard departure cut-off, e.g. "before 09:00 SAST". */
+  departByLocal?: string;
+  /** Anything else worth preserving — meeting venue, hotel preferences, etc. */
+  notes?: string;
+}
+
+export type BriefParseResult =
+  | { status: "complete"; brief: ParsedBrief }
+  | { status: "needs-clarification"; question: string; missing: string[]; brief: ParsedBrief };
+
+export interface BriefTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/**
+ * Multi-turn brief parser. Takes the full conversation so far and either
+ * returns a complete brief OR a single clarifying question.
+ *
+ * Critical rule: when the user gives an arrival time but no return date,
+ * DO NOT default to same-day return. A 5pm arrival can't be a same-day
+ * round-trip. Ask.
+ */
+export async function parseBriefConversation(
+  turns: BriefTurn[],
+  opts: { deterministic?: boolean } = {},
+): Promise<BriefParseResult> {
+  const glm = getGLM();
+  if (opts.deterministic || !glm) return parseDemoBrief(turns);
+  const today = new Date().toISOString().slice(0, 10);
+  const system = [
+    "You are a travel brief intake assistant. You have ONE job: turn a",
+    "free-text travel request into a structured brief, asking ONE",
+    "clarifying question at a time when key info is missing.",
+    "",
+    `Today's date is ${today}. Resolve relative dates (\"tomorrow\", \"明天\",`,
+    "\"next Tuesday\", \"下周三\") to absolute ISO dates.",
+    "",
+    "Reply with ONE JSON object — no prose, no markdown, no code fences. Schema:",
+    "{",
+    '  "status": "complete" | "needs-clarification",',
+    '  "question": "<your single clarifying question in the user\'s language; only when status=needs-clarification>",',
+    '  "missing": ["<field name>", ...],',
+    '  "brief": {',
+    '    "destination": "<primary city, plain English | null>",',
+    '    "origin": "<departure city | null>",',
+    '    "startDate": "<outbound YYYY-MM-DD | null>",',
+    '    "endDate": "<return YYYY-MM-DD | null>",',
+    '    "paxCount": <integer; null if unknown>,',
+    '    "purpose": "<one clause | null>",',
+    '    "arriveByLocal": "<HH:MM 24h destination-local | null>",',
+    '    "departByLocal": "<HH:MM 24h | null>",',
+    '    "notes": "<anything else important | null>"',
+    "  }",
+    "}",
+    "",
+    "When to ask vs proceed:",
+    "- If origin is missing → ASK. Never assume a departure city.",
+    "- If destination is missing → ASK.",
+    "- If startDate is missing → ASK.",
+    "- If endDate is missing AND user gave an arrival time → ASK (\"5pm arrival\" can NOT be same-day return).",
+    "- If endDate is missing AND no arrival constraint AND the wording strongly implies a quick same-day trip (e.g. \"a day-trip\", \"just for the morning meeting\") → proceed with same-day return.",
+    "- If endDate is missing in ALL other cases → ASK \"When are you returning?\"",
+    "- If paxCount is missing → default to 1 silently (do NOT ask).",
+    "- If purpose is missing → leave null silently (do NOT ask).",
+    "",
+    "Asking style:",
+    "- One question per turn. The user is busy.",
+    "- Match the user's language (Chinese in / Chinese out, English in / English out).",
+    "- Concrete: \"When are you flying back to Hangzhou?\" not \"Could you provide more details?\"",
+    "",
+    "Translation:",
+    "- Chinese / Afrikaans / Zulu / French / Arabic city names → English (\"北京\" → \"Beijing\", \"上海\" → \"Shanghai\").",
+    "- \"下午五点前到\" / \"by 5pm\" / \"before 17:00\" → arriveByLocal: \"17:00\".",
+    "",
+    "Once all critical fields are present, return status=\"complete\" — do NOT keep asking.",
+  ].join("\n");
+
+  const messages: { role: "system" | "user" | "assistant"; content: string }[] = [
+    { role: "system", content: system },
+    ...turns.map((t) => ({ role: t.role, content: t.content } as const)),
+  ];
+
+  let raw = "";
+  try {
+    const resp = await glm.chat(messages, { temperature: 0, max_tokens: 400, timeoutMs: 15_000 });
+    raw = (resp.choices?.[0]?.message?.content ?? "").trim();
+  } catch {
+    return parseDemoBrief(turns);
+  }
+
+  const m = raw.match(/\{[\s\S]*\}/);
+  if (!m) return parseDemoBrief(turns);
+  let json: any;
+  try {
+    json = JSON.parse(m[0]);
+  } catch {
+    return parseDemoBrief(turns);
+  }
+
+  const toIso = (d?: string) => {
+    if (!d || typeof d !== "string") return undefined;
+    const s = d.length === 10 ? `${d}T09:00:00.000Z` : d;
+    const t = Date.parse(s);
+    return Number.isFinite(t) ? new Date(t).toISOString() : undefined;
+  };
+  const str = (v: any) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+  const b = json.brief ?? {};
+  const brief: ParsedBrief = {
+    destination: str(b.destination),
+    origin: str(b.origin),
+    startDate: toIso(b.startDate),
+    endDate: toIso(b.endDate),
+    paxCount: Number.isInteger(b.paxCount) && b.paxCount > 0 ? b.paxCount : undefined,
+    purpose: str(b.purpose),
+    arriveByLocal: str(b.arriveByLocal),
+    departByLocal: str(b.departByLocal),
+    notes: str(b.notes),
+  };
+
+  if (json.status === "needs-clarification" && typeof json.question === "string" && json.question.trim()) {
+    return {
+      status: "needs-clarification",
+      question: json.question.trim(),
+      missing: Array.isArray(json.missing) ? json.missing.map(String) : [],
+      brief,
+    };
+  }
+  if (!brief.origin || !brief.destination || !brief.startDate || !brief.endDate) return parseDemoBrief(turns);
+  return { status: "complete", brief };
+}
+
+/* ============================================================ */
+/* startTrip                                                     */
+/* ============================================================ */
+
+export interface StartTripOpts {
+  initiatorId?: string;
+  pipeline?: PipelineKind; // default "booking"
+  /** Optional seed: pre-populate destination + travellers etc. (testing). */
+  tripSeed?: Partial<Trip>;
+  /** Force local demo tools and fixed stage copy even in explicit live mode. */
+  deterministic?: boolean;
+  /** Test mode: throw on contract violation. Default false. */
+  strict?: boolean;
+}
+
+export async function startTrip(
+  prompt: string,
+  opts: StartTripOpts = {},
+): Promise<Trip> {
+  const initiator = resolveInitiator(opts.initiatorId);
+  if (!initiator) throw new Error("no users seeded — call /api/health first");
+
+  const pipeline = opts.pipeline ?? "booking";
+  const firstStage = pipeline === "booking" ? BOOKING_PIPELINE[0] : EXPENSE_PIPELINE[0];
+
+  // A seed supplies travel inputs only. Approval/payment/state fields are
+  // server-owned even when the request came from a built-in demo tile.
+  const allowedSeedFields = new Set(["ownerId", "travellerIds", "origin", "destination", "startDate", "endDate", "costCentreId", "bookings", "seedReceipts", "paxCount", "brief", "approvalWorkflow", "sourceTripId", "pattern"]);
+  const tripSeed = Object.fromEntries(Object.entries(structuredClone(opts.tripSeed ?? {})).filter(([key]) => allowedSeedFields.has(key))) as Record<string, unknown>;
+  if (Array.isArray(tripSeed.bookings)) {
+    tripSeed.bookings = tripSeed.bookings.map((booking) => ({ ...booking, status: "draft", reference: undefined, heldUntil: undefined }));
+  }
+  if (tripSeed.approvalWorkflow) {
+    const kind = (tripSeed.approvalWorkflow as { kind?: string }).kind;
+    tripSeed.approvalWorkflow = { kind: kind === "self" || kind === "dual" ? kind : "single" };
+  }
+  const seedReceipts = Boolean(tripSeed.seedReceipts);
+  const explicitOwnerId = tripSeed.ownerId as string | undefined;
+  const explicitTravellerIds = tripSeed.travellerIds as string[] | undefined;
+  delete tripSeed.seedReceipts;
+
+  // On-behalf grant check: if the trip's owner isn't the initiator, the
+  // initiator must hold a valid grant from the owner. Without this, any user
+  // could spoof a trip on someone else's cost centre.
+  let onBehalfGrantId: string | undefined;
+  if (explicitOwnerId && explicitOwnerId !== initiator.id) {
+    const grants = initiator.onBehalfGrants ?? [];
+    const now = getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
+    const valid = grants.find((g) =>
+      g.grantorId === explicitOwnerId &&
+      Number.isFinite(Date.parse(g.validUntil)) &&
+      Date.parse(g.validUntil) > now,
+    );
+    if (!valid) {
+      throw new Error(
+        `${initiator.id} has no valid on-behalf grant to book for ${explicitOwnerId}`,
+      );
+    }
+    onBehalfGrantId = valid.id;
+  }
+
+  // Free-text prompt → structured brief. Only runs when the caller didn't
+  // already provide destination + dates (i.e. scenario fixtures skip this).
+  const hasCompleteSeed = tripSeed.origin && tripSeed.destination && tripSeed.startDate && tripSeed.endDate;
+  const briefNeeded = !hasCompleteSeed && pipeline === "booking";
+  const intakePrompt = [prompt, tripSeed.origin && `from ${tripSeed.origin}`, tripSeed.destination && `to ${tripSeed.destination}`, tripSeed.startDate && `depart ${String(tripSeed.startDate).slice(0, 10)}`, tripSeed.endDate && `return ${String(tripSeed.endDate).slice(0, 10)}`].filter(Boolean).join(". ");
+  const parseResult: BriefParseResult = briefNeeded
+    ? await parseBriefConversation([{ role: "user", content: intakePrompt }], opts)
+    : { status: "complete", brief: {} };
+  const brief = parseResult.brief;
+  const needsClarification = parseResult.status === "needs-clarification";
+
+  // Merge order: tripSeed wins > brief > defaults. paxCount comes from seed
+  // first, then brief, then 1.
+  const paxCount = Number(tripSeed.paxCount ?? brief.paxCount ?? 1);
+  delete tripSeed.paxCount;
+
+  // Resolve traveller list: explicit > paxCount-based teammate lookup > [initiator].
+  let travellerIds = explicitTravellerIds;
+  if (!travellerIds) {
+    if (paxCount > 1) {
+      const peers = db.state.users
+        .filter((u) => u.department === initiator.department && u.id !== initiator.id)
+        .slice(0, paxCount - 1)
+        .map((u) => u.id);
+      travellerIds = [initiator.id, ...peers];
+    } else {
+      travellerIds = [initiator.id];
+    }
+  }
+
+  const tripId = newId("TRIP");
+  const businessNow = getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
+  const trip: Trip = {
+    id: tripId,
+    orgId: initiator.orgId,
+    pattern: "01",
+    pipeline,
+    ownerId: explicitOwnerId ?? initiator.id,
+    travellerIds,
+    origin: brief.origin ?? "",
+    destination: brief.destination ?? "",
+    startDate:
+      brief.startDate ?? new Date(businessNow + 7 * 86400000).toISOString(),
+    endDate:
+      brief.endDate ?? new Date(businessNow + 10 * 86400000).toISOString(),
+    costCentreId: initiator.costCentreId,
+    status: firstStage.tripStatusOnEnter,
+    stage: firstStage.key,
+    stageOutputs: [],
+    initialPrompt: prompt,
+    brief: {
+      purpose: brief.purpose,
+      arriveByLocal: brief.arriveByLocal,
+      departByLocal: brief.departByLocal,
+      notes: brief.notes,
+      status: needsClarification ? "needs-clarification" : "complete",
+      pendingQuestion: needsClarification && parseResult.status === "needs-clarification" ? parseResult.question : undefined,
+      missing: needsClarification && parseResult.status === "needs-clarification" ? parseResult.missing : undefined,
+      conversation: [
+        { role: "user", content: prompt, at: new Date().toISOString() },
+        ...(needsClarification && parseResult.status === "needs-clarification"
+          ? [{ role: "assistant" as const, content: parseResult.question, at: new Date().toISOString() }]
+          : []),
+      ],
+    },
+    totalZar: 0,
+    bookings: [],
+    approvals: [],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    ...tripSeed,
+  };
+  trip.brief = {
+    ...trip.brief,
+    status: needsClarification ? "needs-clarification" : "complete",
+    pendingQuestion: parseResult.status === "needs-clarification" ? parseResult.question : undefined,
+    missing: parseResult.status === "needs-clarification" ? parseResult.missing : undefined,
+    conversation: [
+      { role: "user", content: intakePrompt, at: new Date().toISOString() },
+      ...(parseResult.status === "needs-clarification" ? [{ role: "assistant" as const, content: parseResult.question, at: new Date().toISOString() }] : []),
+    ],
+  };
+  if (pipeline === "booking") trip.approvalWorkflow = createApprovalWorkflow(trip);
+  else delete trip.approvalWorkflow;
+  if (tripSeed.bookings) {
+    trip.totalZar = trip.bookings.reduce((s, b) => s + b.amountZar, 0);
+    trip.approvedCapZar = undefined;
+  }
+  db.state.trips.push(trip);
+
+  if (seedReceipts) {
+    seedJoburgReceipts(trip);
+  }
+
+  appendAudit({
+    orgId: trip.orgId,
+    actorId: initiator.id,
+    actorKind: "human",
+    action: `pipeline:start:${pipeline}`,
+    subjectKind: "trip",
+    subjectId: trip.id,
+    payload: { prompt, stage: firstStage.key, brief },
+  });
+
+  if (onBehalfGrantId) {
+    appendAudit({
+      orgId: trip.orgId,
+      actorId: initiator.id,
+      actorKind: "human",
+      action: "trip:on-behalf:grant-verified",
+      subjectKind: "trip",
+      subjectId: trip.id,
+      payload: {
+        grantId: onBehalfGrantId,
+        granteeId: initiator.id,
+        grantorId: explicitOwnerId,
+      },
+    });
+  }
+
+  // Skip running the PLAN stage AI if we're still waiting on the user to
+  // clarify essential brief info. The Trip Brief view will render the
+  // pending question + a reply box instead.
+  if (!needsClarification) {
+    await runStageSafe(trip, firstStage, initiator.id, opts);
+    // Auto-cascade: PLAN succeeded with a non-empty cart → advance to APPROVE
+    // so the user (or manager) opens a pre-prepared decision page instead of
+    // a manual "Confirm and submit" click. The Approve-stage AI runs as part
+    // of advanceTrip, producing the routing + justification.
+    if (pipeline === "booking" && trip.stage === "plan" && trip.bookings.length > 0) {
+      try {
+        await advanceTrip(trip.id, "confirm-plan", {
+          actorId: initiator.id,
+          deterministic: opts.deterministic,
+          strict: opts.strict,
+        });
+      } catch {
+        /* leave trip at plan — soft fail */
+      }
+    }
+  }
+  return trip;
+}
+
+/**
+ * Re-open the brief for editing. Flips brief.status back to
+ * "needs-clarification" with a free-form question. The user's next reply
+ * goes through clarifyTrip as normal — the parser sees the full history
+ * (original prompt, prior Q&A, "what would you like to change?", new reply)
+ * and re-extracts the brief.
+ *
+ * Only allowed while the trip is still in PLAN (or earlier) — we don't
+ * support editing a brief after approval has been requested.
+ */
+export async function openBriefEdit(
+  tripId: string,
+  question?: string,
+): Promise<Trip> {
+  const trip = db.state.trips.find((t) => t.id === tripId);
+  if (!trip) throw new Error(`trip not found: ${tripId}`);
+  if (trip.stage && trip.stage !== "plan") {
+    throw new Error(`cannot edit brief once stage advanced to ${trip.stage}`);
+  }
+  const now = new Date().toISOString();
+  const q = question?.trim() || "What would you like to change? You can update destination, dates, traveller count, anything.";
+  const conversation = trip.brief?.conversation ?? [];
+  conversation.push({ role: "assistant", content: q, at: now });
+  trip.brief = {
+    ...trip.brief,
+    status: "needs-clarification",
+    pendingQuestion: q,
+    missing: [],
+    conversation,
+  };
+  trip.updatedAt = now;
+  appendAudit({
+    orgId: trip.orgId,
+    actorId: trip.ownerId,
+    actorKind: "human",
+    action: "trip:brief:edit-open",
+    subjectKind: "trip",
+    subjectId: trip.id,
+    payload: { question: q },
+  });
+  return trip;
+}
+
+/**
+ * Continue the brief conversation. Appends the user's reply, re-runs the
+ * parser with the full history, and either advances to PLAN or stores the
+ * next question.
+ */
+export async function clarifyTrip(
+  tripId: string,
+  userReply: string,
+  opts: { strict?: boolean; deterministic?: boolean } = {},
+): Promise<Trip> {
+  const trip = db.state.trips.find((t) => t.id === tripId);
+  if (!trip) throw new Error(`trip not found: ${tripId}`);
+  if (trip.brief?.status !== "needs-clarification") {
+    throw new Error("trip is not awaiting clarification");
+  }
+
+  const now = new Date().toISOString();
+  const conversation = trip.brief.conversation ?? [];
+  conversation.push({ role: "user", content: userReply, at: now });
+
+  const turns: BriefTurn[] = conversation.map((c) => ({ role: c.role, content: c.content }));
+  const parseResult = await parseBriefConversation(turns, opts);
+
+  if (parseResult.status === "needs-clarification") {
+    conversation.push({
+      role: "assistant",
+      content: parseResult.question,
+      at: new Date().toISOString(),
+    });
+    trip.brief = {
+      ...trip.brief,
+      ...parseResult.brief,
+      status: "needs-clarification",
+      pendingQuestion: parseResult.question,
+      missing: parseResult.missing,
+      conversation,
+    };
+    trip.updatedAt = new Date().toISOString();
+    appendAudit({
+      orgId: trip.orgId,
+      actorId: trip.ownerId,
+      actorKind: "human",
+      action: "trip:clarify:reply",
+      subjectKind: "trip",
+      subjectId: trip.id,
+      payload: { question: parseResult.question, missing: parseResult.missing },
+    });
+    return trip;
+  }
+
+  // Brief is complete — backfill trip fields and run the PLAN stage AI.
+  const b = parseResult.brief;
+  if (b.destination) trip.destination = b.destination;
+  if (b.origin) trip.origin = b.origin;
+  if (b.startDate) trip.startDate = b.startDate;
+  if (b.endDate) trip.endDate = b.endDate;
+  if (b.paxCount && trip.travellerIds.length !== b.paxCount) {
+    // Expand traveller list using teammates from the same dept.
+    const initiator = db.state.users.find((u) => u.id === trip.ownerId);
+    if (initiator) {
+      const peers = db.state.users
+        .filter((u) => u.department === initiator.department && u.id !== initiator.id)
+        .slice(0, b.paxCount - 1)
+        .map((u) => u.id);
+      trip.travellerIds = [trip.ownerId, ...peers];
+    }
+  }
+  // Editing an unsubmitted brief invalidates the previous itinerary quote.
+  trip.bookings = [];
+  trip.totalZar = 0;
+  trip.approvedCapZar = undefined;
+  trip.brief = {
+    ...trip.brief,
+    purpose: b.purpose ?? trip.brief?.purpose,
+    arriveByLocal: b.arriveByLocal ?? trip.brief?.arriveByLocal,
+    departByLocal: b.departByLocal ?? trip.brief?.departByLocal,
+    notes: b.notes ?? trip.brief?.notes,
+    status: "complete",
+    pendingQuestion: undefined,
+    missing: undefined,
+    conversation,
+  };
+  trip.updatedAt = new Date().toISOString();
+
+  appendAudit({
+    orgId: trip.orgId,
+    actorId: trip.ownerId,
+    actorKind: "human",
+    action: "trip:clarify:complete",
+    subjectKind: "trip",
+    subjectId: trip.id,
+    payload: { brief: b },
+  });
+
+  // Run PLAN stage AI now that we have full info.
+  const firstStage = (trip.pipeline === "expense" ? EXPENSE_PIPELINE : BOOKING_PIPELINE)[0];
+  await runStageSafe(trip, firstStage, trip.ownerId, opts);
+
+  // Auto-cascade past PLAN → APPROVE: AI has the cart picked, run the
+  // approval-stage analysis so the human opens a pre-prepared decision.
+  if (trip.pipeline !== "expense" && trip.stage === "plan" && trip.bookings.length > 0) {
+    try {
+      await advanceTrip(trip.id, "confirm-plan", {
+        actorId: trip.ownerId,
+        deterministic: opts.deterministic,
+        strict: opts.strict,
+      });
+    } catch {
+      /* soft fail — user can still see brief view and confirm manually */
+    }
+  }
+  return trip;
+}
+
+/** Wraps runStageAI so non-strict callers swallow ALL errors (including GLM
+ *  network failures). The trip still gets a snapshot recorded with
+ *  contractOk=false; the human view continues. */
+async function runStageSafe(
+  trip: Trip,
+  stage: StageSpec,
+  actorId: string,
+  opts: { deterministic?: boolean; strict?: boolean },
+): Promise<void> {
+  try {
+    await runStageAI(trip, stage, actorId, opts);
+  } catch (e) {
+    if (opts.strict) throw e;
+    // Non-strict, user-facing (PRD §12 Q11): a stage-level failure (GLM 5xx,
+    // timeout) shouldn't leave a blank bubble. Render a graceful card + a Retry
+    // action instead of an empty snapshot. Tool-level failures never reach here
+    // — callTool turns those into tool results the model recovers from in-loop.
+    const fallbackDsl = stageFailureDsl(stage);
+    trip.stageOutputs = trip.stageOutputs ?? [];
+    trip.stageOutputs.push({
+      stage: stage.key,
+      dsl: fallbackDsl,
+      nodes: parseDSL(fallbackDsl) as unknown,
+      toolCalls: [],
+      contractOk: false,
+      ranAt: new Date().toISOString(),
+      durationMs: 0,
+    });
+    appendAudit({
+      orgId: trip.orgId,
+      actorId: stage.persona,
+      actorKind: "ai",
+      action: `ai:stage:soft-fail:${stage.key}`,
+      subjectKind: "trip",
+      subjectId: trip.id,
+      payload: { error: (e as Error).message },
+    });
+  }
+}
+
+/** Human-friendly DSL shown when a whole stage's AI call fails (PRD §12 Q11). */
+function stageFailureDsl(stage: StageSpec): string {
+  return [
+    `<safiri:card kind="warning" title="Couldn't finish ${stage.title.toLowerCase()} just now">`,
+    `The planner could not finish this step. Your existing trip details are preserved. `,
+    `Check the itinerary details and retry this step. `,
+    `<safiri:action call="retry" label="Retry this step" />`,
+    `</safiri:card>`,
+  ].join("");
+}
+
+/* ============================================================ */
+/* advanceTrip                                                   */
+/* ============================================================ */
+
+export interface AdvanceOpts {
+  actorId?: string;
+  /** UI snapshot gate: stale actions must not execute on a later screen. */
+  expectedStage?: string;
+  expectedApprovalRound?: number;
+  note?: string;
+  args?: Record<string, unknown>;
+  /** Force local demo tools and fixed stage copy even in explicit live mode. */
+  deterministic?: boolean;
+  /** Test mode: throw on contract violation. Default false. */
+  strict?: boolean;
+}
+
+export async function advanceTrip(
+  tripId: string,
+  opKey: string,
+  opts: AdvanceOpts = {},
+): Promise<Trip> {
+  const trip = db.state.trips.find((t) => t.id === tripId);
+  if (!trip) throw new Error(`trip not found: ${tripId}`);
+  const stageKey: StageKey = (trip.stage ?? "plan") as StageKey;
+  if (opts.expectedStage && opts.expectedStage !== stageKey) {
+    throw new Error(`operation not allowed: expected stage "${opts.expectedStage}", current stage "${stageKey}"`);
+  }
+  if (opts.expectedApprovalRound !== undefined && opts.expectedApprovalRound !== (trip.approvalWorkflow?.round ?? 1)) {
+    throw new Error("operation not allowed: this approval request belongs to an earlier round.");
+  }
+  const stage = getStage(stageKey);
+  if (!stage) throw new Error(`unknown stage on trip: ${stageKey}`);
+  const op = operationFor(stageKey, opKey);
+  if (!op) {
+    throw new Error(`operation "${opKey}" not allowed on stage "${stageKey}"`);
+  }
+  const gate = currentApprovalActor(trip);
+  const actorId = opts.actorId ?? (getRuntimeMode().mode === "demo" ? gate?.actorId : undefined) ?? trip.ownerId;
+  if (gate && actorId !== gate.actorId) {
+    throw new Error(`actor not allowed: ${gate.actorName} (${gate.roleLabel}) must act at ${stageKey}`);
+  }
+  if (stageKey === "finance-approve" && !hasGateApproval(trip, "approve")) {
+    throw new Error("Finance approval not allowed before department approval.");
+  }
+
+  if (stageKey === "plan" && opKey === "confirm-plan" &&
+      (trip.brief?.status === "needs-clarification" || !trip.destination || trip.bookings.length === 0)) {
+    throw new Error("Complete the travel brief and prepare an itinerary before submitting.");
+  }
+  if (["approve", "finance-approve", "confirm-booking", "confirm-cart", "advance-to-distribute"].includes(opKey) &&
+      (trip.bookings.length === 0 || trip.bookings.some((b) => !Number.isFinite(b.amountZar) || b.amountZar <= 0))) {
+    throw new Error("A valid, non-empty itinerary is required before booking or payment.");
+  }
+  if (stageKey === "plan" && opKey === "confirm-plan" && approvalKind(trip) === "self") {
+    await checkSelfServicePolicy(trip);
+  }
+  if (stageKey === "self-confirm" && opKey === "confirm-booking") {
+    const eligible = await checkSelfServicePolicy(trip);
+    if (!eligible) {
+      trip.stage = "approve";
+      trip.status = "awaiting-approval";
+      await runStageSafe(trip, getStage("approve")!, actorId, opts);
+      trip.updatedAt = new Date().toISOString();
+      return trip;
+    }
+  }
+
+  // Apply effects.
+  for (const effect of op.effects) {
+    applyEffect(effect, { trip, op, stage, actorId, note: opts.note });
+  }
+
+  // If a status change took us to a terminal state, we're done.
+  if (trip.stage === "done" || trip.stage === "cancelled") {
+    trip.updatedAt = new Date().toISOString();
+    return trip;
+  }
+
+  onEnterStage(trip);
+
+  // Otherwise, run the AI for the NEW current stage.
+  const nextStageKey: StageKey = (trip.stage ?? stage.nextStage) as StageKey;
+  const nextStage = getStage(nextStageKey);
+  if (nextStage && nextStage.key !== "done" && nextStage.key !== "cancelled") {
+    await runStageSafe(trip, nextStage, actorId, {
+      deterministic: opts.deterministic,
+      strict: opts.strict,
+    });
+  }
+
+  // Auto-cascade: AI prepares the next steps without waiting for human
+  // clicks, stopping only at hard gates (approve = human required, dynamic
+  // reapproval = back to approve, distribute = visual finish line).
+  await autoCascade(trip, actorId, {
+    deterministic: opts.deterministic,
+    strict: opts.strict,
+  });
+
+  trip.updatedAt = new Date().toISOString();
+  return trip;
+}
+
+/**
+ * Side effects that fire when the trip enters a new stage. Currently:
+ *   - PAY: if total exceeds approved cap by > 5%, reroute back to APPROVE
+ *          with a dynamicReapprovalDeltaZar so the manager sees the diff.
+ *   - BOOK: stamp every cart leg with a held-PNR + status="held". In real
+ *           prod this would call reserve_* through the GDS; for the demo we
+ *           generate stable simulated references so the BookingCart view
+ *           has something to display.
+ */
+function onEnterStage(trip: Trip) {
+  if (trip.stage === "pay" || trip.stage === "book") {
+    const enteringPay = trip.stage === "pay";
+    // PRD §12 Q4: before we'd charge, check the held inventory hasn't expired
+    // while the trip sat at a human gate. If it has, sweepExpiredHolds reroutes
+    // us back to SEARCH to re-quote — don't pay for seats we no longer hold.
+    if (enteringPay && sweepExpiredHolds(trip)) return;
+
+    const cartTotal = trip.bookings.reduce((s, b) => s + b.amountZar, 0);
+    const approved = trip.approvedCapZar ?? cartTotal;
+    const delta = cartTotal - approved;
+    if (approved > 0 && delta > 0 && delta / approved > REAPPROVAL_THRESHOLD) {
+      trip.dynamicReapprovalDeltaZar = delta;
+      trip.rerouteFromPay = enteringPay;
+      if (approvalKind(trip) === "self") trip.approvalWorkflow = createApprovalWorkflow(trip, "single");
+      if (trip.approvalWorkflow) trip.approvalWorkflow.round = (trip.approvalWorkflow.round ?? 1) + 1;
+      trip.stage = "approve";
+      trip.status = "awaiting-approval";
+      appendAudit({
+        orgId: trip.orgId,
+        actorId: "SYSTEM",
+        actorKind: "system",
+        action: "pipeline:reroute:reapproval",
+        subjectKind: "trip",
+        subjectId: trip.id,
+        payload: {
+          deltaZar: delta,
+          deltaPct: Math.round((delta / approved) * 10000) / 10000,
+          cartTotalZar: cartTotal,
+          approvedCapZar: approved,
+        },
+      });
+      return;
+    }
+    if (enteringPay) {
+      assertBookingAuthorised(trip);
+      return;
+    }
+  }
+
+  if (trip.stage === "book") {
+    assertBookingAuthorised(trip);
+    let assigned = 0;
+    for (const b of trip.bookings) {
+      if (!b.reference || b.status === "draft") {
+        if (b.kind === "flight" && b.reference && !b.metadata.flightCode) b.metadata.flightCode = b.reference;
+        const prefix = b.kind === "flight" ? "PNR" : b.kind === "hotel" ? "HTL" : "GRD";
+        b.reference = demoReference(prefix, trip.id, trip.bookings.indexOf(b), b.vendor, b.amountZar);
+        b.status = "held";
+        const heldAt = getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
+        b.heldUntil = new Date(heldAt + HOLD_TTL_MS).toISOString();
+        assigned += 1;
+      }
+    }
+    if (assigned > 0) {
+      appendAudit({
+        orgId: trip.orgId,
+        actorId: "SYSTEM",
+        actorKind: "system",
+        action: "pipeline:book:hold-references",
+        subjectKind: "trip",
+        subjectId: trip.id,
+        payload: { count: assigned, holdTtlHours: HOLD_TTL_MS / 3_600_000 },
+      });
+    }
+  }
+}
+
+/**
+ * PRD §12 Q4 — release held inventory that expired while the trip waited at a
+ * human gate. The realistic window: a price delta rerouted PAY → APPROVE, the
+ * approval chain (manager → director → CFO) took two days, and the Amadeus
+ * holds stamped at BOOK timed out. On resume we don't want to charge for seats
+ * we no longer hold, so we release them and bounce back to SEARCH for a fresh
+ * quote. Returns true if it rerouted (caller should bail out of onEnterStage).
+ */
+function sweepExpiredHolds(trip: Trip): boolean {
+  const now = getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
+  const expired = trip.bookings.filter(
+    (b) => b.status === "held" && b.heldUntil && Date.parse(b.heldUntil) < now,
+  );
+  if (expired.length === 0) return false;
+
+  for (const b of expired) {
+    b.status = "draft";
+    b.reference = undefined;
+    b.heldUntil = undefined;
+  }
+  trip.holdsExpired = true;
+  trip.stage = "search";
+  trip.status = "approved";
+  appendAudit({
+    orgId: trip.orgId,
+    actorId: "SYSTEM",
+    actorKind: "system",
+    action: "pipeline:holds:expired-requote",
+    subjectKind: "trip",
+    subjectId: trip.id,
+    payload: { releasedCount: expired.length, kinds: expired.map((b) => b.kind) },
+  });
+  return true;
+}
+
+/**
+ * After a human-triggered advance, see how much further the AI can take the
+ * trip without human input. The vision is "AI 都干好了，人走一遍确认": by
+ * the time the human lands on a page, the next 2-3 stages are already
+ * prepared.
+ *
+ * Soft auto-advance:
+ *   search → book   (cart populated)
+ *   book   → pay    (PNRs assigned by onEnterStage)
+ *   pay    → distribute (no reapproval delta)
+ *
+ * Hard stops (cascade exits):
+ *   approve        — only a human can grant approval
+ *   dynamic delta  — onEnterStage:pay rerouted us back to approve
+ *   distribute     — user sees the finished trip + clicks "close"
+ *   done/cancelled — terminal
+ */
+async function autoCascade(
+  trip: Trip,
+  actorId: string,
+  opts: { deterministic?: boolean; strict?: boolean },
+) {
+  let safety = 6;
+  while (safety-- > 0) {
+    const decision = decideAutoCascade(trip);
+    if (!decision.advance) break;
+
+    const stageKey = trip.stage as StageKey;
+    const stage = getStage(stageKey);
+    const op = stage && operationFor(stageKey, decision.opKey);
+    if (!stage || !op) break;
+
+    appendAudit({
+      orgId: trip.orgId,
+      actorId: "SYSTEM",
+      actorKind: "system",
+      action: `pipeline:auto-cascade:${stageKey}:${decision.opKey}`,
+      subjectKind: "trip",
+      subjectId: trip.id,
+      payload: { from: stageKey, opKey: decision.opKey },
+    });
+
+    for (const effect of op.effects) {
+      applyEffect(effect, { trip, op, stage, actorId, note: "auto-cascade" });
+    }
+
+    if (trip.stage === "done" || trip.stage === "cancelled") break;
+
+    onEnterStage(trip);
+
+    // onEnterStage may have rerouted us (e.g. pay→approve on reapproval).
+    // In that case we stop — approve is a hard gate.
+    if (["approve", "self-confirm", "finance-approve"].includes(trip.stage ?? "")) break;
+
+    const nextStage = getStage(trip.stage as StageKey);
+    if (nextStage && nextStage.key !== "done" && nextStage.key !== "cancelled") {
+      await runStageSafe(trip, nextStage, actorId, opts);
+    }
+  }
+}
+
+/** How far the live SEARCH cart has drifted from the approved estimate. */
+function cartDriftFromApproved(trip: Trip): number {
+  const cartTotal = trip.bookings.reduce((s, b) => s + b.amountZar, 0);
+  const approved = trip.approvedCapZar ?? cartTotal;
+  if (approved <= 0) return 0;
+  return Math.abs(cartTotal - approved) / approved;
+}
+
+function decideAutoCascade(
+  trip: Trip,
+): { advance: boolean; opKey: string } {
+  switch (trip.stage) {
+    case "search":
+      // Cart proposed by PLAN / refined by SEARCH. Fast-forward past
+      // confirm-cart ONLY if the cart still matches what was approved (the
+      // human already OK'd that number). Any real drift stops the cascade so
+      // the traveller eyeballs the actual itinerary once. (PRD §12 Q2)
+      if (trip.bookings.length === 0) {
+        return { advance: false, opKey: "" };
+      }
+      if (cartDriftFromApproved(trip) < CONFIRM_CART_SOFT_THRESHOLD) {
+        return { advance: true, opKey: "confirm-cart" };
+      }
+      return { advance: false, opKey: "" };
+
+    case "book":
+      // PNRs already assigned by onEnterStage("book"). Advance to PAY.
+      return { advance: true, opKey: "advance-to-pay" };
+
+    case "pay":
+      // If onEnterStage flagged a reapproval delta, we'd already be back at
+      // approve (cascade loop breaks). So if we're here, no reapproval needed.
+      if (trip.dynamicReapprovalDeltaZar && trip.dynamicReapprovalDeltaZar > 0) {
+        return { advance: false, opKey: "" };
+      }
+      return { advance: true, opKey: "advance-to-distribute" };
+
+    default:
+      // approve / plan / distribute / expense stages / done / cancelled —
+      // all are hard gates or terminal. No auto-advance.
+      return { advance: false, opKey: "" };
+  }
+}
+
+/* ============================================================ */
+/* runStageAI                                                    */
+/* ============================================================ */
+
+export interface RunStageOpts {
+  /** Run the local demo tools and fixed stage copy without calling GLM. */
+  deterministic?: boolean;
+  /** If true (test/dev mode), throw ContractViolationError on bad AI output
+   *  so we can debug prompts. If false (production / user-facing): record
+   *  violation, set contractOk=false, but keep the trip advancing so the
+   *  human view stays usable. AI is purely additive. */
+  strict?: boolean;
+}
+
+export async function runStageAI(
+  trip: Trip,
+  stage: StageSpec,
+  actorId: string,
+  opts: RunStageOpts = {},
+): Promise<StageOutput> {
+  const startedAt = Date.now();
+  const useDeterministic = opts.deterministic || !getGLM();
+
+  let dsl: string;
+  let toolCalls: AiToolCall[] = [];
+
+  if (useDeterministic) {
+    const result = await runDemoStage(trip, stage, actorId);
+    dsl = result.dsl;
+    toolCalls = result.toolCalls;
+  } else {
+    const glm = getGLM()!;
+    const ctx = materialiseContext(trip);
+    const systemPrompt = composeSystem(stage, ctx);
+    const userMessage = composeUser(stage, ctx);
+
+    appendAudit({
+      orgId: trip.orgId,
+      actorId: stage.persona,
+      actorKind: "ai",
+      action: `ai:stage:start:${stage.key}`,
+      subjectKind: "trip",
+      subjectId: trip.id,
+      payload: { tools: stage.allowedTools },
+    });
+
+    const res = await runAgentWith(glm, {
+      actorId,
+      tripId: trip.id,
+      prompt: userMessage,
+      scenario: {
+        scenario: `stage:${stage.key}`,
+        system: systemPrompt,
+        tools: stage.allowedTools,
+        temperature: 0.4,
+        max_tokens: 1500,
+        maxSteps: stage.maxToolLoops,
+      },
+    });
+    dsl = res.dsl;
+    toolCalls = res.toolCalls;
+  }
+
+  const nodes = parseDSL(dsl);
+  const check = validateAgainstContract(nodes, stage.outputContract);
+  const durationMs = Date.now() - startedAt;
+
+  const snapshot: StageOutput = {
+    stage: stage.key,
+    dsl,
+    nodes: nodes as unknown,
+    toolCalls,
+    contractOk: check.ok,
+    ranAt: new Date().toISOString(),
+    durationMs,
+  };
+  trip.stageOutputs = trip.stageOutputs ?? [];
+  trip.stageOutputs.push(snapshot);
+
+  appendAudit({
+    orgId: trip.orgId,
+    actorId: stage.persona,
+    actorKind: "ai",
+    action: `ai:stage:done:${stage.key}`,
+    subjectKind: "trip",
+    subjectId: trip.id,
+    payload: { contractOk: check.ok, toolCount: toolCalls.length, durationMs },
+  });
+
+  if (!check.ok) {
+    appendAudit({
+      orgId: trip.orgId,
+      actorId: stage.persona,
+      actorKind: "ai",
+      action: `ai:stage:contract-violation`,
+      subjectKind: "trip",
+      subjectId: trip.id,
+      payload: { ...check },
+    });
+    // Strict mode (tests / dev) — throw so the prompt can be debugged.
+    // Production / user-facing: keep going. The human view doesn't depend on
+    // AI's narrative being correct.
+    if (opts.strict) throw new ContractViolationError(stage.key, check);
+  }
+
+  return snapshot;
+}
+
+/* ============================================================ */
+/* effects                                                       */
+/* ============================================================ */
+
+function applyEffect(
+  effect: EffectSpec,
+  ctx: { trip: Trip; op: OperationSpec; stage: StageSpec; actorId: string; note?: string },
+) {
+  const { trip, op, stage, actorId, note } = ctx;
+  switch (effect.kind) {
+    case "advance":
+      // The effect that moves us to the next stage. nextStage is read from
+      // set-trip-stage effects above; if none provided, fall back to spec.
+      if (!trip.stage || trip.stage === stage.key) {
+        trip.stage = stage.nextStage as TripStage;
+      }
+      return;
+
+    case "set-trip-status":
+      trip.status = effect.status;
+      return;
+
+    case "set-trip-stage": {
+      // Re-approval short-circuit: if the manager just re-approved a price
+      // delta and the approve op tries to send us back to Search, skip Search
+      // and Book (cart hasn't changed since last review) and jump straight to
+      // Pay. We detect re-approval via the presence of a previous "pay" stage
+      // output on this trip.
+      let targetStage = effect.stage;
+      if (stage.key === "plan" && effect.stage === "approve" && approvalKind(trip) === "self") targetStage = "self-confirm";
+      if (stage.key === "approve" && effect.stage === "search" && approvalKind(trip) === "dual") targetStage = "finance-approve";
+      if (targetStage === "search" && trip.rerouteFromPay) {
+        targetStage = "pay";
+        trip.rerouteFromPay = false;
+        appendAudit({
+          orgId: trip.orgId,
+          actorId: "SYSTEM",
+          actorKind: "system",
+          action: "pipeline:reapproval:short-circuit",
+          subjectKind: "trip",
+          subjectId: trip.id,
+          payload: { skipped: ["search", "book"], targetStage: "pay" },
+        });
+      }
+      trip.stage = targetStage as TripStage;
+      // When the trip enters a new stage, also bump status to that stage's
+      // tripStatusOnEnter — keeps trip.status in sync with the pipeline.
+      // EXCEPT for terminal stages (done/cancelled): their status is set
+      // explicitly by a preceding set-trip-status effect; we don't override.
+      if (targetStage !== "done" && targetStage !== "cancelled") {
+        const nextSpec = getStage(targetStage as StageKey);
+        if (nextSpec) trip.status = nextSpec.tripStatusOnEnter;
+      }
+      return;
+    }
+
+    case "append-approval": {
+      const hint = stage.key === "approve" && approvalKind(trip) === "dual" ? "dept-head" : effect.approverHint;
+      const approverId = currentApprovalActor(trip)?.actorId ?? resolveApprover(trip, hint, actorId);
+      trip.approvals.push({
+        stepId: trip.approvalWorkflow ? stage.key : `stage-${stage.key}`,
+        ...(trip.approvalWorkflow ? { round: trip.approvalWorkflow.round ?? 1 } : {}),
+        approverId,
+        decision: effect.decision,
+        note,
+        decidedAt: new Date().toISOString(),
+      });
+      appendAudit({
+        orgId: trip.orgId,
+        actorId: approverId,
+        actorKind: effect.decision === "auto" ? "ai" : "human",
+        action: `approval:${effect.decision}:${hint}`,
+        subjectKind: "trip",
+        subjectId: trip.id,
+        payload: { stage: stage.key, opKey: op.key, note },
+      });
+      // When the approver approves, lock the approved cap.
+      const finalGate = !(stage.key === "approve" && approvalKind(trip) === "dual");
+      if (finalGate && (effect.decision === "approve" || effect.decision === "approve-with-note" || effect.decision === "auto")) {
+        const sum = trip.bookings.reduce((s, b) => s + b.amountZar, 0);
+        trip.approvedCapZar = sum || trip.totalZar;
+        // Clear any prior re-approval delta now that this round is approved.
+        trip.dynamicReapprovalDeltaZar = undefined;
+      }
+      return;
+    }
+
+    case "audit":
+      appendAudit({
+        orgId: trip.orgId,
+        actorId,
+        actorKind: "human",
+        action: effect.action,
+        subjectKind: "trip",
+        subjectId: trip.id,
+        payload: { stage: stage.key, opKey: op.key },
+      });
+      return;
+
+    case "resolve-receipt": {
+      const receipt = db.state.receipts.find(
+        (r) => r.tripId === trip.id && r.vendor.includes(effect.vendorContains),
+      );
+      if (!receipt || receipt.status !== "flag" || receipt.resolution) return;
+      receipt.status = "matched";
+      receipt.resolution = effect.resolution;
+      if (effect.resolution === "personal") {
+        db.state.vatInvoices = db.state.vatInvoices.filter((v) => v.receiptId !== receipt.id);
+      }
+      if (effect.resolution === "business" && receipt.vatZar > 0 && !db.state.vatInvoices.some((v) => v.receiptId === receipt.id)) {
+        db.state.vatInvoices.push({
+          id: newId("VAT"),
+          tripId: trip.id,
+          receiptId: receipt.id,
+          amountZar: receipt.amountZar,
+          vatZar: receipt.vatZar,
+          sarsValid: receipt.vatZar >= 10 && receipt.amountZar >= 50,
+          batchId: getDemoVatBatch(),
+        });
+      }
+      appendAudit({
+        orgId: trip.orgId,
+        actorId,
+        actorKind: "human",
+        action: `receipt:resolve:${effect.resolution}`,
+        subjectKind: "receipt",
+        subjectId: receipt.id,
+        payload: { vendor: receipt.vendor, amountZar: receipt.amountZar },
+      });
+      syncExpenseTotal(trip);
+      return;
+    }
+
+    case "set-payment": {
+      assertBookingAuthorised(trip);
+      // In AI mode, charge_card tool already wrote paymentRecord. In human
+      // mode, populate it here so the trip can complete without LLM tools.
+      if (effect.status === "paid" && !trip.paymentRecord) {
+        const sum = trip.bookings.reduce((s, b) => s + b.amountZar, 0);
+        trip.paymentRecord = {
+          chargedZar: sum,
+          cardLast4: "4242",
+          settledAt: new Date().toISOString(),
+          reference: demoReference("CHG", trip.id, sum),
+        };
+        // Promote bookings: draft|held → confirmed.
+        for (const b of trip.bookings) {
+          if (b.status !== "cancelled") b.status = "confirmed";
+        }
+      }
+      appendAudit({
+        orgId: trip.orgId,
+        actorId,
+        actorKind: "human",
+        action: `payment:${effect.status}`,
+        subjectKind: "trip",
+        subjectId: trip.id,
+        payload: { reference: trip.paymentRecord?.reference, chargedZar: trip.paymentRecord?.chargedZar },
+      });
+      return;
+    }
+
+    case "set-dynamic-reapproval":
+      trip.dynamicReapprovalDeltaZar = effect.deltaZar;
+      return;
+  }
+}
+
+/* ============================================================ */
+/* Helpers                                                       */
+/* ============================================================ */
+
+/** Policy automation authorises only a single traveller within the explicit
+ * self-service allowance; the human still has a separate booking decision.
+ */
+async function checkSelfServicePolicy(trip: Trip): Promise<boolean> {
+  const cap = trip.approvalWorkflow?.selfCapZar ?? 12_000;
+  const total = trip.bookings.reduce((sum, booking) => sum + booking.amountZar, 0);
+  const allEconomy = trip.bookings.filter((booking) => booking.kind === "flight").every((booking) => {
+    const segments = Array.isArray(booking.metadata.segments) ? booking.metadata.segments as Array<Record<string, unknown>> : [];
+    return [booking.metadata, ...segments].every((metadata) => [metadata.class, metadata.cabin].every((cabin) => cabin === undefined || cabin === "eco"));
+  });
+  const cabin = allEconomy ? "eco" : "biz";
+  const result = await callTool("evaluate_policy", { travellerId: trip.ownerId, costCentreId: trip.costCentreId, totalZar: total, paxCount: trip.travellerIds.length, cabin }, { actorId: "Approval-01", tripId: trip.id });
+  const policy = result.result as { overallVerdict?: string } | undefined;
+  const eligible = result.ok && policy?.overallVerdict === "pass" && total > 0 && total <= cap && trip.travellerIds.length === 1 && cabin === "eco";
+  trip.totalZar = total;
+  if (!eligible) {
+    trip.approvalWorkflow = createApprovalWorkflow(trip, "single");
+    appendAudit({ orgId: trip.orgId, actorId: "Approval-01", actorKind: "ai", action: "approval:self-service:escalated", subjectKind: "trip", subjectId: trip.id, payload: { totalZar: total, selfCapZar: cap } });
+    return false;
+  }
+  if (!hasGateApproval(trip, "policy-auto")) {
+    trip.approvals.push({ stepId: "policy-auto", round: trip.approvalWorkflow?.round ?? 1, approverId: "Approval-01", decision: "auto", note: `Within the R ${cap} self-service allowance and configured policy. Traveller confirmation is still required.`, decidedAt: new Date().toISOString() });
+    appendAudit({ orgId: trip.orgId, actorId: "Approval-01", actorKind: "ai", action: "approval:auto:self-service", subjectKind: "trip", subjectId: trip.id, payload: { totalZar: total, selfCapZar: cap } });
+  }
+  trip.approvedCapZar = total;
+  return true;
+}
+
+function resolveInitiator(initiatorId?: string): User | undefined {
+  if (initiatorId) {
+    const u = db.state.users.find((x) => x.id === initiatorId);
+    if (u) return u;
+  }
+  return db.state.users.find((u) => u.id === "USR-sipho") ?? db.state.users[0];
+}
+
+function resolveApprover(
+  trip: Trip,
+  hint: "self" | "manager" | "dept-head" | "cfo" | "ai",
+  fallback: string,
+): string {
+  if (hint === "ai") return "Approval-01";
+  if (hint === "self") return trip.ownerId;
+  const owner = db.state.users.find((u) => u.id === trip.ownerId);
+  if (!owner) return fallback;
+  if (hint === "manager" && owner.managerId) return owner.managerId;
+  if (hint === "dept-head") {
+    const head = db.state.users.find((u) => u.department === owner.department && u.tier >= 4);
+    if (head) return head.id;
+  }
+  if (hint === "cfo") return "USR-mandla";
+  return fallback;
+}
+
+interface StageContext {
+  trip: Trip;
+  initiator: User | null;
+  costCentre: ReturnType<typeof findCostCentre>;
+  travellers: User[];
+}
+
+function materialiseContext(trip: Trip): StageContext {
+  const initiator = db.state.users.find((u) => u.id === trip.ownerId) ?? null;
+  const costCentre = findCostCentre(trip.costCentreId);
+  const travellers = trip.travellerIds
+    .map((id) => db.state.users.find((u) => u.id === id))
+    .filter((u): u is User => Boolean(u));
+  return { trip, initiator, costCentre, travellers };
+}
+
+function findCostCentre(id: string) {
+  const cc = db.state.costCentres.find((c) => c.id === id);
+  if (!cc) return null;
+  return {
+    ...cc,
+    remainingZarFy: cc.budgetZarFy - cc.spentZarFy,
+  };
+}
+
+function composeSystem(stage: StageSpec, ctx: StageContext): string {
+  const persona = personas[stage.persona] ?? "";
+  const filled = interpolate(stage.promptTemplate, {
+    "trip.id": ctx.trip.id,
+    "trip.destination": ctx.trip.destination,
+    "trip.totalZar": String(ctx.trip.totalZar),
+    "trip": JSON.stringify({
+      id: ctx.trip.id,
+      destination: ctx.trip.destination,
+      stage: ctx.trip.stage,
+      totalZar: ctx.trip.totalZar,
+      approvedCapZar: ctx.trip.approvedCapZar,
+      bookings: ctx.trip.bookings.length,
+      travellerCount: ctx.trip.travellerIds.length,
+    }),
+    "initiator": ctx.initiator ? `${ctx.initiator.firstName} ${ctx.initiator.lastName}` : "unknown",
+    "costCentre.remainingZarFy": ctx.costCentre ? String(ctx.costCentre.remainingZarFy) : "0",
+  });
+  return [persona, safiriDslPrimer, filled].filter(Boolean).join("\n\n");
+}
+
+function composeUser(stage: StageSpec, ctx: StageContext): string {
+  const parts: string[] = [];
+  parts.push(`Stage: ${stage.key} (${stage.title})`);
+  parts.push(`Trip context:`);
+  const originCity = resolveCity(ctx.trip.origin);
+  const destCity = resolveCity(ctx.trip.destination);
+  const startMs = Date.parse(ctx.trip.startDate);
+  const endMs = Date.parse(ctx.trip.endDate);
+  const nights = Number.isFinite(startMs) && Number.isFinite(endMs)
+    ? Math.max(0, Math.ceil((endMs - startMs) / 86400000))
+    : 0;
+  parts.push(
+    JSON.stringify(
+      {
+        trip: {
+          id: ctx.trip.id,
+          initialPrompt: ctx.trip.initialPrompt,
+          origin: ctx.trip.origin,
+          originIata: originCity?.iata,
+          destination: ctx.trip.destination,
+          destinationIata: destCity?.iata,
+          startDate: ctx.trip.startDate,
+          endDate: ctx.trip.endDate,
+          nights,
+          travellerIds: ctx.trip.travellerIds,
+          paxCount: ctx.trip.travellerIds.length,
+          costCentreId: ctx.trip.costCentreId,
+          status: ctx.trip.status,
+          totalZar: ctx.trip.totalZar,
+          approvedCapZar: ctx.trip.approvedCapZar,
+          dynamicReapprovalDeltaZar: ctx.trip.dynamicReapprovalDeltaZar,
+          brief: ctx.trip.brief,
+          bookings: ctx.trip.bookings,
+          approvals: ctx.trip.approvals,
+        },
+        initiator: ctx.initiator && {
+          id: ctx.initiator.id,
+          name: `${ctx.initiator.firstName} ${ctx.initiator.lastName}`,
+          tier: ctx.initiator.tier,
+          department: ctx.initiator.department,
+          managerId: ctx.initiator.managerId,
+        },
+        costCentre: ctx.costCentre,
+        travellerCount: ctx.travellers.length,
+      },
+      null,
+      2,
+    ),
+  );
+  parts.push(
+    `\nNow do your work for this stage. Call tools to read live data; output SafiriDSL that meets the contract.`,
+  );
+  return parts.join("\n");
+}
+
+function interpolate(tpl: string, vars: Record<string, string>): string {
+  return tpl.replace(/\{\{([\w.]+)\}\}/g, (_m, k) => vars[k] ?? `{{${k}}}`);
+}
+
+/* ============================================================ */
+/** Sample receipts follow the expense trip's dates; these are not supplier documents. */
+function seedJoburgReceipts(trip: Trip) {
+  const tripId = trip.id;
+  const parsedStart = Date.parse(trip.startDate);
+  const startMs = Number.isFinite(parsedStart) ? parsedStart : getDemoNow().getTime();
+  const parsedEnd = Date.parse(trip.endDate);
+  const endMs = Number.isFinite(parsedEnd) && parsedEnd >= startMs ? parsedEnd : startMs + 86_400_000;
+  const firstDay = new Date(startMs).toISOString().slice(0, 10);
+  const secondDay = new Date(Math.min(startMs + 86_400_000, endMs)).toISOString().slice(0, 10);
+  const rows: Array<Omit<Parameters<typeof db.state.receipts.push>[0], "id" | "tripId">> = [
+    { vendor: "FlySafair · FA213", amountZar: 1480, vatZar: 192, date: firstDay, category: "flight", status: "matched" },
+    { vendor: "Uber · airport → office", amountZar: 412, vatZar: 53, date: firstDay, category: "ground", status: "auto" },
+    { vendor: "Radisson Sandton", amountZar: 2900, vatZar: 378, date: firstDay, category: "hotel", status: "matched" },
+    { vendor: "Test Kitchen · dinner", amountZar: 1290, vatZar: 167, date: firstDay, category: "meals", status: "auto" },
+    { vendor: "Uber · hotel → meeting", amountZar: 84, vatZar: 11, date: secondDay, category: "ground", status: "matched" },
+    { vendor: "Truth Coffee", amountZar: 76, vatZar: 10, date: secondDay, category: "meals", status: "flag" },
+    { vendor: "Hotel breakfast (extra)", amountZar: 320, vatZar: 41, date: secondDay, category: "meals", status: "matched" },
+    { vendor: "Uber · office → airport", amountZar: 84, vatZar: 11, date: secondDay, category: "ground", status: "matched" },
+    { vendor: "Sandton City lunch", amountZar: 712, vatZar: 92, date: secondDay, category: "meals", status: "matched" },
+    { vendor: "Airport coffee", amountZar: 54, vatZar: 7, date: secondDay, category: "meals", status: "matched" },
+    { vendor: "Spar groceries (snacks)", amountZar: 198, vatZar: 26, date: secondDay, category: "meals", status: "matched" },
+    { vendor: "Cab tip", amountZar: 60, vatZar: 0, date: firstDay, category: "ground", status: "matched" },
+    { vendor: "Vodacom data top-up", amountZar: 60, vatZar: 8, date: firstDay, category: "other", status: "matched" },
+  ];
+  for (const r of rows) {
+    const id = newId("RCPT");
+    db.state.receipts.push({ ...r, id, tripId } as never);
+    if (r.vatZar > 0 && r.status !== "flag") {
+      db.state.vatInvoices.push({
+        id: newId("VAT"),
+        tripId,
+        receiptId: id,
+        amountZar: r.amountZar,
+        vatZar: r.vatZar,
+        sarsValid: r.vatZar >= 10 && r.amountZar >= 50,
+        batchId: getDemoVatBatch(),
+      });
+    }
+  }
+  syncExpenseTotal(trip);
+}
+
+/* Re-exports for the API routes. */
+export { ContractViolationError, getStage, operationFor, pipelineForStage };
+export type { Trip, StageSpec, StageKey };

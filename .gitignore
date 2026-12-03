@@ -1,11 +1,27 @@
+# Dependencies and generated build files
 node_modules/
-dist/
 .next/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Local credentials; keep the documented, empty template versioned
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+
+# Local app state, agent sessions and generated documents
+.local/
+.gstack/
+/output/
+/tmp/
 *.log
 .DS_Store
-coverage/
-.turbo/
-prisma/*.db
+
+# Internal customer implementation plans
+/docs/*-PILOT-DESIGN.*
+
+# Local backup copies; the active files have no numeric suffix
+/package-lock 2.json
+**/route 2.ts

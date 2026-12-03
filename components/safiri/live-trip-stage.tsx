@@ -1,0 +1,602 @@
+// @ts-nocheck
+"use client";
+
+/**
+ * Live Trip Stage — the canonical agent-pattern layout.
+ *
+ *   ┌────────────────────────────────────────────────────────┐
+ *   │ Top bar                                                │
+ *   ├────────────────────────────────────────────────────────┤
+ *   │ Live order banner (id, dest, total, status, stage)     │
+ *   ├──────────────────────────────────┬─────────────────────┤
+ *   │                                  │  AI agent           │
+ *   │  HUMAN PAGE (left, primary)      │  (right rail,       │
+ *   │  ─ Stage-specific React view     │   collapsible)      │
+ *   │  ─ Reads live trip data          │  Chat-style stream  │
+ *   │  ─ Always usable without AI      │  of stage outputs   │
+ *   │  ─ Operation buttons at bottom   │  Buttons inside     │
+ *   │                                  │  bubbles call the   │
+ *   │                                  │  same advance()     │
+ *   └──────────────────────────────────┴─────────────────────┘
+ *
+ * Both panes share state via the trip + the same `advance(opKey)` handler.
+ * The human pane never waits for AI; the AI never blocks the human.
+ */
+
+import { useEffect, useMemo, useState } from "react";
+import { Avatar, Chip, Icon, RunDot } from "./atoms";
+import { SafiriDSLRenderer } from "./dsl-renderer";
+import { STAGE_VIEWS } from "./stage-views";
+import { apiJson, useDemoConfig } from "./demo-context";
+import { TripItinerary } from "./trip-itinerary";
+import { ApprovalRoute } from "./approval-route";
+import { currentReviewer, stageLabel, tripProgress, workflowLabel } from "@/lib/travel/workflow-display";
+
+export const LiveTripStage = ({ tripId, onBack, onOpenTrip }) => {
+  const [trip, setTrip] = useState(null);
+  const [stages, setStages] = useState(null);
+  const [error, setError] = useState(null);
+  const [pending, setPending] = useState(false);
+  const [pendingOpKey, setPendingOpKey] = useState(null);
+  const [agentCollapsed, setAgentCollapsed] = useState(false);
+  const [userToggledAgent, setUserToggledAgent] = useState(false);
+
+  useEffect(() => {
+    let dead = false;
+    setTrip(null);
+    setError(null);
+    Promise.all([
+      fetch(`/api/trips/${tripId}`).then((r) => r.json()),
+      fetch("/api/stages").then((r) => r.json()).catch(() => ({ stages: null })),
+    ])
+      .then(([tj, sj]) => {
+        if (dead) return;
+        if (!tj.trip) {
+          setError("Trip not found.");
+          return;
+        }
+        setTrip(tj.trip);
+        if (sj?.stages) setStages(sj.stages);
+      })
+      .catch((e) => !dead && setError(String(e?.message ?? e)));
+    return () => { dead = true; };
+  }, [tripId]);
+
+  useEffect(() => {
+    const handler = (e) => {
+      if (e?.detail?.id === tripId) setTrip(e.detail);
+    };
+    window.addEventListener("safiri:trip-updated", handler);
+    return () => window.removeEventListener("safiri:trip-updated", handler);
+  }, [tripId]);
+
+  const advance = async (opKey, note) => {
+    if (pending || !trip) return;
+    setPending(true);
+    setPendingOpKey(opKey);
+    setError(null);
+    try {
+      const r = await fetch(`/api/trips/${trip.id}/advance`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ opKey, note, actorId: currentReviewer(trip)?.actorId, expectedStage: trip.stage, expectedApprovalRound: trip.approvalWorkflow?.round }),
+      });
+      const j = await r.json();
+      if (!r.ok) setError(j.error || `HTTP ${r.status}`);
+      else if (j.trip) {
+        const fresh = await apiJson(`/api/trips/${trip.id}`);
+        setTrip(fresh.trip);
+      }
+    } catch (e) {
+      setError(String(e?.message ?? e));
+    } finally {
+      setPending(false);
+      setPendingOpKey(null);
+    }
+  };
+
+  // Retry the AI for the current stage (e.g. after a GLM hiccup left an
+  // empty bubble or a contract-violating one). Doesn't change the stage.
+  const retryStage = async () => {
+    if (pending || !trip) return;
+    setPending(true);
+    setPendingOpKey("__retry__");
+    setError(null);
+    try {
+      const r = await fetch(`/api/trips/${trip.id}/retry-stage`, { method: "POST" });
+      const j = await r.json();
+      if (!r.ok) setError(j.error || `HTTP ${r.status}`);
+      else if (j.trip) setTrip(j.trip);
+    } catch (e) {
+      setError(String(e?.message ?? e));
+    } finally {
+      setPending(false);
+      setPendingOpKey(null);
+    }
+  };
+
+  // Banner copy for the cascade — different ops trigger different chain depths.
+  // After Approve, the AI runs SEARCH → BOOK → PAY → DISTRIBUTE in one shot, so
+  // we tell the user that's happening (otherwise the request looks frozen for
+  // ~4-8 seconds).
+  const cascadeCopy = (opKey) => {
+    switch (opKey) {
+      case "confirm-plan":
+        return { title: "Submitting for approval", detail: "Safiri is drafting the routing memo and policy verdict." };
+      case "approve":
+        return trip.approvalWorkflow?.kind === "dual"
+          ? { title: "Sending to finance", detail: "Department decision recorded. Reservations and payment await the CFO's decision." }
+          : { title: "Preparing your booking", detail: "Preparing simulated reservations and payment." };
+      case "finance-approve":
+      case "confirm-booking":
+        return { title: "Preparing your booking", detail: "Decision recorded. Preparing simulated reservations and payment." };
+      case "finance-decline":
+      case "cancel-booking":
+      case "decline":
+        return { title: "Declining", detail: "Recording the decision." };
+      case "confirm-cart":
+        return { title: "Booking your cart", detail: "Reserving each leg and preparing payment." };
+      case "advance-to-pay":
+        return { title: "Processing payment", detail: "Charging and preparing itineraries." };
+      case "advance-to-distribute":
+        return { title: "Sending itineraries", detail: "Dispatching to WhatsApp, email, and calendar." };
+      case "finish":
+        return { title: "Closing trip", detail: "Finalising and archiving." };
+      case "__retry__":
+        return { title: "Retrying", detail: "Asking Safiri to draft this step again." };
+      case "__start-expense__":
+        return { title: "Starting reconciliation", detail: "Loading receipts and matching against card transactions." };
+      default:
+        return { title: "Working", detail: "Safiri is processing your request." };
+    }
+  };
+
+  // Wide stages (booking-search, distribution hero) auto-collapse the AI rail
+  // so the human page has room. Once the user manually toggles, respect it.
+  // NOTE: this hook must sit above any early returns to satisfy Rules of Hooks.
+  const WIDE_STAGE_VIEWS = new Set(["booking-search", "distribution-card"]);
+  const currentSpecForWidth = trip?.stage ? stages?.[trip.stage] : undefined;
+  const stageIsWide = currentSpecForWidth && WIDE_STAGE_VIEWS.has(currentSpecForWidth.humanView);
+  useEffect(() => {
+    if (!userToggledAgent) setAgentCollapsed(Boolean(stageIsWide));
+  }, [stageIsWide, userToggledAgent]);
+
+  if (error && !trip) {
+    return (
+      <div style={{flex: 1, display: "grid", placeItems: "center", padding: 40}}>
+        <div style={{textAlign: "center"}}>
+          <Icon name="alert" size={32} color="var(--rose)" style={{marginBottom: 12}}/>
+          <div style={{fontSize: 14, color: "var(--text-strong)", marginBottom: 6}}>Trip failed to load</div>
+          <div style={{fontSize: 12, color: "var(--text-3)", maxWidth: 480}}>{error}</div>
+          <button onClick={onBack} className="btn btn--secondary" style={{marginTop: 16}}>Back</button>
+        </div>
+      </div>
+    );
+  }
+  if (!trip) {
+    return (
+      <div style={{flex: 1, display: "grid", placeItems: "center", color: "var(--text-3)", fontSize: 13}}>
+        <div style={{display: "flex", alignItems: "center", gap: 8}}>
+          <RunDot/> Loading trip…
+        </div>
+      </div>
+    );
+  }
+
+  const currentStageKey = trip.stage ?? "plan";
+  const currentSpec = stages?.[currentStageKey];
+  const isTerminal = currentStageKey === "done" || currentStageKey === "cancelled";
+  const totalZar = trip.pipeline === "expense" ? trip.totalZar : trip.bookings.reduce((s, b) => s + (b.amountZar ?? 0), 0);
+  const progress = tripProgress(trip);
+  const progressIndex = currentStageKey === "done" ? progress.length : progress.findIndex(([key]) => key === currentStageKey);
+
+  return (
+    <div style={{flex: 1, display: "flex", flexDirection: "column", overflow: "hidden"}}>
+      {/* Top bar */}
+      <header style={{
+        height: 52, padding: "0 24px",
+        borderBottom: "1px solid var(--border)",
+        display: "flex", alignItems: "center", gap: 12,
+        background: "var(--bg)", flexShrink: 0,
+      }}>
+        <button className="btn btn--ghost" onClick={onBack} style={{padding: "4px 8px"}}>
+          <Icon name="arrowL" size={14}/>
+        </button>
+        <span className="section-label">{trip.id}</span>
+        <Chip tone={isTerminal ? (trip.status === "cancelled" ? "rose" : "savanna") : "brand"} dot={!isTerminal}>
+          {currentStageKey} · {trip.status}
+        </Chip>
+        <div style={{flex: 1}}/>
+        {agentCollapsed && (
+          <button
+            className="btn btn--secondary"
+            style={{fontSize: 12}}
+            onClick={() => { setAgentCollapsed(false); setUserToggledAgent(true); }}
+          >
+            <Icon name="sparkle" size={12}/> Show Safiri
+          </button>
+        )}
+      </header>
+
+      {/* Live order banner */}
+      <div style={{
+        padding: "10px 28px",
+        background: "var(--surface-2)",
+        borderBottom: "1px solid var(--border)",
+        display: "grid",
+        gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+        gap: 14,
+      }}>
+        <Kv l="Trip" v={trip.id} mono/>
+        <Kv l="Workflow" v={workflowLabel(trip)}/>
+        <Kv l="Destination" v={trip.destination || "—"}/>
+        <Kv l="Travellers" v={String(trip.travellerIds?.length ?? 0)}/>
+        <Kv l={trip.pipeline === "expense" ? "Claim (ZAR)" : "Total (ZAR)"} v={`R ${Math.round(totalZar).toLocaleString("en-ZA").replace(/,/g, " ")}`} mono/>
+        <Kv l="Status" v={trip.status}/>
+        <Kv l="Stage" v={stageLabel(trip)}/>
+      </div>
+
+      <nav className="trip-progress" aria-label="Trip progress">
+        {progress.map(([key, label], index) => <span key={key} className={index === progressIndex ? "current" : index < progressIndex ? "complete" : ""} aria-current={key === currentStageKey ? "step" : undefined}>{index < progressIndex ? "✓" : `${index + 1}.`} {label}</span>)}
+      </nav>
+
+      {/* Cascade in-flight banner */}
+      {pending && pendingOpKey && (() => {
+        const c = cascadeCopy(pendingOpKey);
+        return (
+          <div style={{
+            padding: "10px 28px",
+            background: "linear-gradient(90deg, var(--brand-tint, #eef2ff) 0%, var(--surface-2) 100%)",
+            borderBottom: "1px solid var(--border)",
+            display: "flex", alignItems: "center", gap: 12,
+            position: "relative", overflow: "hidden",
+          }}>
+            <RunDot/>
+            <div style={{flex: 1, fontSize: 12, color: "var(--text-strong)"}}>
+              <strong>{c.title}</strong>
+              <span style={{marginLeft: 8, color: "var(--text-3)"}}>{c.detail}</span>
+            </div>
+            <div style={{
+              position: "absolute", left: 0, right: 0, bottom: 0,
+              height: 2, background: "var(--border)", overflow: "hidden",
+            }}>
+              <div style={{
+                height: "100%", width: "40%",
+                background: "var(--brand)",
+                animation: "safiri-cascade-bar 1.4s linear infinite",
+              }}/>
+            </div>
+            <style>{`
+              @keyframes safiri-cascade-bar {
+                0%   { transform: translateX(-100%); }
+                100% { transform: translateX(350%); }
+              }
+            `}</style>
+          </div>
+        );
+      })()}
+
+      {/* Two-column body */}
+      <div className="trip-workspace" style={{
+        flex: 1,
+        display: "grid",
+        gridTemplateColumns: agentCollapsed ? "1fr" : "minmax(0, 1fr) 380px",
+        overflow: "hidden",
+      }}>
+        {/* LEFT — human page */}
+        {(() => {
+          const wideStages = new Set(["booking-search", "distribution-card"]);
+          const wide = currentSpec && wideStages.has(currentSpec.humanView);
+          return (
+        <div data-testid="human-pane" style={{overflowY: "auto", padding: wide ? "16px 16px" : "24px 28px", background: "var(--bg)"}}>
+          <div style={{maxWidth: wide ? "none" : 900, margin: "0 auto"}}>
+            {error && (
+              <div style={{
+                padding: 12, marginBottom: 16,
+                background: "var(--rose-tint)",
+                border: "1px solid var(--rose)", borderRadius: 8,
+                fontSize: 12, color: "var(--rose)",
+              }}>{error}</div>
+            )}
+
+            <ApprovalRoute trip={trip}/>
+
+            {isTerminal && (
+              <div style={{
+                marginBottom: 24, padding: 18,
+                background: trip.status === "cancelled" ? "var(--rose-tint)" : "var(--savanna-tint)",
+                border: `1px solid ${trip.status === "cancelled" ? "var(--rose)" : "var(--savanna)"}`,
+                borderRadius: 12,
+                display: "flex", alignItems: "center", gap: 10,
+              }}>
+                <Icon name={trip.status === "cancelled" ? "x" : "check"} size={18} color={trip.status === "cancelled" ? "var(--rose)" : "var(--savanna)"}/>
+                <div style={{flex: 1, fontSize: 13, color: "var(--text-strong)"}}>
+                  {trip.status === "cancelled" ? "Trip cancelled" : trip.pipeline === "expense" ? "Expenses reconciled" : "Booking complete"}
+                  <span className="mono" style={{marginLeft: 6, fontSize: 11, color: "var(--text-3)"}}>{trip.id}</span>
+                </div>
+                {trip.pipeline === "booking" && trip.status === "booked" && (
+                  <button
+                    className="btn btn--primary"
+                    disabled={pending}
+                    onClick={async () => {
+                      setPending(true);
+                      setPendingOpKey("__start-expense__");
+                      try {
+                        const r = await fetch(`/api/trips/${trip.id}/start-expense`, { method: "POST" });
+                        const j = await r.json();
+                        if (r.ok && j.trip?.id && onOpenTrip) {
+                          onOpenTrip(j.trip.id);
+                        } else if (!r.ok) {
+                          setError(j.error || `HTTP ${r.status}`);
+                        }
+                      } catch (e) {
+                        setError(e instanceof Error ? e.message : "Could not start reconciliation.");
+                      } finally {
+                        setPending(false);
+                        setPendingOpKey(null);
+                      }
+                    }}
+                  >
+                    <Icon name="sparkle" size={12}/> Reconcile expenses
+                  </button>
+                )}
+                <button className="btn btn--secondary" onClick={onBack}>Back to Hub</button>
+              </div>
+            )}
+
+            {isTerminal && trip.status !== "cancelled" && (trip.pipeline === "booking"
+              ? <TripItinerary trip={trip} operations={[]} onAdvance={advance}/>
+              : (() => { const Summary = STAGE_VIEWS["post-gl-card"]; return <Summary trip={trip} operations={[]} onAdvance={advance}/>; })())}
+
+            {!isTerminal && (() => {
+              const View = currentSpec ? STAGE_VIEWS[currentSpec.humanView] : null;
+              if (!View) {
+                return (
+                  <div style={{padding: 18, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 10, fontSize: 13, color: "var(--text-3)"}}>
+                    No human view configured for stage <strong style={{color: "var(--text-strong)"}}>{currentStageKey}</strong>.
+                  </div>
+                );
+              }
+              return (
+                <View
+                  key={`${trip.id}:${currentStageKey}:${trip.approvalWorkflow?.round ?? 1}`}
+                  trip={trip}
+                  operations={currentSpec.operations}
+                  onAdvance={(opKey, note) => advance(opKey, note)}
+                  pending={pending}
+                />
+              );
+            })()}
+          </div>
+        </div>
+          );
+        })()}
+
+        {/* RIGHT — AI agent chat panel */}
+        {!agentCollapsed && (
+          <AIAgentPanel
+            trip={trip}
+            stages={stages}
+            currentStageKey={currentStageKey}
+            pending={pending}
+            onAction={(call) => advance(call)}
+            onChoose={(_, value) => advance(value)}
+            onCollapse={() => setAgentCollapsed(true)}
+            onRetry={retryStage}
+          />
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================ */
+/* AI Agent Panel (right rail)                                   */
+/* ============================================================ */
+
+const AIAgentPanel = ({ trip, stages, currentStageKey, pending, onAction, onChoose, onCollapse, onRetry }) => {
+  const { mode } = useDemoConfig();
+  // Chronologically ordered stage outputs.
+  const bubbles = useMemo(() => trip.stageOutputs ?? [], [trip.stageOutputs]);
+
+  const hasCurrentBubble = bubbles.some((b) => b.stage === currentStageKey);
+  const aiThinking = pending;
+
+  return (
+    <aside style={{
+      borderLeft: "1px solid var(--border)",
+      background: "var(--surface)",
+      display: "flex", flexDirection: "column",
+      overflow: "hidden",
+    }}>
+      {/* Header */}
+      <div style={{
+        padding: "12px 16px",
+        borderBottom: "1px solid var(--border)",
+        display: "flex", alignItems: "center", gap: 10,
+      }}>
+        <div style={{
+          width: 28, height: 28, borderRadius: 8,
+          background: "var(--brand)", color: "var(--bg)",
+          display: "grid", placeItems: "center",
+        }}>
+          <Icon name="sparkle" size={14}/>
+        </div>
+        <div style={{flex: 1, minWidth: 0}}>
+          <div style={{fontSize: 13, fontWeight: 500, color: "var(--text-strong)"}}>Safiri</div>
+          <div style={{fontSize: 10, color: "var(--text-3)", fontFamily: "var(--font-mono)"}}>
+            {mode === "demo" ? "Demo assistant" : "AI assistant"} · {bubbles.length} update{bubbles.length === 1 ? "" : "s"}
+          </div>
+        </div>
+        <button
+          className="btn btn--ghost btn--icon"
+          onClick={onCollapse}
+          title="Hide agent"
+        >
+          <Icon name="x" size={14}/>
+        </button>
+      </div>
+
+      {/* Thread */}
+      <div style={{flex: 1, overflowY: "auto", padding: "16px 14px"}}>
+        {bubbles.length === 0 && !aiThinking && (
+          <div style={{textAlign: "center", color: "var(--text-3)", fontSize: 12, padding: 24}}>
+            {trip.brief?.status === "needs-clarification" ? "Complete the brief on the left. Safiri will prepare the itinerary when the details are ready." : "No assistant updates yet."}
+          </div>
+        )}
+
+        {bubbles.map((b, i) => {
+          const bubbleStage = stages?.[b.stage];
+          const tones = Object.fromEntries(
+            (bubbleStage?.operations ?? []).map((op) => [op.key, op.tone]),
+          );
+          const isCurrent = b.stage === currentStageKey;
+          const isLatestForStage = !bubbles.slice(i + 1).some((x) => x.stage === b.stage);
+          // Retry is only meaningful on the current stage's latest bubble.
+          const retryHandler = isCurrent && isLatestForStage ? onRetry : undefined;
+          return <StageBubble key={i} bubble={b} trip={trip} actionTones={tones} onAction={onAction} onChoose={onChoose} onRetry={retryHandler} pending={pending || !isCurrent || !isLatestForStage}/>;
+        })}
+
+        {aiThinking && (
+          <div style={{
+            padding: "10px 14px",
+            margin: "8px 0",
+            background: "var(--surface-2)",
+            borderRadius: 12,
+            display: "flex", alignItems: "center", gap: 8,
+            fontSize: 12, color: "var(--text-3)",
+          }}>
+            <RunDot/> Safiri is thinking about <span className="mono">{currentStageKey}</span>…
+          </div>
+        )}
+      </div>
+
+      {/* Footer (placeholder for future user-driven chat) */}
+      <div style={{
+        padding: "10px 14px",
+        borderTop: "1px solid var(--border)",
+        background: "var(--surface-2)",
+      }}>
+        <div style={{
+          display: "flex", alignItems: "center", gap: 8,
+          padding: "8px 10px",
+          background: "var(--surface)",
+          border: "1px solid var(--border)",
+          borderRadius: 20,
+          fontSize: 12, color: "var(--text-mute)",
+        }}>
+          <Icon name="sparkle" size={12} color="var(--text-3)"/>
+          <span style={{flex: 1}}>Review the prepared work and confirm on the left.</span>
+        </div>
+      </div>
+    </aside>
+  );
+};
+
+const StageBubble = ({ bubble, trip, actionTones, onAction, onChoose, onRetry, pending }) => {
+  const ok = bubble.contractOk;
+  const nodes = Array.isArray(bubble.nodes) ? bubble.nodes : [];
+
+  // Empty bubble (soft-failed AI with no DSL emitted) — show a quiet notice
+  // plus a Retry button if the parent provided one.
+  if (nodes.length === 0) {
+    return (
+      <div style={{
+        margin: "8px 0",
+        padding: "10px 12px",
+        background: "var(--surface-2)",
+        border: "1px dashed var(--border-strong)",
+        borderRadius: 12,
+        fontSize: 11, color: "var(--text-3)",
+      }}>
+        <div className="mono" style={{fontSize: 10, marginBottom: 4}}>{bubble.stage}</div>
+        Safiri couldn&apos;t generate a summary here. Use the page on the left to continue.
+        {onRetry && (
+          <div style={{marginTop: 8}}>
+            <button
+              className="btn btn--secondary"
+              style={{fontSize: 11, padding: "4px 10px"}}
+              onClick={onRetry}
+              disabled={pending}
+            >
+              <Icon name="sparkle" size={11}/> Retry
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{
+      margin: "8px 0",
+      padding: "10px 14px",
+      background: ok ? "var(--brand-tint)" : "var(--rose-tint)",
+      border: `1px solid ${ok ? "var(--brand-border)" : "var(--rose)"}`,
+      borderLeft: `3px solid ${ok ? "var(--brand)" : "var(--rose)"}`,
+      borderRadius: 12,
+    }}>
+      <div style={{
+        display: "flex", alignItems: "center", gap: 6,
+        marginBottom: 6,
+      }}>
+        <span className="mono" style={{
+          fontSize: 9, color: ok ? "var(--brand)" : "var(--rose)",
+          textTransform: "uppercase", letterSpacing: "0.06em", fontWeight: 600,
+        }}>
+          {bubble.stage}
+        </span>
+        {!ok && <Chip tone="rose">contract miss</Chip>}
+        <div style={{flex: 1}}/>
+        {bubble.durationMs > 0 && (
+          <span className="mono" style={{fontSize: 9, color: "var(--text-3)"}}>
+            {(bubble.durationMs / 1000).toFixed(1)}s
+          </span>
+        )}
+      </div>
+      <div style={{fontSize: 12, color: "var(--text-2)", lineHeight: 1.55}}>
+        <SafiriDSLRenderer
+          nodes={nodes}
+          context={{ trip }}
+          actionTones={actionTones}
+          disabled={pending}
+          onAction={(call) => onAction(call)}
+          onChoose={(p, value) => onChoose(p, value)}
+          onLink={() => {}}
+        />
+      </div>
+      {!ok && onRetry && (
+        <div style={{marginTop: 8, paddingTop: 8, borderTop: "1px dashed var(--rose)"}}>
+          <button
+            className="btn btn--secondary"
+            style={{fontSize: 11, padding: "4px 10px"}}
+            onClick={onRetry}
+            disabled={pending}
+          >
+            <Icon name="sparkle" size={11}/> Retry AI
+          </button>
+          <span style={{marginLeft: 8, fontSize: 10, color: "var(--text-3)"}}>
+            Re-runs the AI for this stage; doesn&apos;t change the trip.
+          </span>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const Kv = ({ l, v, mono }) => (
+  <div>
+    <div style={{
+      fontSize: 9, color: "var(--text-mute)",
+      textTransform: "uppercase", letterSpacing: "0.08em",
+      fontFamily: "var(--font-mono)", marginBottom: 2,
+    }}>{l}</div>
+    <div
+      className={mono ? "mono tnum" : undefined}
+      style={{fontSize: 11, color: "var(--text-strong)", fontWeight: 500, lineHeight: 1.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"}}
+      title={v}
+    >
+      {v}
+    </div>
+  </div>
+);

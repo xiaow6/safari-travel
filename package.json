@@ -1,27 +1,37 @@
 {
-  "name": "safari-travel",
+  "name": "safiri-ai",
   "version": "0.1.0",
   "private": true,
-  "description": "AI-Native Corporate Travel Management Platform for South Africa",
   "scripts": {
-    "dev": "pnpm -r --parallel dev",
-    "dev:api": "pnpm --filter @safari-travel/api dev",
-    "dev:web": "pnpm --filter @safari-travel/web dev",
-    "build": "pnpm -r build",
-    "build:api": "pnpm --filter @safari-travel/api build",
-    "build:web": "pnpm --filter @safari-travel/web build",
-    "lint": "pnpm -r lint",
-    "db:generate": "pnpm --filter @safari-travel/api prisma:generate",
-    "db:migrate": "pnpm --filter @safari-travel/api prisma:migrate",
-    "db:push": "pnpm --filter @safari-travel/api prisma:push"
+    "dev": "next dev",
+    "dev:demo": "node scripts/demo.mjs --dev",
+    "demo": "node scripts/demo.mjs",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test:unit": "node --import tsx --test tests/parser.test.ts tests/patterns.test.ts",
+    "test:demo": "node --import tsx --test --test-timeout=60000 tests/demo.test.ts",
+    "test:api": "node --import tsx --test --test-timeout=120000 tests/api.smoke.test.ts",
+    "test:ui": "node --import tsx tests/ui.smoke.ts",
+    "test:glm": "node --import tsx --test --test-timeout=180000 tests/glm.live.test.ts",
+    "test:e2e": "node --import tsx --test --test-timeout=120000 tests/e2e.flow.test.ts",
+    "test:pipeline": "node --import tsx --test --test-timeout=240000 tests/pipeline.test.ts",
+    "test:ai-additive": "node --import tsx --test --test-timeout=180000 tests/ai-additive.test.ts",
+    "test:roles": "node --import tsx --test --test-timeout=180000 tests/role-smoke.test.ts",
+    "test:roles:live": "LIVE_GLM=1 node --import tsx --test --test-timeout=600000 tests/role-smoke.test.ts",
+    "test:all": "npm run test:unit && npm run test:api && npm run test:ui"
   },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "bcrypt",
-      "prisma",
-      "@prisma/client",
-      "@prisma/engines",
-      "@nestjs/core"
-    ]
+  "dependencies": {
+    "geist": "^1.6.1",
+    "next": "^16.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tsx": "^4.22.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
   }
 }
