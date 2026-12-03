@@ -42,3 +42,49 @@ export function getAuthMode(): AuthMode {
   if (value === "required") return "required";
   throw new Error('SAFIRI_AUTH_MODE must be "demo" or "required".');
 }
+
+export type PersistenceConfig =
+  | { kind: "postgres"; url: string }
+  | { kind: "file"; path: string }
+  | { kind: "memory" }
+  /** Nothing configured: bootstrap picks the default file or test memory. */
+  | { kind: "default" };
+
+/**
+ * Where the store persists. DATABASE_URL selects Postgres; SAFIRI_DATA_FILE
+ * selects a JSON file (or ":memory:"). Setting both is a configuration error
+ * rather than a guess. Error messages never contain the connection string.
+ * Kept free of Node imports: proxy.ts also loads this module.
+ */
+export function getPersistenceConfig(): PersistenceConfig {
+  const rawUrl = process.env.DATABASE_URL;
+  const rawFile = process.env.SAFIRI_DATA_FILE;
+  const urlSet = rawUrl !== undefined && rawUrl !== "";
+  const fileSet = rawFile !== undefined && rawFile.trim() !== "";
+  if (urlSet && fileSet) {
+    throw new Error(
+      "Both DATABASE_URL and SAFIRI_DATA_FILE are set. Choose one store: unset SAFIRI_DATA_FILE to use Postgres, or unset DATABASE_URL to use the JSON file.",
+    );
+  }
+  if (urlSet) {
+    const value = rawUrl.trim();
+    let parsed: URL | null = null;
+    try { parsed = new URL(value); } catch { parsed = null; }
+    if (!parsed || value !== rawUrl || !["postgres:", "postgresql:"].includes(parsed.protocol) || !parsed.hostname) {
+      throw new Error(
+        "DATABASE_URL is not a valid postgres:// or postgresql:// connection URL with a host (value not shown).",
+      );
+    }
+    if (parsed.pathname === "" || parsed.pathname === "/") {
+      throw new Error("DATABASE_URL must name a database, e.g. postgres://user@host:5432/safiri (value not shown).");
+    }
+    return { kind: "postgres", url: value };
+  }
+  if (fileSet) {
+    const value = rawFile.trim();
+    // Blank values fell back to the default before; keep that behaviour.
+    if (!value) return { kind: "default" };
+    return value === ":memory:" ? { kind: "memory" } : { kind: "file", path: value };
+  }
+  return { kind: "default" };
+}
