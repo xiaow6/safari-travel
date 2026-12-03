@@ -12,6 +12,7 @@
  */
 
 import { ensureBooted } from "@/lib/server/bootstrap";
+import { actorIdFor, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import { startTrip } from "@/lib/pipeline/runner";
 import { ContractViolationError } from "@/lib/pipeline/contract-check";
@@ -21,6 +22,8 @@ export const maxDuration = 300;
 
 export async function POST(req: Request) {
   ensureBooted();
+  const actor = requireActor(req);
+  if (actor instanceof Response) return actor;
   const body = (await req.json().catch(() => null)) as {
     prompt?: string;
     actorId?: string;
@@ -42,7 +45,7 @@ export async function POST(req: Request) {
   try {
     const trip = await db.tx(() =>
       startTrip(body.prompt!.trim(), {
-        initiatorId: body.actorId,
+        initiatorId: actorIdFor(actor, body.actorId),
         pipeline: body.pipeline,
         tripSeed: body.tripSeed as never,
         deterministic: body.deterministic,
@@ -54,7 +57,9 @@ export async function POST(req: Request) {
     if (e instanceof ContractViolationError) {
       return json({ error: e.message, stage: e.stage, check: e.check }, 422);
     }
-    return json({ error: (e as Error).message }, 500);
+    const message = (e as Error).message;
+    if (actor.required && /no valid on-behalf grant/.test(message)) return json({ error: message }, 403);
+    return json({ error: message }, 500);
   }
 }
 

@@ -1,9 +1,11 @@
 import { ensureBooted } from "@/lib/server/bootstrap";
-import { db } from "@/lib/db/store";
+import { requireActor, visibleTrips } from "@/lib/auth/access";
 
 export const runtime = "nodejs";
 
-export async function GET() {
+export async function GET(req: Request) {
   ensureBooted();
-  return Response.json({ trips: db.state.trips });
+  const ctx = requireActor(req);
+  if (ctx instanceof Response) return ctx;
+  return Response.json({ trips: visibleTrips(ctx) });
 }

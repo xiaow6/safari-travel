@@ -1,4 +1,5 @@
 import { ensureBooted } from "@/lib/server/bootstrap";
+import { requireActor, tripAccessDenied } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import type { BookingLeg, Trip } from "@/lib/db/schema";
 import { cabinLabel, flightSegments } from "@/lib/travel/flight-details";
@@ -95,7 +96,11 @@ function calendarDate(value: string): Date | null {
 
 export async function GET(request: Request, ctx: { params: Promise<{ id: string }> }) {
   ensureBooted();
+  const actor = requireActor(request);
+  if (actor instanceof Response) return actor;
   const { id } = await ctx.params;
+  const denied = tripAccessDenied(actor, id);
+  if (denied) return denied;
   const trip = db.state.trips.find((candidate) => candidate.id === id);
   if (!trip) return Response.json({ error: "Trip not found." }, { status: 404 });
 

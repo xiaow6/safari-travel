@@ -9,12 +9,15 @@
  */
 
 import { ensureBooted } from "@/lib/server/bootstrap";
+import { requireActor } from "@/lib/auth/access";
 import { ALL_STAGES } from "@/lib/pipeline/stages";
 
 export const runtime = "nodejs";
 
-export async function GET() {
+export async function GET(req: Request) {
   ensureBooted();
+  const ctx = requireActor(req);
+  if (ctx instanceof Response) return ctx;
   const slim = Object.fromEntries(
     Object.entries(ALL_STAGES).map(([k, s]) => [
       k,

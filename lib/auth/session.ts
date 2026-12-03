@@ -1,0 +1,91 @@
+/**
+ * Server-side sessions: a random 256-bit token lives only in an HttpOnly
+ * cookie; the store keeps its SHA-256, so a copied data file cannot be
+ * replayed as a session.
+ */
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { db } from "../db/store";
+import type { User } from "../db/schema";
+
+export const SESSION_COOKIE = "safiri_session";
+export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
+
+/** Must run inside db.tx so the record is persisted. */
+export function createSession(userId: string, now = Date.now()): { token: string; expiresAt: Date } {
+  db.state.authSessions = (db.state.authSessions ?? []).filter((session) => Date.parse(session.expiresAt) > now);
+  const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(now + SESSION_TTL_MS);
+  db.state.authSessions.push({
+    id: `SES-${randomUUID()}`,
+    userId,
+    tokenHash: hashToken(token),
+    createdAt: new Date(now).toISOString(),
+    expiresAt: expiresAt.toISOString(),
+  });
+  return { token, expiresAt };
+}
+
+/** Must run inside db.tx so the removal is persisted. */
+export function revokeSession(token: string): void {
+  const tokenHash = hashToken(token);
+  db.state.authSessions = (db.state.authSessions ?? []).filter((session) => session.tokenHash !== tokenHash);
+}
+
+/** Must run inside db.tx. Used after a password change. */
+export function revokeUserSessions(userId: string): void {
+  db.state.authSessions = (db.state.authSessions ?? []).filter((session) => session.userId !== userId);
+}
+
+export function userForToken(token: string | undefined, now = Date.now()): User | undefined {
+  if (!token || token.length > 200) return undefined;
+  const tokenHash = hashToken(token);
+  const session = (db.state.authSessions ?? []).find((candidate) => candidate.tokenHash === tokenHash);
+  if (!session || !(Date.parse(session.expiresAt) > now)) return undefined;
+  return db.state.users.find((user) => user.id === session.userId);
+}
+
+export function readCookie(req: Request, name: string): string | undefined {
+  const header = req.headers.get("cookie");
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const index = part.indexOf("=");
+    if (index < 0) continue;
+    if (part.slice(0, index).trim() !== name) continue;
+    try {
+      return decodeURIComponent(part.slice(index + 1).trim());
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export const sessionToken = (req: Request) => readCookie(req, SESSION_COOKIE);
+
+function secureFlag(): string {
+  return process.env.NODE_ENV === "production" ? "; Secure" : "";
+}
+
+export function sessionCookie(token: string, expiresAt: Date): string {
+  const maxAge = Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000));
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureFlag()}`;
+}
+
+export function clearedSessionCookie(): string {
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag()}`;
+}
+
+/** The only user shape any auth route returns. */
+export function publicUser(user: User) {
+  return {
+    id: user.id,
+    email: user.email,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    role: user.role,
+    department: user.department,
+    tier: user.tier,
+  };
+}

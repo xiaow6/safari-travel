@@ -8,6 +8,7 @@
  */
 
 import { ensureBooted } from "@/lib/server/bootstrap";
+import { requireActor, tripAccessDenied } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import { openBriefEdit } from "@/lib/pipeline/runner";
 
@@ -16,7 +17,11 @@ export const maxDuration = 60;
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   ensureBooted();
+  const actor = requireActor(req);
+  if (actor instanceof Response) return actor;
   const { id } = await ctx.params;
+  const denied = tripAccessDenied(actor, id, { operate: true });
+  if (denied) return denied;
   const body = (await req.json().catch(() => null)) as { question?: string } | null;
   try {
     const trip = await db.tx(() => openBriefEdit(id, body?.question));

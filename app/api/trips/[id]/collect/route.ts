@@ -10,15 +10,20 @@
  */
 
 import { ensureBooted } from "@/lib/server/bootstrap";
+import { requireActor, tripAccessDenied } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import { ensureSessions, sessionsForTrip } from "@/lib/collect/sessions";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-export async function POST(_req: Request, ctx: { params: Promise<{ id: string }> }) {
+export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   ensureBooted();
+  const actor = requireActor(req);
+  if (actor instanceof Response) return actor;
   const { id } = await ctx.params;
+  const denied = tripAccessDenied(actor, id, { operate: true });
+  if (denied) return denied;
   try {
     const trip = await db.tx(() => {
       const t = db.state.trips.find((x) => x.id === id);
@@ -31,9 +36,13 @@ export async function POST(_req: Request, ctx: { params: Promise<{ id: string }>
   }
 }
 
-export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
   ensureBooted();
+  const actor = requireActor(req);
+  if (actor instanceof Response) return actor;
   const { id } = await ctx.params;
+  const denied = tripAccessDenied(actor, id);
+  if (denied) return denied;
   const trip = db.state.trips.find((t) => t.id === id);
   if (!trip) return json({ error: "trip not found" }, 404);
   const sessions = enrich(sessionsForTrip(id));

@@ -381,3 +381,20 @@ export interface AuditLogEntry {
   hash: string;
   at: string;
 }
+
+/** Password credential for a User. Never returned by any API. */
+export interface UserCredential {
+  userId: string;
+  /** scrypt$N$r$p$saltBase64$hashBase64 */
+  passwordHash: string;
+  updatedAt: string;
+}
+
+/** Server-side login session. Only a SHA-256 of the cookie token is stored. */
+export interface AuthSession {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  createdAt: string;
+  expiresAt: string;
+}
