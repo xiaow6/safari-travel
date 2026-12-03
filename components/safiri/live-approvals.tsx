@@ -12,6 +12,7 @@ import { Avatar, Chip, Icon, Rand, RunDot } from "./atoms";
 import { apiJson } from "./demo-context";
 import { currentReviewer, stageLabel, workflowLabel } from "@/lib/travel/workflow-display";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
+import { useAuth } from "./auth-context";
 
 const isAwaitingDecision = (t: Trip) =>
   !["done", "cancelled"].includes(t.stage ?? "") &&
@@ -21,8 +22,9 @@ const isAwaitingDecision = (t: Trip) =>
 
 export const LiveApprovalsQueue = ({ onOpenTrip }: { onOpenTrip: (id: string) => void }) => {
   const [trips, setTrips] = useState<Trip[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
+  const { sessionRequired, isCurrentUser } = useAuth();
 
   useEffect(() => {
     let dead = false;
@@ -30,7 +32,7 @@ export const LiveApprovalsQueue = ({ onOpenTrip }: { onOpenTrip: (id: string) =>
     setTrips(null);
     apiJson<{ trips?: Trip[] }>("/api/trips")
       .then((j) => { if (!dead) setTrips((j.trips ?? []).filter(isAwaitingDecision)); })
-      .catch((e) => { if (!dead) setError(String(e?.message ?? e)); });
+      .catch((e) => { if (!dead) setError(e); });
     return () => { dead = true; };
   }, [reload]);
 
@@ -38,12 +40,13 @@ export const LiveApprovalsQueue = ({ onOpenTrip }: { onOpenTrip: (id: string) =>
     <div className="page">
       <PageHeader section="Work" title="Approvals queue">
         {trips != null && <Chip tone={trips.length > 0 ? "amber" : "savanna"}>{trips.length} awaiting</Chip>}
+        {trips != null && sessionRequired && trips.some((t) => isCurrentUser(currentReviewer(t)?.actorId)) && <Chip>{trips.filter((t) => isCurrentUser(currentReviewer(t)?.actorId)).length} yours to decide</Chip>}
       </PageHeader>
 
       <div className="page-scroll">
         <div className="page-content">
-          {error && <PageError message={error} onRetry={() => setReload((n) => n + 1)}/>}
-          {trips == null && !error && <PageLoading label="Loading queue…"/>}
+          {error != null && <PageError error={error} onRetry={() => setReload((n) => n + 1)}/>}
+          {trips == null && error == null && <PageLoading label="Loading queue…"/>}
 
           {trips && trips.length === 0 && (
             <div className="page-empty">
@@ -58,12 +61,13 @@ export const LiveApprovalsQueue = ({ onOpenTrip }: { onOpenTrip: (id: string) =>
               {trips.map((trip) => {
                 const reviewer = currentReviewer(trip);
                 const travellers = trip.travellerIds?.length ?? 1;
+                const mine = sessionRequired && isCurrentUser(reviewer?.actorId);
                 return (
                   <button
                     key={trip.id}
                     type="button"
                     className="list-row"
-                    aria-label={`Review ${trip.destination || "trip"} ${trip.id}`}
+                    aria-label={`${sessionRequired && !mine ? "Open" : "Review"} ${trip.destination || "trip"} ${trip.id}`}
                     onClick={() => onOpenTrip(trip.id)}
                   >
                     <div className="list-row-main">
@@ -78,7 +82,7 @@ export const LiveApprovalsQueue = ({ onOpenTrip }: { onOpenTrip: (id: string) =>
                       <div className="list-row-person">
                         <Avatar name={reviewer?.actorName ?? trip.ownerId} size={28}/>
                         <div>
-                          <div className="list-row-person-name">{reviewer?.actorName ?? "Manager review"}</div>
+                          <div className="list-row-person-name">{sessionRequired ? (mine ? "Your decision" : `Waiting on ${reviewer?.actorName ?? "the reviewer"}`) : reviewer?.actorName ?? "Manager review"}</div>
                           <div className="list-row-sub">{stageLabel(trip)} · {travellers} traveller{travellers === 1 ? "" : "s"}</div>
                         </div>
                       </div>

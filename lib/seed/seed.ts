@@ -5,6 +5,7 @@
  */
 
 import { appendAudit, db, newId, resetIdSeed } from "../db/store";
+import { demoApprovalPolicy } from "../org/approval-policy";
 import type {
   ApprovalFlow,
   CostCentre,
@@ -81,6 +82,8 @@ export function seed(seedValue = 42): SeedResult {
     name: "Standard Bank Group",
     country: "ZA",
     bbeeRating: 1,
+    // Who approves: equivalent to the routing the demo always used.
+    approvalPolicy: demoApprovalPolicy(),
   };
   db.state.organizations.push(org);
 

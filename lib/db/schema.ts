@@ -22,6 +22,34 @@ export interface Organization {
   name: string;
   country: "ZA" | "NG" | "KE" | "EG" | "MA";
   bbeeRating?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  /** Who decides booking approvals. Missing on records created before it existed. */
+  approvalPolicy?: OrgApprovalPolicy;
+}
+
+/**
+ * Organisation-level approval routing. The direct manager always comes from
+ * User.managerId; everything else is read from here. A null approver means
+ * "not configured": routes that need it are refused, never redirected.
+ */
+export interface OrgApprovalPolicy {
+  /** Approves single-step trips for travellers with no managerId (e.g. executives). */
+  noManagerApproverId: string | null;
+  /** First decision of two-step approval, unless departmentHeads names one for the traveller's department. */
+  departmentHeadId: string | null;
+  /** Per-department override of departmentHeadId, keyed by User.department. */
+  departmentHeads: Record<string, string>;
+  /** Second decision of two-step approval (CFO / finance lead). */
+  financeApproverId: string | null;
+  /** Self-service allowance: cart total at or below this may skip human approval. */
+  selfServiceCapZar: number;
+  /**
+   * A trip that would otherwise get single approval needs two decisions when
+   * any configured trigger matches (null = trigger off). A trip may also ask
+   * for two-step approval explicitly.
+   */
+  dualApproval: { minTotalZar: number | null; minTravellers: number | null };
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface LegalEntity {
@@ -54,6 +82,8 @@ export interface User {
   onBehalfGrants?: OnBehalfGrant[];
   department: string;
   salaryBand?: string;
+  /** Set by an administrator: no sign-in, no new approvals; history is kept. */
+  deactivatedAt?: string;
 }
 
 export interface CostCentre {
@@ -408,4 +438,21 @@ export interface AuthSession {
   tokenHash: string;
   createdAt: string;
   expiresAt: string;
+}
+
+/**
+ * One-time password-setup link issued by an administrator. Only a SHA-256 of
+ * the token is stored; a token works once and expires.
+ */
+export interface PasswordSetupToken {
+  id: string;
+  orgId: string;
+  userId: string;
+  tokenHash: string;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string;
+  usedAt?: string;
+  /** Set when a newer link for the same user replaced this one. */
+  revokedAt?: string;
 }

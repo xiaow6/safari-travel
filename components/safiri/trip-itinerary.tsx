@@ -3,6 +3,7 @@
 import type { Trip } from "@/lib/db/schema";
 import { Chip, Icon, Rand } from "./atoms";
 import { FlightCard } from "./flight-card";
+import { SimulatedBadge } from "./simulated";
 
 type ItineraryTrip = Trip & { travellers?: { id: string; firstName: string; lastName: string }[] };
 const date = (value: string) => new Date(value).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
@@ -11,6 +12,7 @@ export function TripItinerary({ trip, operations = [], onAdvance, pending }: {
   operations?: {key: string; label: string}[];
   onAdvance: (key: string) => void;
   pending?: boolean;
+  canAct?: boolean;
 }) {
   const finish = operations.find((o) => o.key === "finish");
   const names = trip.travellerIds.map((id) => {
@@ -30,10 +32,10 @@ export function TripItinerary({ trip, operations = [], onAdvance, pending }: {
       {trip.bookings.map((leg, i) => leg.kind === "flight" ? <FlightCard key={`flight-${i}`} leg={leg} travellers={names.length}/> : <div key={`${leg.kind}-${i}`} className="itinerary-leg">
         <Icon name={leg.kind === "hotel" ? "hotel" : "car"} size={18}/>
         <div><strong>{leg.vendor}</strong><span>{leg.kind.charAt(0).toUpperCase() + leg.kind.slice(1)} {leg.metadata?.from ? `· ${leg.metadata.from} ${leg.metadata.roundTrip ? "↔" : "→"} ${leg.metadata.to}` : ""}{leg.metadata.roundTrip ? " · round trip" : ""}{leg.kind === "hotel" ? ` · ${leg.metadata?.nights || leg.metadata?.extraNights || 1} night(s)` : ""}</span></div>
-        <code>{leg.reference || "Pending"}</code><Rand amount={leg.amountZar}/>
+        <span className="itinerary-ref"><code>{leg.reference || "Pending"}</code><SimulatedBadge source={leg.metadata?.source as string | undefined} detail="Simulated reservation: nothing is booked with a supplier."/></span><Rand amount={leg.amountZar}/>
       </div>)}
       <div className="itinerary-total"><span>Total · simulated company payment</span><strong className="mono"><Rand amount={trip.paymentRecord?.chargedZar ?? trip.totalZar}/></strong></div>
-      {trip.paymentRecord && <p className="itinerary-caption">Payment reference {trip.paymentRecord.reference} · corporate card ending {trip.paymentRecord.cardLast4}</p>}
+      {trip.paymentRecord && <p className="itinerary-caption">Payment reference {trip.paymentRecord.reference} · corporate card ending {trip.paymentRecord.cardLast4} <SimulatedBadge detail="Simulated payment: no card was charged."/></p>}
       <div className="section-label" style={{marginTop: 24, marginBottom: 10}}>Travellers</div>
       <div style={{display: "flex", gap: 8, flexWrap: "wrap"}}>{names.map((name, i) => <Chip key={trip.travellerIds[i]}>{name}</Chip>)}</div>
       <p className="itinerary-caption" style={{marginTop: 20}}>This is a demonstration itinerary. Reservations, payment and delivery are simulated. Download the itinerary or calendar file to show the hand-off.</p>

@@ -15,6 +15,9 @@ const nextConfig: NextConfig = {
     root: path.resolve(__dirname),
   },
   reactStrictMode: true,
+  // Emit .next/standalone (server.js + traced node_modules) for the container
+  // image. `next start` and `npm run demo` keep working unchanged.
+  output: "standalone",
 };
 
 export default nextConfig;

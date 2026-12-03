@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ThemeProvider } from "./atoms";
 import { Shell } from "./shell";
 import { DemoProvider } from "./demo-context";
+import { AuthProvider } from "./auth-context";
 import { Blueprint } from "./blueprint";
 import { AIHub } from "./hub";
 import { LiveTripStage } from "./live-trip-stage";
@@ -88,6 +89,8 @@ const Inner = () => {
 
 export const App = () => (
   <ThemeProvider>
-    <DemoProvider><Inner/></DemoProvider>
+    <AuthProvider>
+      <DemoProvider><Inner/></DemoProvider>
+    </AuthProvider>
   </ThemeProvider>
 );

@@ -32,7 +32,7 @@ function groupForTrip(trip: Trip): GroupKey {
 
 export const LiveMyTrips = ({ onOpenTrip }: { onOpenTrip: (id: string) => void }) => {
   const [trips, setTrips] = useState<Trip[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
@@ -41,7 +41,7 @@ export const LiveMyTrips = ({ onOpenTrip }: { onOpenTrip: (id: string) => void }
     setTrips(null);
     apiJson<{ trips?: Trip[] }>("/api/trips")
       .then((j) => { if (!dead) setTrips(j.trips ?? []); })
-      .catch((e) => { if (!dead) setError(e?.message || "Unable to load trips."); });
+      .catch((e) => { if (!dead) setError(e); });
     return () => { dead = true; };
   }, [reload]);
 
@@ -53,8 +53,8 @@ export const LiveMyTrips = ({ onOpenTrip }: { onOpenTrip: (id: string) => void }
 
       <div className="page-scroll">
         <div className="page-content">
-          {error && <PageError message={error} onRetry={() => setReload((n) => n + 1)}/>}
-          {trips == null && !error && <PageLoading label="Loading trips…"/>}
+          {error != null && <PageError error={error} onRetry={() => setReload((n) => n + 1)}/>}
+          {trips == null && error == null && <PageLoading label="Loading trips…"/>}
 
           {trips && trips.length === 0 && (
             <div className="page-empty">

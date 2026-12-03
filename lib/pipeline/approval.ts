@@ -1,26 +1,27 @@
 import { db } from "../db/store";
 import type { Trip, TripApprovalWorkflow } from "../db/schema";
+import { resolveApprovalRoute } from "../org/approval-policy";
 
 export function approvalKind(trip: Trip): TripApprovalWorkflow["kind"] {
   return trip.approvalWorkflow?.kind ?? "single";
 }
 
-/** Resolve fixed demo roles from actual people records; never trust seed-supplied actors. */
+/**
+ * Snapshot the approvers for a trip from the organisation's approval settings
+ * and the traveller's manager. Trips keep this snapshot, so later setting
+ * changes affect new routes only. Throws ApprovalRoutingError when an
+ * approver cannot be resolved; there is no fallback person.
+ */
 export function createApprovalWorkflow(trip: Trip, kind = approvalKind(trip)): TripApprovalWorkflow {
   const round = trip.approvalWorkflow?.round ?? 1;
-  const owner = db.state.users.find((user) => user.id === trip.ownerId);
-  const manager = owner?.managerId ?? "USR-tshabalala";
-  const step = (key: TripApprovalWorkflow["steps"][number]["key"], actorId: string, roleLabel: string) => {
+  const route = resolveApprovalRoute(trip, kind);
+  const steps = route.steps.map(({ key, actorId, roleLabel }) => {
     const user = db.state.users.find((candidate) => candidate.id === actorId);
     return { key, actorId, actorName: user ? `${user.firstName} ${user.lastName}` : actorId === "Approval-01" ? "Safiri Policy" : actorId, roleLabel };
-  };
-  if (kind === "self") {
-    return { kind, round, selfCapZar: 12_000, steps: [step("policy-auto", "Approval-01", "Automatic policy check"), step("self-confirm", trip.ownerId, "Traveller")] };
-  }
-  if (kind === "dual") {
-    return { kind, round, steps: [step("approve", "USR-tshabalala", "Department head"), step("finance-approve", "USR-mandla", "CFO")] };
-  }
-  return { kind: "single", round, steps: [step("approve", manager, "Manager")] };
+  });
+  return route.kind === "self"
+    ? { kind: "self", round, selfCapZar: route.selfCapZar, steps }
+    : { kind: route.kind, round, steps };
 }
 
 export function currentApprovalActor(trip: Trip) {

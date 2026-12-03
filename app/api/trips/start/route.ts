@@ -16,6 +16,7 @@ import { actorIdFor, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import { startTrip } from "@/lib/pipeline/runner";
 import { ContractViolationError } from "@/lib/pipeline/contract-check";
+import { ApprovalRoutingError } from "@/lib/org/approval-policy";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -57,6 +58,7 @@ export async function POST(req: Request) {
     if (e instanceof ContractViolationError) {
       return json({ error: e.message, stage: e.stage, check: e.check }, 422);
     }
+    if (e instanceof ApprovalRoutingError) return json({ error: e.message, code: e.code }, 409);
     const message = (e as Error).message;
     if (actor.required && /no valid on-behalf grant/.test(message)) return json({ error: message }, 403);
     return json({ error: message }, 500);
