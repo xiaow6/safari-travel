@@ -38,7 +38,8 @@ export async function POST(req: Request) {
   const user = db.state.users.find((candidate) => candidate.email.toLowerCase() === email);
   const credential = user && (db.state.credentials ?? []).find((candidate) => candidate.userId === user.id);
   const ok = credential ? await verifyPassword(password, credential.passwordHash) : await verifyAgainstDummy(password);
-  if (!ok || !user) {
+  // Deactivated accounts fail like a wrong password, after the same work.
+  if (!ok || !user || user.deactivatedAt) {
     recordLoginFailure(keys);
     return Response.json({ error: INVALID }, { status: 401 });
   }
