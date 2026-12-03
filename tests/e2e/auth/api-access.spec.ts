@@ -80,9 +80,11 @@ test.describe("employee session at the API", () => {
   });
 });
 
-test.describe("known authorisation gaps", () => {
+test.describe("formerly known authorisation gaps (fixed, kept as regressions)", () => {
   test("an employee cannot attach an expense claim to someone else's trip", async ({ page, signInAs, allowResourceError }) => {
-    // DEFECT. Repro (SAFIRI_AUTH_MODE=required):
+    // Fixed: sourceTripId must be a trip the caller can operate, and
+    // start-expense only reuses a claim owned by the source trip's owner.
+    // Original repro (SAFIRI_AUTH_MODE=required):
     //  1. Palesa (peer) completes a self-service trip, TRIP-A.
     //  2. Sipho (another employee, no access to TRIP-A) sends
     //     POST /api/trips/start {"prompt":"x","pipeline":"expense",
@@ -94,7 +96,6 @@ test.describe("known authorisation gaps", () => {
     //     JSON) instead of creating hers; the page shows "This trip doesn't
     //     exist, or it isn't shared with you." Her reconciliation is blocked,
     //     and finance sees a claim for TRIP-A owned by someone else.
-    test.fail();
     allowResourceError(/^\/api\/trips\/TRIP-\d+$/, 404);
     const { peer } = people();
     const peerPage = await signInAs("peer");
@@ -120,13 +121,13 @@ test.describe("known authorisation gaps", () => {
   });
 
   test("an employee cannot charge a trip to another department's cost centre", async ({ page }) => {
-    // DEFECT. Repro (SAFIRI_AUTH_MODE=required): signed in as Sipho (Risk &
+    // Fixed: required mode only accepts the trip owner's cost centre.
+    // Original repro (SAFIRI_AUTH_MODE=required): signed in as Sipho (Risk &
     // Compliance, cost centre CC-RISK-OPS-2026), POST /api/trips/start
     // {"prompt":"…Durban…","tripSeed":{"costCentreId":"CC-IB-DEALS-2026"}}
     // → 200 and the trip is billed to Investment Bank's cost centre. The
     // approval still goes to Sipho's own manager, not that cost centre's owner;
     // the client-supplied costCentreId is not checked against the traveller.
-    test.fail();
     const { employee } = people();
     await signIn(page, "employee");
     const response = await page.request.post("/api/trips/start", {

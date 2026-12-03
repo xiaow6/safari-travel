@@ -36,7 +36,11 @@ export async function POST(
 
   try {
     const expenseTrip = await db.tx(() => {
-      const existing = db.state.trips.find((t) => t.pipeline === "expense" && t.sourceTripId === source.id);
+      // Reuse only a claim that belongs to this booking's owner; a claim someone
+      // else linked to it is never handed back as theirs.
+      const existing = db.state.trips.find((t) =>
+        t.pipeline === "expense" && t.sourceTripId === source.id &&
+        t.ownerId === source.ownerId && t.orgId === source.orgId);
       if (existing) return existing;
       return startTrip(
         `Reconcile expenses from ${source.destination || "trip"} (${source.id}).`,

@@ -57,7 +57,7 @@ export function actorIdFor(ctx: ActorContext, bodyActorId?: unknown): string | u
 const isAdmin = (user: User) => user.role === "admin";
 const isFinance = (user: User) => user.role === "finance";
 
-function holdsGrantFrom(user: User, grantorId: string): boolean {
+export function holdsGrantFrom(user: User, grantorId: string): boolean {
   const now = getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
   return (user.onBehalfGrants ?? []).some((grant) =>
     grant.granteeId === user.id && grant.grantorId === grantorId &&

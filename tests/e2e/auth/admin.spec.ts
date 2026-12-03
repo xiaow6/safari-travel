@@ -45,7 +45,7 @@ test("admin creates a person, issues a setup link; the person sets a password, s
     expect((await deactivated.json()).user.status).toBe("deactivated");
 
     // The open session stops working at once…
-    expect((await newcomer.request.get("/api/auth/me")).status()).toBe(401);
+    expect(await (await newcomer.request.get("/api/auth/me")).json()).toMatchObject({ user: null });
     expect((await newcomer.request.get("/api/trips")).status()).toBe(401);
     await newcomer.reload();
     await expect(newcomer).toHaveURL(/\/login$/);

@@ -97,11 +97,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then(async (response) => {
         const body = (await response.json().catch(() => null)) as { authMode?: AuthMode; user?: SessionUser | null } | null;
         if (dead) return;
-        if (response.status === 401) {
+        if (!response.ok || !body?.authMode) throw new Error(`Could not check your session (${response.status}).`);
+        // Signed out is { user: null } with 200; required mode then needs a sign-in.
+        if (body.authMode === "required" && !body.user) {
           goToLogin();
           return;
         }
-        if (!response.ok || !body?.authMode) throw new Error(`Could not check your session (${response.status}).`);
         if (body.authMode === "required") installFetchGuard();
         setState({ status: "ready", authMode: body.authMode, user: body.user ?? null });
       })
