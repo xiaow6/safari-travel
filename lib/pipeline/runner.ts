@@ -17,8 +17,9 @@ import { getGLM } from "../llm/glm";
 import { runAgentWith } from "../agents/runner";
 import { resolveCity } from "../agents/inventory-gen";
 import { callTool } from "../agents/tools";
-import { reserveBookings, settleTripPayment } from "../providers/fulfilment";
+import { needsReservation, reserveBookings, settleTripPayment } from "../providers/fulfilment";
 import { getReservationProvider } from "../providers";
+import { vatForBookingLeg, vatForReceipt } from "../tax/vat";
 import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, hasGateApproval } from "./approval";
 import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
 import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
@@ -42,6 +43,7 @@ import {
 } from "./stages";
 import type {
   AiToolCall,
+  BookingLeg,
   PipelineKind,
   StageOutput,
   Trip,
@@ -240,7 +242,17 @@ export async function startTrip(
   const allowedSeedFields = new Set(["ownerId", "travellerIds", "origin", "destination", "startDate", "endDate", "costCentreId", "bookings", "seedReceipts", "paxCount", "brief", "approvalWorkflow", "sourceTripId", "pattern"]);
   const tripSeed = Object.fromEntries(Object.entries(structuredClone(opts.tripSeed ?? {})).filter(([key]) => allowedSeedFields.has(key))) as Record<string, unknown>;
   if (Array.isArray(tripSeed.bookings)) {
-    tripSeed.bookings = tripSeed.bookings.map((booking) => ({ ...booking, status: "draft", reference: undefined, heldUntil: undefined }));
+    // Seeded legs are fixture prices, not search offers: VAT and data source
+    // are server-owned, and no offer or quote can be imported.
+    const vatContext = { origin: tripSeed.origin as string | undefined, destination: tripSeed.destination as string | undefined };
+    tripSeed.bookings = tripSeed.bookings.map((booking: BookingLeg) => {
+      const vat = vatForBookingLeg(booking, vatContext);
+      return {
+        ...booking, status: "draft", reference: undefined, heldUntil: undefined,
+        offerId: undefined, quotedAt: undefined, quoteExpiresAt: undefined,
+        source: "demo", vatZar: vat.vatZar, vatCategory: vat.category,
+      };
+    });
   }
   if (tripSeed.approvalWorkflow) {
     const kind = (tripSeed.approvalWorkflow as { kind?: string }).kind;
@@ -739,6 +751,9 @@ export async function advanceTrip(
 async function onEnterStage(trip: Trip) {
   if (trip.stage === "pay" || trip.stage === "book") {
     const enteringPay = trip.stage === "pay";
+    // A quote that lapsed before reservation goes back to SEARCH for a fresh
+    // offer, the same path as a lapsed hold.
+    if (!enteringPay && sweepExpiredHolds(trip, { quotes: true })) return;
     // PRD §12 Q4: before we'd charge, check the held inventory hasn't expired
     // while the trip sat at a human gate. If it has, sweepExpiredHolds reroutes
     // us back to SEARCH to re-quote — don't pay for seats we no longer hold.
@@ -799,31 +814,44 @@ async function onEnterStage(trip: Trip) {
  * approval chain (manager → director → CFO) took two days, and the Amadeus
  * holds stamped at BOOK timed out. On resume we don't want to charge for seats
  * we no longer hold, so we release them and bounce back to SEARCH for a fresh
- * quote. Returns true if it rerouted (caller should bail out of onEnterStage).
+ * quote. With `quotes`, an unreserved leg whose offer quote has lapsed
+ * (quoteExpiresAt) also goes back to SEARCH, before anything is reserved.
+ * The approved cap is untouched; a re-quote above it is caught by the usual
+ * drift and re-approval checks. Returns true if it rerouted (caller should
+ * bail out of onEnterStage).
  */
-function sweepExpiredHolds(trip: Trip): boolean {
+function sweepExpiredHolds(trip: Trip, opts: { quotes?: boolean } = {}): boolean {
   const now = getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
   const expired = trip.bookings.filter(
     (b) => b.status === "held" && b.heldUntil && Date.parse(b.heldUntil) < now,
   );
-  if (expired.length === 0) return false;
+  const staleQuotes = opts.quotes
+    ? trip.bookings.filter((b) => needsReservation(b) && b.quoteExpiresAt && Date.parse(b.quoteExpiresAt) <= now)
+    : [];
+  if (expired.length === 0 && staleQuotes.length === 0) return false;
 
   for (const b of expired) {
     b.status = "draft";
     b.reference = undefined;
     b.heldUntil = undefined;
   }
-  trip.holdsExpired = true;
+  if (expired.length > 0) trip.holdsExpired = true;
   trip.stage = "search";
   trip.status = "approved";
   appendAudit({
     orgId: trip.orgId,
     actorId: "SYSTEM",
     actorKind: "system",
-    action: "pipeline:holds:expired-requote",
+    action: expired.length > 0 ? "pipeline:holds:expired-requote" : "pipeline:quotes:expired-requote",
     subjectKind: "trip",
     subjectId: trip.id,
-    payload: { releasedCount: expired.length, kinds: expired.map((b) => b.kind) },
+    payload: {
+      releasedCount: expired.length,
+      kinds: expired.map((b) => b.kind),
+      ...(staleQuotes.length > 0
+        ? { expiredQuotes: staleQuotes.map((b) => ({ kind: b.kind, offerId: b.offerId, quoteExpiresAt: b.quoteExpiresAt })) }
+        : {}),
+    },
   });
   return true;
 }
@@ -1370,21 +1398,24 @@ function seedJoburgReceipts(trip: Trip) {
   const endMs = Number.isFinite(parsedEnd) && parsedEnd >= startMs ? parsedEnd : startMs + 86_400_000;
   const firstDay = new Date(startMs).toISOString().slice(0, 10);
   const secondDay = new Date(Math.min(startMs + 86_400_000, endMs)).toISOString().slice(0, 10);
-  const rows: Array<Omit<Parameters<typeof db.state.receipts.push>[0], "id" | "tripId">> = [
-    { vendor: "FlySafair · FA213", amountZar: 1480, vatZar: 192, date: firstDay, category: "flight", status: "matched" },
-    { vendor: "Uber · airport → office", amountZar: 412, vatZar: 53, date: firstDay, category: "ground", status: "auto" },
-    { vendor: "Radisson Sandton", amountZar: 2900, vatZar: 378, date: firstDay, category: "hotel", status: "matched" },
-    { vendor: "Test Kitchen · dinner", amountZar: 1290, vatZar: 167, date: firstDay, category: "meals", status: "auto" },
-    { vendor: "Uber · hotel → meeting", amountZar: 84, vatZar: 11, date: secondDay, category: "ground", status: "matched" },
-    { vendor: "Truth Coffee", amountZar: 76, vatZar: 10, date: secondDay, category: "meals", status: "flag" },
-    { vendor: "Hotel breakfast (extra)", amountZar: 320, vatZar: 41, date: secondDay, category: "meals", status: "matched" },
-    { vendor: "Uber · office → airport", amountZar: 84, vatZar: 11, date: secondDay, category: "ground", status: "matched" },
-    { vendor: "Sandton City lunch", amountZar: 712, vatZar: 92, date: secondDay, category: "meals", status: "matched" },
-    { vendor: "Airport coffee", amountZar: 54, vatZar: 7, date: secondDay, category: "meals", status: "matched" },
-    { vendor: "Spar groceries (snacks)", amountZar: 198, vatZar: 26, date: secondDay, category: "meals", status: "matched" },
-    { vendor: "Cab tip", amountZar: 60, vatZar: 0, date: firstDay, category: "ground", status: "matched" },
-    { vendor: "Vodacom data top-up", amountZar: 60, vatZar: 8, date: firstDay, category: "other", status: "matched" },
+  const sample: Array<Omit<Parameters<typeof db.state.receipts.push>[0], "id" | "tripId" | "vatZar">> = [
+    { vendor: "FlySafair · FA213", amountZar: 1480, date: firstDay, category: "flight", status: "matched" },
+    { vendor: "Uber · airport → office", amountZar: 412, date: firstDay, category: "ground", status: "auto" },
+    { vendor: "Radisson Sandton", amountZar: 2900, date: firstDay, category: "hotel", status: "matched" },
+    { vendor: "Test Kitchen · dinner", amountZar: 1290, date: firstDay, category: "meals", status: "auto" },
+    { vendor: "Uber · hotel → meeting", amountZar: 84, date: secondDay, category: "ground", status: "matched" },
+    { vendor: "Truth Coffee", amountZar: 76, date: secondDay, category: "meals", status: "flag" },
+    { vendor: "Hotel breakfast (extra)", amountZar: 320, date: secondDay, category: "meals", status: "matched" },
+    { vendor: "Uber · office → airport", amountZar: 84, date: secondDay, category: "ground", status: "matched" },
+    { vendor: "Sandton City lunch", amountZar: 712, date: secondDay, category: "meals", status: "matched" },
+    { vendor: "Airport coffee", amountZar: 54, date: secondDay, category: "meals", status: "matched" },
+    { vendor: "Spar groceries (snacks)", amountZar: 198, date: secondDay, category: "meals", status: "matched" },
+    { vendor: "Cab tip", amountZar: 60, date: firstDay, category: "ground", status: "matched" },
+    { vendor: "Vodacom data top-up", amountZar: 60, date: firstDay, category: "other", status: "matched" },
   ];
+  // VAT is the South African VAT contained in each VAT-inclusive amount (lib/tax/vat.ts).
+  const domestic = (resolveCity(trip.destination)?.country ?? "ZA") === "ZA";
+  const rows = sample.map((r) => ({ ...r, vatZar: vatForReceipt(r.category, r.amountZar, { domestic, vendor: r.vendor }).vatZar }));
   for (const r of rows) {
     const id = newId("RCPT");
     db.state.receipts.push({ ...r, id, tripId } as never);

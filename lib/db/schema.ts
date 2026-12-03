@@ -121,6 +121,17 @@ export interface BookingLeg {
    *  the hold is released and SEARCH re-quotes on resume. */
   heldUntil?: string;
   metadata: Record<string, unknown>;
+  /* Added for dated offers (all optional; older records load without them). */
+  /** Offer this leg was built from, as issued by search (lib/providers). */
+  offerId?: string;
+  /** ISO timestamp when the offer was quoted. */
+  quotedAt?: string;
+  /** ISO timestamp after which the quote must be refreshed before booking. */
+  quoteExpiresAt?: string;
+  /** Data origin; "demo" = simulated inventory. Absent on legacy records. */
+  source?: "demo";
+  /** VAT rule applied to vatZar (lib/tax/vat.ts VatCategory). */
+  vatCategory?: string;
 }
 
 /** Single stage's AI output snapshot, stored on the Trip. */

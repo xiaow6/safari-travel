@@ -13,6 +13,7 @@ import { ensureBooted } from "@/lib/server/bootstrap";
 import { requireActor, tripAccessDenied } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import { appendAudit } from "@/lib/db/store";
+import { vatForBookingLeg } from "@/lib/tax/vat";
 import type { BookingLeg } from "@/lib/db/schema";
 import { assertCartEditable } from "@/lib/pipeline/approval";
 
@@ -57,12 +58,18 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
         vendor: body.booking!.vendor ?? prev?.vendor ?? "—",
         reference: undefined,
         amountZar: Number(body.booking!.amountZar ?? prev?.amountZar ?? 0),
-        vatZar: Number(body.booking!.vatZar ?? prev?.vatZar ?? 0),
+        vatZar: 0,
         // Picking a new leg drops any held PNR — it must be re-held at BOOK.
         status: "draft",
         metadata: body.booking!.metadata ?? prev?.metadata ?? {},
+        // A hand-picked leg is still simulated inventory, but not a verified offer.
+        source: "demo",
       };
-      if (!Number.isFinite(leg.amountZar) || leg.amountZar <= 0 || !Number.isFinite(leg.vatZar) || leg.vatZar < 0) throw new Error("invalid booking amount");
+      if (!Number.isFinite(leg.amountZar) || leg.amountZar <= 0) throw new Error("invalid booking amount");
+      // VAT is server-owned: derived from the rule table, never taken from the client.
+      const vat = vatForBookingLeg(leg, { origin: t.origin, destination: t.destination });
+      leg.vatZar = vat.vatZar;
+      leg.vatCategory = vat.category;
       if (existingIdx >= 0) t.bookings[existingIdx] = leg;
       else t.bookings.push(leg);
       t.totalZar = t.bookings.reduce((s, b) => s + b.amountZar, 0);

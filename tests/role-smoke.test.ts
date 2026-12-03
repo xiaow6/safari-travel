@@ -332,7 +332,6 @@ describe(`Role smoke · ${LIVE ? "LIVE GLM" : "deterministic"}`, () => {
         vendor: "SAA",
         reference: "SA325",
         amountZar: newAmount,
-        vatZar: Math.round(newAmount * 0.13),
         metadata: { surge: true },
       },
     });

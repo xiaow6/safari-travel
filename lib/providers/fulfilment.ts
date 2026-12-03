@@ -8,6 +8,7 @@
  */
 
 import type { BookingLeg, Trip } from "../db/schema";
+import { appendAudit } from "../db/store";
 import { assertBookingAuthorised } from "../pipeline/approval";
 import { getPaymentProvider, getReservationProvider } from "./index";
 
@@ -35,7 +36,7 @@ export async function reserveBookings(trip: Trip, legs: readonly BookingLeg[] = 
       kind: leg.kind,
       vendor: leg.vendor,
       amountZar: leg.amountZar,
-      ...(typeof leg.metadata.offerId === "string" ? { offerId: leg.metadata.offerId } : {}),
+      ...(offerIdOf(leg) ? { offerId: offerIdOf(leg) } : {}),
       travellerIds: [...trip.travellerIds],
       idempotencyKey: `reserve:${trip.id}:${legIndex}:${leg.vendor}:${leg.amountZar}`,
     });
@@ -47,7 +48,37 @@ export async function reserveBookings(trip: Trip, legs: readonly BookingLeg[] = 
     if (result.supplierOrderId) leg.metadata.supplierOrderId = result.supplierOrderId;
     reserved.push(leg);
   }
+  if (reserved.length > 0) {
+    // Record where each reserved leg's offer came from, for audit and for
+    // labelling simulated data. Legacy legs have no source or offer.
+    appendAudit({
+      orgId: trip.orgId,
+      actorId: "SYSTEM",
+      actorKind: "system",
+      action: "booking:reserved",
+      subjectKind: "trip",
+      subjectId: trip.id,
+      payload: {
+        reservationProvider: provider.id,
+        legs: reserved.map((leg) => ({
+          legIndex: trip.bookings.indexOf(leg),
+          kind: leg.kind,
+          reference: leg.reference,
+          source: leg.source ?? null,
+          offerId: offerIdOf(leg) ?? null,
+          quotedAt: leg.quotedAt ?? null,
+          quoteExpiresAt: leg.quoteExpiresAt ?? null,
+        })),
+      },
+    });
+  }
   return reserved;
+}
+
+/** Offer a leg was built from; older records kept it in metadata, if at all. */
+function offerIdOf(leg: BookingLeg): string | undefined {
+  if (leg.offerId) return leg.offerId;
+  return typeof leg.metadata.offerId === "string" ? leg.metadata.offerId : undefined;
 }
 
 export type PaymentRecord = NonNullable<Trip["paymentRecord"]>;

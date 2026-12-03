@@ -1,9 +1,18 @@
 /**
  * Demo inventory provider: curated local catalogue first, then deterministic
  * generated inventory for other city pairs. Makes no network requests.
+ *
+ * Prices and schedules do not depend on the travel date, but every offer is
+ * dated: it carries the requested dates, zoned departure/arrival times, and
+ * a quote (offerId, quotedAt, quoteExpiresAt, source "demo"). The quote time
+ * is the business clock truncated to the hour — the fixed demo calendar in
+ * demo mode — so the same query gives the same offerId within that hour.
+ * An offerId encodes its query, which lets getOffer re-derive the offer
+ * without keeping server-side state.
  */
 
-import { generateFlights, generateHotels } from "../../agents/inventory-gen";
+import { generateFlights, generateHotels, resolveCity } from "../../agents/inventory-gen";
+import { addDays, businessNowMs, daysBetween, flightSchedule, isoDate, timeZoneOf } from "../../travel/time";
 import type {
   BeeLevel,
   CabinClass,
@@ -14,7 +23,14 @@ import type {
   HotelSearchQuery,
   HotelSearchResult,
   InventoryProvider,
+  OfferLookup,
 } from "../types";
+
+/** How long a demo quote is honoured. */
+export const DEMO_QUOTE_TTL_MS = 24 * 60 * 60 * 1000;
+
+const HOUR_MS = 60 * 60 * 1000;
+const CABINS: readonly CabinClass[] = ["eco", "premium-eco", "biz"];
 
 interface CatalogueFare {
   carrier: string;
@@ -66,52 +82,121 @@ const HOTEL_CATALOGUE: CatalogueHotel[] = [
   { name: "Lagos Continental", area: "Victoria Island", city: "LOS", perNightZar: 4210, bbeeLevel: 3, rating: 4.4, eskomBackup: false, walkingMinutesToHub: 6 },
 ];
 
-export function createDemoInventoryProvider(): InventoryProvider {
+export interface DemoInventoryProviderOptions {
+  /** Business clock in ms; defaults to the demo calendar in demo mode, the real clock otherwise. */
+  now?: () => number;
+}
+
+const compact = (date: string) => date.replaceAll("-", "");
+const expand = (date: string) => `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}`;
+const quoteStamp = (ms: number) => new Date(ms).toISOString().slice(0, 13).replace(/[-:]/g, "");
+const parseQuoteStamp = (stamp: string) => Date.parse(`${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(9, 11)}:00:00.000Z`);
+const slug = (name: string) => name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const placeCode = (place: string) => resolveCity(place)?.iata ?? place.trim().toUpperCase();
+
+function quote(quotedMs: number) {
+  return {
+    quotedAt: new Date(quotedMs).toISOString(),
+    quoteExpiresAt: new Date(quotedMs + DEMO_QUOTE_TTL_MS).toISOString(),
+    source: "demo" as const,
+  };
+}
+
+function searchFlightsAt(query: FlightSearchQuery, quotedMs: number): FlightSearchResult {
+  const pax = query.passengers;
+  const departureDate = isoDate(query.departureDate, "departureDate");
+  if (query.returnDate !== undefined && isoDate(query.returnDate, "returnDate") < departureDate) {
+    throw new Error("returnDate must not be before departureDate.");
+  }
+  const from = placeCode(query.origin);
+  const to = placeCode(query.destination);
+  // Curated catalogue first so seeded scenarios stay deterministic.
+  const fixed = FLIGHT_CATALOGUE.filter(
+    (f) => f.from === from && f.to === to && f.classCabin === query.cabin && f.seatsAvailable >= pax,
+  ).sort((a, b) => a.bbeeLevel - b.bbeeLevel || a.pricePerSeatZar - b.pricePerSeatZar);
+  // Fallback: procedural generator. Works for any pair of known cities.
+  const fares = fixed.length > 0 ? fixed : generateFlights({ from, to, paxCount: pax, cabin: query.cabin });
+  const stamp = quoteStamp(quotedMs);
+  return {
+    offers: fares.map((f): FlightOffer => ({
+      ...f,
+      ...flightSchedule({ from: f.from, to: f.to, departureDate, depTime: f.depTime, arrTime: f.arrTime, durationMinutes: f.durationMinutes }),
+      passengers: pax,
+      totalForPaxZar: f.pricePerSeatZar * pax,
+      offerId: ["demo", "fl", f.from, f.to, compact(departureDate), f.classCabin, pax, f.flightCode, `q${stamp}`].join("."),
+      ...quote(quotedMs),
+    })),
+  };
+}
+
+function searchHotelsAt(query: HotelSearchQuery, quotedMs: number): HotelSearchResult {
+  const checkIn = isoDate(query.checkIn, "checkIn");
+  const checkOut = isoDate(query.checkOut, "checkOut");
+  const nights = daysBetween(checkIn, checkOut);
+  if (nights < 1) throw new Error("checkOut must be after checkIn.");
+  const rooms = Math.max(1, Math.floor(query.rooms));
+  const city = placeCode(query.city);
+  const fixed = HOTEL_CATALOGUE.filter((h) => h.city === city).sort(
+    (a, b) => a.bbeeLevel - b.bbeeLevel || a.perNightZar - b.perNightZar,
+  );
+  const hotels = fixed.length > 0
+    ? fixed.map((h) => ({ ...h, withinPolicy: true }))
+    : generateHotels({ city, nights, rooms });
+  const stamp = quoteStamp(quotedMs);
+  return {
+    offers: hotels.map((h): HotelOffer => ({
+      ...h,
+      totalForStayZar: h.perNightZar * nights * rooms,
+      nights,
+      rooms,
+      checkIn,
+      checkOut,
+      timeZone: timeZoneOf(h.city),
+      offerId: ["demo", "ht", h.city, compact(checkIn), compact(checkOut), rooms, slug(h.name), `q${stamp}`].join("."),
+      ...quote(quotedMs),
+    })),
+  };
+}
+
+/** Re-derive the offer an offerId names, as quoted at the time it encodes. */
+function lookup(offerId: string): OfferLookup | undefined {
+  const parts = offerId.split(".");
+  const stamp = parts.at(-1) ?? "";
+  if (parts[0] !== "demo" || !/^q\d{8}T\d{2}$/.test(stamp)) return undefined;
+  const quotedMs = parseQuoteStamp(stamp.slice(1));
+  if (!Number.isFinite(quotedMs)) return undefined;
+  try {
+    if (parts[1] === "fl" && parts.length === 9) {
+      const [, , from, to, date, cabin, pax] = parts;
+      const passengers = Number(pax);
+      if (!CABINS.includes(cabin as CabinClass) || !Number.isInteger(passengers) || passengers < 1) return undefined;
+      const { offers } = searchFlightsAt({ origin: from, destination: to, passengers, cabin: cabin as CabinClass, departureDate: expand(date) }, quotedMs);
+      const offer = offers.find((o) => o.offerId === offerId);
+      return offer && { kind: "flight", offer };
+    }
+    if (parts[1] === "ht" && parts.length === 8) {
+      const [, , city, checkIn, checkOut, rooms] = parts;
+      const { offers } = searchHotelsAt({ city, checkIn: expand(checkIn), checkOut: expand(checkOut), rooms: Number(rooms) }, quotedMs);
+      const offer = offers.find((o) => o.offerId === offerId);
+      return offer && { kind: "hotel", offer };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function createDemoInventoryProvider(options: DemoInventoryProviderOptions = {}): InventoryProvider {
+  const quotedMs = () => Math.floor((options.now ?? businessNowMs)() / HOUR_MS) * HOUR_MS;
   return {
     id: "demo",
-
-    async searchFlights(query: FlightSearchQuery): Promise<FlightSearchResult> {
-      const pax = query.passengers;
-      // Curated catalogue first so seeded scenarios stay deterministic.
-      const fromUp = query.origin.toUpperCase();
-      const toUp = query.destination.toUpperCase();
-      const fixed = FLIGHT_CATALOGUE.filter(
-        (f) => f.from === fromUp && f.to === toUp && f.classCabin === query.cabin && f.seatsAvailable >= pax,
-      ).sort((a, b) => a.bbeeLevel - b.bbeeLevel || a.pricePerSeatZar - b.pricePerSeatZar);
-      if (fixed.length > 0) {
-        return { offers: fixed.map((f): FlightOffer => ({ ...f, totalForPaxZar: f.pricePerSeatZar * pax })) };
-      }
-      // Fallback: procedural generator. Works for any pair of known cities.
-      const generated = generateFlights({ from: query.origin, to: query.destination, paxCount: pax, cabin: query.cabin });
-      return { offers: generated.map((f): FlightOffer => ({ ...f, totalForPaxZar: f.pricePerSeatZar * pax })) };
-    },
-
-    async searchHotels(query: HotelSearchQuery): Promise<HotelSearchResult> {
-      const { nights, rooms } = query;
-      const cityUp = query.city.toUpperCase();
-      const fixed = HOTEL_CATALOGUE.filter((h) => h.city === cityUp).sort(
-        (a, b) => a.bbeeLevel - b.bbeeLevel || a.perNightZar - b.perNightZar,
-      );
-      if (fixed.length > 0) {
-        return {
-          offers: fixed.map((h): HotelOffer => ({
-            ...h,
-            totalForStayZar: h.perNightZar * nights * rooms,
-            nights,
-            rooms,
-            withinPolicy: true,
-          })),
-        };
-      }
-      const generated = generateHotels({ city: query.city, nights, rooms });
-      return {
-        offers: generated.map((h): HotelOffer => ({
-          ...h,
-          totalForStayZar: h.perNightZar * nights * rooms,
-          nights,
-          rooms,
-        })),
-      };
-    },
+    async searchFlights(query) { return searchFlightsAt(query, quotedMs()); },
+    async searchHotels(query) { return searchHotelsAt(query, quotedMs()); },
+    async getOffer(offerId) { return lookup(offerId); },
   };
+}
+
+/** Check-out date for a stay of `nights` starting on `checkIn`. */
+export function checkOutAfter(checkIn: string, nights: number): string {
+  return addDays(isoDate(checkIn, "checkIn"), Math.max(1, Math.floor(nights)));
 }
