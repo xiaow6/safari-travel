@@ -601,6 +601,35 @@ describe("Offline demo product flow", () => {
     }
   });
 
+  it("route_approval and pre-workflow approvals use the organisation's approval settings", async () => {
+    const { callTool } = await import("../lib/agents/tools");
+    const route = async (flowId: string, travellerId: string) =>
+      (await store.db.tx(() => callTool("route_approval", { flowId, travellerId }, { actorId: "test" }))).result as Record<string, unknown>;
+    assert.equal((await route("FLOW-manager", "USR-sipho")).approverId, "USR-tshabalala", "the direct manager");
+    assert.equal((await route("FLOW-international", "USR-mandla")).approverId, "USR-tshabalala",
+      "a traveller without a manager goes to the configured approver, as scenario 04's workflow does");
+    store.db.state.approvalFlows.push(
+      { id: "FLOW-test-cfo", orgId: store.db.state.organizations[0].id, version: "1", scope: "test", isLive: true, steps: [{ id: "c", kind: "cfo", slaMinutes: 60 }] } as never,
+      { id: "FLOW-test-head", orgId: store.db.state.organizations[0].id, version: "1", scope: "test", isLive: true, steps: [{ id: "d", kind: "dept-head", slaMinutes: 60 }] } as never,
+    );
+    assert.equal((await route("FLOW-test-cfo", "USR-sipho")).approverId, "USR-mandla");
+    assert.equal((await route("FLOW-test-head", "USR-sipho")).approverId, "USR-tshabalala");
+    const policy = store.db.state.organizations[0].approvalPolicy!;
+    policy.financeApproverId = "USR-finance";
+    assert.equal((await route("FLOW-test-cfo", "USR-sipho")).approverId, "USR-finance", "a changed setting is used, not a fixed person");
+    policy.financeApproverId = null as never;
+    assert.equal((await route("FLOW-test-cfo", "USR-sipho")).error, "approval_routing_unresolved", "an unset role is an error, not a default");
+
+    // A trip saved before approval workflows existed, whose manager has since left.
+    let trip = await startScenario("03");
+    await store.db.tx(() => { delete store.db.state.trips.find((item) => item.id === trip.id)!.approvalWorkflow; });
+    store.db.state.users.find((u) => u.id === "USR-tshabalala")!.deactivatedAt = "2026-09-01T00:00:00.000Z";
+    await rejectAdvance(trip, { opKey: "approve", actorId: "USR-tshabalala" }, 409);
+    const response = await advanceRoute.POST(request({ opKey: "approve", actorId: "USR-tshabalala" }), params(trip.id));
+    assert.match(JSON.stringify(await response.json()), /Approval routing failed/);
+    assertNotBooked(store.db.state.trips.find((item) => item.id === trip.id)!);
+  });
+
   it("a revised agent quote preserves the existing approval cap", async () => {
     const trip = await startScenario("01");
     const cap = trip.approvedCapZar;

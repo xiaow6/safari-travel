@@ -20,6 +20,8 @@ import { callTool } from "../agents/tools";
 import { needsReservation, reserveBookings, settleTripPayment } from "../providers/fulfilment";
 import { getReservationProvider } from "../providers";
 import { vatForBookingLeg, vatForReceipt } from "../tax/vat";
+import { approverForRole } from "./approver-roles";
+import { requireTripOwner } from "../org/approval-policy";
 import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, hasGateApproval } from "./approval";
 import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
 import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
@@ -1127,7 +1129,7 @@ async function applyEffect(
 
     case "append-approval": {
       const hint = stage.key === "approve" && approvalKind(trip) === "dual" ? "dept-head" : effect.approverHint;
-      const approverId = currentApprovalActor(trip)?.actorId ?? resolveApprover(trip, hint, actorId);
+      const approverId = currentApprovalActor(trip)?.actorId ?? resolveApprover(trip, hint);
       trip.approvals.push({
         stepId: trip.approvalWorkflow ? stage.key : `stage-${stage.key}`,
         ...(trip.approvalWorkflow ? { round: trip.approvalWorkflow.round ?? 1 } : {}),
@@ -1265,22 +1267,18 @@ function resolveInitiator(initiatorId?: string): User | undefined {
   return db.state.users.find((u) => u.id === "USR-sipho") ?? db.state.users[0];
 }
 
+/**
+ * Approver for a trip saved without an approval workflow record. Roles come
+ * from the organisation's approval settings; an unresolvable role throws
+ * ApprovalRoutingError instead of naming a fixed person.
+ */
 function resolveApprover(
   trip: Trip,
   hint: "self" | "manager" | "dept-head" | "cfo" | "ai",
-  fallback: string,
 ): string {
   if (hint === "ai") return "Approval-01";
   if (hint === "self") return trip.ownerId;
-  const owner = db.state.users.find((u) => u.id === trip.ownerId);
-  if (!owner) return fallback;
-  if (hint === "manager" && owner.managerId) return owner.managerId;
-  if (hint === "dept-head") {
-    const head = db.state.users.find((u) => u.department === owner.department && u.tier >= 4);
-    if (head) return head.id;
-  }
-  if (hint === "cfo") return "USR-mandla";
-  return fallback;
+  return approverForRole(requireTripOwner(trip), hint).id;
 }
 
 interface StageContext {

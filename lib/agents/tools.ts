@@ -13,6 +13,8 @@
 import { appendAudit, db, newId } from "../db/store";
 import { demoReference } from "./demo-reference";
 import { assertCartEditable } from "../pipeline/approval";
+import { approverForRole, type ApproverRole } from "../pipeline/approver-roles";
+import { ApprovalRoutingError } from "../org/approval-policy";
 import { getInventoryProvider, type CabinClass, type FlightOffer, type HotelOffer } from "../providers";
 import { checkOutAfter } from "../providers/demo/inventory";
 import { reserveBookings, settleTripPayment } from "../providers/fulfilment";
@@ -342,13 +344,13 @@ const routeApproval: ToolDef = {
     if (!traveller) return { error: "traveller_not_found" };
     const nextStep = flow.steps.find((s) => s.kind === "manager" || s.kind === "dept-head" || s.kind === "cfo");
     if (!nextStep) return { flow: flow.id, complete: true };
-    let approverId: string | undefined;
-    if (nextStep.kind === "manager") approverId = traveller.managerId;
-    else if (nextStep.kind === "dept-head") {
-      const peer = db.state.users.find((u) => u.department === traveller.department && u.tier >= 4);
-      approverId = peer?.id;
-    } else if (nextStep.kind === "cfo") {
-      approverId = "USR-mandla";
+    // Approvers come from the organisation's approval settings, never a fixed person.
+    let approverId: string;
+    try {
+      approverId = approverForRole(traveller, nextStep.kind as ApproverRole).id;
+    } catch (error) {
+      if (error instanceof ApprovalRoutingError) return { error: error.code, message: error.message };
+      throw error;
     }
     return {
       flow: flow.id,
