@@ -463,9 +463,9 @@ describe("postgres schema, lock and import (PGlite)", () => {
         error instanceof StoreStartupError && /npm run db:migrate/.test(error.message));
       await migrate(pgliteClient(pg), migrations);
       await assert.rejects(new PostgresBackend(pgliteClient(pg), emptyState, { expectedSchemaVersion: EXPECTED_SCHEMA_VERSION + 1 }).load(),
-        /schema version is 1, this code needs 2.*db:migrate.*does not migrate by itself/);
-      await pg.query("update safiri_meta set value = '7' where key = 'schema_version'");
-      await assert.rejects(new PostgresBackend(pgliteClient(pg), emptyState).load(), /schema version is 7, newer than this code/);
+        new RegExp(`schema version is ${EXPECTED_SCHEMA_VERSION}, this code needs ${EXPECTED_SCHEMA_VERSION + 1}.*db:migrate.*does not migrate by itself`));
+      await pg.query("update safiri_meta set value = '99' where key = 'schema_version'");
+      await assert.rejects(new PostgresBackend(pgliteClient(pg), emptyState).load(), /schema version is 99, newer than this code/);
       await pg.query("update safiri_meta set value = $1 where key = 'schema_version'", [JSON.stringify(EXPECTED_SCHEMA_VERSION)]);
       await pg.query("delete from safiri_collections where collection = 'authSessions'");
       await assert.rejects(new PostgresBackend(pgliteClient(pg), emptyState).load(), /without a table: authSessions.*safiri_create_collection/);

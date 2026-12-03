@@ -22,6 +22,7 @@ import type {
   LegalEntity,
   OnBehalfGrant,
   Organization,
+  PasswordSetupToken,
   Receipt,
   Trip,
   User,
@@ -46,6 +47,7 @@ export interface DBState {
   /** Added for real sign-in; older data files load without them. */
   credentials: UserCredential[];
   authSessions: AuthSession[];
+  passwordSetupTokens: PasswordSetupToken[];
 }
 
 const empty = (): DBState => ({
@@ -64,6 +66,7 @@ const empty = (): DBState => ({
   collectionSessions: [],
   credentials: [],
   authSessions: [],
+  passwordSetupTokens: [],
 });
 
 class Store {

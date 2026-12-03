@@ -85,6 +85,8 @@ npm run build
 
 `npm test` 依次执行类型检查、`test:unit`（DSL 解析与阶段契约）和 `test:demo`。`test:demo` 隔离运行实际 route 和状态机，放入假密钥并禁止网络请求，不修改本地演示数据。覆盖自然语言需求、中英文补问、全部场景的重复回放、固定业务日期、OCR、审批后的自动预订、重复操作防护、费用复用、VAT 去重和跨进程恢复。
 
-历史 `test:pipeline` / `test:roles` / `test:ai-additive` 需要先启动服务，带有旧的手动逐步推进假设，并可能读取 `.env.local` 发起真实模型请求，不应作为默认验收命令。目前还没有浏览器点击回归。
+历史 `test:pipeline` / `test:roles` / `test:ai-additive` 需要先启动服务，带有旧的手动逐步推进假设，并可能读取 `.env.local` 发起真实模型请求，不应作为默认验收命令。
+
+浏览器点击回归：首次运行前执行 `npx playwright install chromium --no-shell`，之后 `npm run test:e2e`。它用 Playwright 自动构建并以演示模式在 `127.0.0.1:3101` 启动应用（不占 3000），数据写入系统临时目录里的新文件，不读写 `.local/safiri-demo.json`，不使用模型密钥，可完全离线运行。用例在 `tests/e2e/`，覆盖三条演示流程、拒绝、费用核对、刷新恢复等，并要求浏览器控制台无报错、无水合警告；已知应用缺陷以 `test.fail` 固定在 `tests/e2e/known-defects.spec.ts`。
 
 保留的原型文件原先已有 `@ts-nocheck`，现已移到正确位置；新类型检查通过不等于所有历史 UI 都已完成类型改造。生产构建不再全局忽略 TypeScript 错误。

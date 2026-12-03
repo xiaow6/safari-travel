@@ -1,31 +1,58 @@
 "use client";
 
-import { useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Icon, Logo, RunDot } from "@/components/safiri/atoms";
 
-const field: CSSProperties = {
-  width: "100%",
-  boxSizing: "border-box",
-  padding: "10px 12px",
-  background: "var(--surface-2)",
-  color: "var(--text-strong)",
-  border: "1px solid var(--border-strong)",
-  borderRadius: "var(--r-md)",
-  font: "inherit",
-  fontSize: 15,
-};
+type Check = "checking" | "ready" | "not-required";
+type Failure = { kind: "invalid" | "rate-limited" | "network" | "other"; message: string; retryAt?: number };
 
-const label: CSSProperties = { display: "grid", gap: 6, fontSize: 13, color: "var(--text-2)" };
+const formatWait = (seconds: number) =>
+  seconds >= 90 ? `${Math.ceil(seconds / 60)} minutes` : `${seconds} second${seconds === 1 ? "" : "s"}`;
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [check, setCheck] = useState<Check>("checking");
+  const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  // Match the workspace theme the person last chose.
+  useEffect(() => {
+    try {
+      const theme = localStorage.getItem("safiri-theme");
+      if (theme) document.documentElement.setAttribute("data-theme", theme);
+    } catch {}
+  }, []);
+
+  // Already signed in, or sign-in not required: there is nothing to do here.
+  useEffect(() => {
+    let dead = false;
+    fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin" })
+      .then(async (response) => {
+        const body = (await response.json().catch(() => null)) as { authMode?: string; user?: unknown } | null;
+        if (dead) return;
+        if (response.ok && body?.user) window.location.replace("/");
+        else setCheck(body?.authMode === "demo" ? "not-required" : "ready");
+      })
+      .catch(() => { if (!dead) setCheck("ready"); });
+    return () => { dead = true; };
+  }, []);
+
+  const waitSeconds = failure?.retryAt ? Math.max(0, Math.ceil((failure.retryAt - now) / 1000)) : 0;
+  const locked = failure?.kind === "rate-limited" && waitSeconds > 0;
+
+  useEffect(() => {
+    if (!locked) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [locked]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || locked) return;
     setBusy(true);
-    setError(null);
+    setFailure(null);
     try {
       const response = await fetch("/api/auth/login", {
         method: "POST",
@@ -38,9 +65,18 @@ export default function LoginPage() {
         return;
       }
       const body = (await response.json().catch(() => null)) as { error?: string } | null;
-      setError(body?.error ?? "Sign-in failed. Please try again.");
+      if (response.status === 429) {
+        const retryAfter = Number(response.headers.get("Retry-After"));
+        const seconds = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 60;
+        setNow(Date.now());
+        setFailure({ kind: "rate-limited", message: "Too many sign-in attempts.", retryAt: Date.now() + seconds * 1000 });
+      } else if (response.status === 400 || response.status === 401) {
+        setFailure({ kind: "invalid", message: body?.error ?? "Invalid email or password." });
+      } else {
+        setFailure({ kind: "other", message: body?.error ?? `Sign-in failed (${response.status}). Please try again.` });
+      }
     } catch {
-      setError("Could not reach the server. Please try again.");
+      setFailure({ kind: "network", message: "Could not reach the server. Check your connection and try again." });
     } finally {
       setPassword("");
       setBusy(false);
@@ -48,85 +84,82 @@ export default function LoginPage() {
   }
 
   return (
-    <main
-      style={{
-        minHeight: "100vh",
-        display: "grid",
-        placeItems: "center",
-        padding: 16,
-        background: "var(--bg)",
-        color: "var(--text)",
-        fontFamily: "var(--font-sans)",
-      }}
-    >
-      <form
-        onSubmit={submit}
-        style={{
-          width: "100%",
-          maxWidth: 380,
-          display: "grid",
-          gap: 18,
-          padding: 28,
-          background: "var(--surface)",
-          border: "1px solid var(--border)",
-          borderRadius: "var(--r-xl)",
-        }}
-      >
-        <div style={{ display: "grid", gap: 6 }}>
-          <span style={{ fontFamily: "var(--font-serif)", fontSize: 30, color: "var(--text-strong)" }}>Safiri AI</span>
-          <span style={{ fontSize: 14, color: "var(--text-3)" }}>Sign in with your company account.</span>
-        </div>
-        <label style={label}>
-          Email
-          <input
-            type="email"
-            name="email"
-            autoComplete="username"
-            required
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            style={field}
-          />
-        </label>
-        <label style={label}>
-          Password
-          <input
-            type="password"
-            name="password"
-            autoComplete="current-password"
-            required
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            style={field}
-          />
-        </label>
-        {error && (
-          <p role="alert" style={{ margin: 0, fontSize: 13, color: "var(--rose-500)" }}>
-            {error}
-          </p>
+    <main className="login-page">
+      <div className="login-panel card card-shadow">
+        <div className="login-brand"><Logo size={26}/></div>
+
+        {check === "checking" && (
+          <div role="status" className="page-loading login-status"><RunDot/> Checking your session…</div>
         )}
-        <button
-          type="submit"
-          disabled={busy}
-          style={{
-            padding: "11px 14px",
-            background: "var(--brand)",
-            color: "#16110B",
-            border: "none",
-            borderRadius: "var(--r-md)",
-            font: "inherit",
-            fontWeight: 600,
-            fontSize: 15,
-            cursor: busy ? "wait" : "pointer",
-            opacity: busy ? 0.7 : 1,
-          }}
-        >
-          {busy ? "Signing in…" : "Sign in"}
-        </button>
-        <p style={{ margin: 0, fontSize: 12, color: "var(--text-mute)" }}>
-          Forgot your password? Ask your Safiri administrator to reset it.
-        </p>
-      </form>
+
+        {check === "not-required" && (
+          <div className="login-body">
+            <h1 className="serif login-title">No sign-in needed</h1>
+            <p className="login-sub">This workspace runs in demonstration mode. Everyone uses the same example workspace.</p>
+            <a className="btn btn--primary login-submit" href="/">Open workspace</a>
+          </div>
+        )}
+
+        {check === "ready" && (
+          <form className="login-body" onSubmit={submit} noValidate={false} aria-busy={busy}>
+            <div>
+              <h1 className="serif login-title">Sign in</h1>
+              <p className="login-sub">Use your company account to open your travel workspace.</p>
+            </div>
+
+            <label className="login-field">
+              <span>Work email</span>
+              <input
+                className="input"
+                type="email"
+                name="email"
+                autoComplete="username"
+                required
+                autoFocus
+                disabled={busy}
+                value={email}
+                onChange={(event) => {
+                  setEmail(event.target.value);
+                  // The limit is per account: a different email may be tried.
+                  if (failure?.kind === "rate-limited") setFailure(null);
+                }}
+              />
+            </label>
+            <label className="login-field">
+              <span>Password</span>
+              <input
+                className="input"
+                type="password"
+                name="password"
+                autoComplete="current-password"
+                required
+                disabled={busy}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </label>
+
+            {failure && (
+              <div role="alert" className={`login-alert login-alert--${failure.kind}`}>
+                <Icon name={failure.kind === "rate-limited" ? "clock" : "alert"} size={14}/>
+                <div>
+                  <strong>{failure.message}</strong>
+                  {failure.kind === "rate-limited" && (
+                    <span>{locked ? `You can try again in ${formatWait(waitSeconds)}.` : "You can try again now."}</span>
+                  )}
+                  {failure.kind === "invalid" && <span>Check the email and password, then try again.</span>}
+                </div>
+              </div>
+            )}
+
+            <button type="submit" className="btn btn--primary login-submit" disabled={busy || locked}>
+              {busy ? <><RunDot color="currentColor"/> Signing in…</> : locked ? `Try again in ${formatWait(waitSeconds)}` : "Sign in"}
+            </button>
+            <p className="login-help">Forgot your password? Ask your Safiri administrator to reset it.</p>
+          </form>
+        )}
+      </div>
+      <p className="login-footnote">Inventory, bookings and payments in this workspace are simulated.</p>
     </main>
   );
 }
