@@ -13,6 +13,7 @@ import { Chip, Icon, Rand } from "./atoms";
 import { apiJson } from "./demo-context";
 import { stageLabel } from "@/lib/travel/workflow-display";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
+import { SimulatedBadge } from "./simulated";
 
 type ExpensesPayload = { receipts?: Receipt[]; vatInvoices?: VatInvoice[] };
 
@@ -21,7 +22,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 export const LiveFinanceDashboard = ({ onOpenTrip }: { onOpenTrip: (id: string) => void }) => {
   const [trips, setTrips] = useState<Trip[] | null>(null);
   const [expenses, setExpenses] = useState<ExpensesPayload | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
@@ -36,7 +37,7 @@ export const LiveFinanceDashboard = ({ onOpenTrip }: { onOpenTrip: (id: string) 
       if (dead) return;
       setTrips(tj.trips ?? []);
       setExpenses(ej ?? {});
-    }).catch((e) => { if (!dead) setError(e?.message || "Unable to load finance view."); });
+    }).catch((e) => { if (!dead) setError(e); });
     return () => { dead = true; };
   }, [reload]);
 
@@ -46,12 +47,12 @@ export const LiveFinanceDashboard = ({ onOpenTrip }: { onOpenTrip: (id: string) 
     </PageHeader>
   );
 
-  if (error || !trips || !expenses) {
+  if (error != null || !trips || !expenses) {
     return (
       <div className="page">
         {header}
         <div className="page-scroll"><div className="page-content">
-          {error ? <PageError message={error} onRetry={() => setReload((n) => n + 1)}/> : <PageLoading label="Loading finance view…"/>}
+          {error != null ? <PageError error={error} onRetry={() => setReload((n) => n + 1)}/> : <PageLoading label="Loading finance view…"/>}
         </div></div>
       </div>
     );
@@ -118,6 +119,7 @@ export const LiveFinanceDashboard = ({ onOpenTrip }: { onOpenTrip: (id: string) 
               <Icon name="wallet" size={16} color="var(--brand)"/>
               <h2 className="section-label">Simulated VAT summary</h2>
               <Chip tone="savanna" dot>{plural(validVat.length, "eligible demo invoice")}</Chip>
+              <SimulatedBadge detail="Simulated VAT: demonstration rules only. Nothing is filed with SARS."/>
               <span className="finance-vat-total mono tnum"><Rand amount={totalVat}/></span>
             </div>
             <p className="finance-empty">

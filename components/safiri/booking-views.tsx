@@ -19,7 +19,8 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { Avatar, Chip, Icon, Rand, RunDot } from "./atoms";
+import { Avatar, Chip, Icon, Rand, RunDot, formatZarNumber } from "./atoms";
+import { SimulatedBadge } from "./simulated";
 
 /* ============================================================ */
 /* Shared types                                                  */
@@ -2163,6 +2164,7 @@ export const BookingSearchView = ({ trip, operations, onAdvance, pending }: View
 
   return (
     <div style={{ display: "flex", flexDirection: "column", background: "var(--bg)", borderRadius: 12, border: "1px solid var(--border)", overflow: "hidden" }}>
+      <div className="sim-strip"><SimulatedBadge/> Fares, schedules and availability are simulated example data.</div>
       <SearchBar trip={trip} from={from} to={to} />
       <SortBar sortMode={sortMode} setSortMode={setSortMode} resultCount={tab === "flights" ? flights.length : tab === "hotel" ? hotels.length : 4} />
 
@@ -2626,7 +2628,7 @@ export const BookingSearchView = ({ trip, operations, onAdvance, pending }: View
               <Comp ok l="Approval route recorded for this request" />
               <Comp ok={!overApproved} warn={overApproved} l={overApproved ? "Over cap · re-approval required" : "Within budget cap"} />
               <Comp ok l="BEE preference satisfied" />
-              <Comp ok l={`VAT R ${cartVat.toLocaleString("en-ZA")} recoverable`} />
+              <Comp ok l={`VAT R\u00A0${formatZarNumber(cartVat)} recoverable`} />
               <Comp warn={overApproved} ok={!overApproved} l={overApproved ? "Price increase may require another review" : "Continue with the recorded approval route"} />
             </div>
           </div>
