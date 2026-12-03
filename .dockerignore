@@ -1,0 +1,31 @@
+# Keep the build context small and free of secrets or local state.
+.git
+.github
+.claude
+.gstack
+.next
+out
+coverage
+node_modules
+*.tsbuildinfo
+next-env.d.ts
+
+# Credentials and local data never enter the image
+.env
+.env.*
+.local
+output
+tmp
+*.log
+.DS_Store
+
+# Tests, docs and tooling are not needed to build or run
+tests
+docs
+*.md
+playwright.config.*
+playwright-report
+test-results
+Dockerfile
+.dockerignore
+compose.yaml

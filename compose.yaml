@@ -1,0 +1,39 @@
+# Local one-command start:  docker compose up --build
+# Then open http://127.0.0.1:3000 . Data lives in the named volume safiri-data.
+# This is not a production deployment; read docs/DEPLOY.zh-CN.md first.
+services:
+  app:
+    build: .
+    image: safiri-ai:local
+    init: true
+    restart: unless-stopped
+    ports:
+      # Bound to loopback only: the app has no enforced login yet.
+      - "127.0.0.1:3000:3000"
+    environment:
+      SAFIRI_AI_MODE: demo
+      SAFIRI_DATA_FILE: /data/safiri.json
+      # SAFIRI_DEMO_DATE: "2026-09-15"
+    volumes:
+      - safiri-data:/data
+
+  # Reserved for the later database migration (the app currently stores
+  # everything in one JSON file and does not read DATABASE_URL). Not used yet.
+  # db:
+  #   image: postgres:17-alpine
+  #   restart: unless-stopped
+  #   environment:
+  #     POSTGRES_DB: safiri
+  #     POSTGRES_USER: safiri
+  #     POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+  #   volumes:
+  #     - safiri-pg:/var/lib/postgresql/data
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "pg_isready -U safiri -d safiri"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 5
+
+volumes:
+  safiri-data:
+  # safiri-pg:
