@@ -170,6 +170,36 @@ test.describe("finance", () => {
     await clickOp(employeePage, "Reconcile expenses");
     await expect(employeePage).not.toHaveURL(new RegExp(`#trip/${bookingId}$`));
     const expenseId = decodeURIComponent(new URL(employeePage.url()).hash.replace(/^#trip\//, ""));
+    // With real sign-in the claim starts empty: no sample receipts.
+    const empty = await employeePage.request.get(`/api/expenses?tripId=${encodeURIComponent(expenseId)}`);
+    expect(empty.status()).toBe(200);
+    expect((await empty.json() as { receipts: unknown[] }).receipts).toEqual([]);
+
+    // The employee enters the receipts by hand (with the document), as the
+    // signed-in employee. The minibar line is one the rules flag.
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+    const receipts = [
+      { vendor: "Bolt · hotel → airport", category: "ground", amount: 230, vatZar: 30 },
+      { vendor: "Protea Hotel Sandton", category: "hotel", amount: 2300, vatZar: 300 },
+      { vendor: "Hotel minibar", category: "meals", amount: 230, vatZar: 30 },
+    ];
+    const states: string[] = [];
+    for (const [index, receipt] of receipts.entries()) {
+      const response = await employeePage.request.post("/api/expenses/receipts", {
+        multipart: {
+          data: JSON.stringify({
+            tripId: expenseId, date: "2026-09-14", currency: "ZAR", ...receipt,
+            invoice: { kind: "abridged", supplierVatNumber: "4123456789", invoiceNumber: `E2E-${index + 1}` },
+          }),
+          file: { name: `receipt-${index + 1}.png`, mimeType: "image/png", buffer: png },
+        },
+      });
+      expect(response.status(), await response.text()).toBe(201);
+      const body = await response.json() as { entry: { mode: string; ocr: boolean }; item: { state: string } };
+      expect(body.entry).toMatchObject({ mode: "manual", ocr: false });
+      states.push(body.item.state);
+    }
+    expect(states).toEqual(["auto-approved", "auto-approved", "pending"]);
 
     // Finance finds it in Expenses and runs it to the posted journal.
     const financePage = await signInAs("finance");
@@ -177,12 +207,13 @@ test.describe("finance", () => {
     const queue = financePage.getByRole("region", { name: "Reconciliation queue" });
     await queue.getByRole("button", { name: `Open Cape Town ${expenseId}` }).click();
     const pane = humanPane(financePage);
-    await expect(pane.getByText("13 receipts")).toBeVisible();
-    await expect(pane.getByText(rand(7730)).first()).toBeVisible();
+    await expect(pane.getByText("3 receipts")).toBeVisible();
+    await expect(pane.getByText(rand(2760)).first()).toBeVisible();
     await clickOp(financePage, "Review flags");
+    await expect(pane.getByText("Hotel minibar")).toBeVisible();
     await classifyAllBusiness(financePage);
     await clickOp(financePage, "Continue to VAT summary");
-    await expect(pane.getByText(rand(900)).first()).toBeVisible();
+    await expect(pane.getByText(rand(360)).first()).toBeVisible();
     await clickOp(financePage, "Review simulated journal");
     await expect(pane.getByText(/JE-[0-9A-F]+/)).toBeVisible();
     await clickOp(financePage, "Finish reconciliation");

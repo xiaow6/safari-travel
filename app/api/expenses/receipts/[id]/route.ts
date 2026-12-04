@@ -11,11 +11,10 @@
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { actorIdFor, canViewReceipt, forbidden, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
-import type { Trip } from "@/lib/db/schema";
+import type { Receipt, Trip } from "@/lib/db/schema";
 import { canEnterReceipts } from "@/lib/expenses/access";
 import {
-  assertReceiptEditable, checkFile, editReceipt, EntryError, publicReceipt, removeReceipt, unknownField, validateFields,
-  type EnteredReceipt,
+  assertReceiptEditable, checkFile, editReceipt, EntryError, publicReceipt, removeReceipt, unknownField, validateFields
 } from "@/lib/expenses/entry";
 import { entryErrorResponse, json, readEntryRequest } from "@/lib/expenses/http";
 import { queueItem } from "@/lib/expenses/queue";
@@ -26,8 +25,8 @@ export const runtime = "nodejs";
 
 type Params = { params: Promise<{ id: string }> };
 
-function find(ctx: ActorContext, id: string): { receipt: EnteredReceipt; trip: Trip } | null {
-  const receipt = db.state.receipts.find((candidate) => candidate.id === id) as EnteredReceipt | undefined;
+function find(ctx: ActorContext, id: string): { receipt: Receipt; trip: Trip } | null {
+  const receipt = db.state.receipts.find((candidate) => candidate.id === id);
   if (!receipt || (ctx.required && !canViewReceipt(ctx.user, receipt))) return null;
   const trip = db.state.trips.find((candidate) => candidate.id === receipt.tripId);
   return trip ? { receipt, trip } : null;
@@ -45,7 +44,7 @@ export async function GET(req: Request, { params }: Params) {
 }
 
 /** Stored values in the shape validateFields expects. */
-function currentFields(receipt: EnteredReceipt): Record<string, unknown> {
+function currentFields(receipt: Receipt): Record<string, unknown> {
   const { sample: _sample, ...invoice } = receipt.invoice ?? {};
   return {
     vendor: receipt.vendor, date: receipt.date, amount: receipt.amountOriginal ?? receipt.amountZar,

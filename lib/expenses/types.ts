@@ -1,10 +1,8 @@
 /**
- * Expense review types. Receipts and organisations are stored as whole JSON
- * documents, so these optional fields ride on the existing Receipt and
- * Organization records without a schema change (see the report: lib/db
- * should adopt them as declared optional fields).
+ * Expense review types. The Receipt and Organization fields that use them
+ * are declared in lib/db/schema.ts.
  */
-import type { BookingLeg, Organization, Receipt, Trip } from "../db/schema";
+import type { BookingLeg, Receipt, Trip } from "../db/schema";
 
 export type Severity = "high" | "medium" | "low";
 export type SuggestedAction = "approve" | "reject" | "request-info";
@@ -45,15 +43,19 @@ export interface ReceiptReview {
   history: Array<{ action: string; by: string; note?: string; at: string }>;
 }
 
-export type ExpenseReceipt = Receipt & {
-  /** ISO 4217 code of the original document; ZAR when absent. */
-  currency?: string;
-  /** False when the line has no receipt document (e.g. a card feed line). Absent means attached. */
-  receiptAttached?: boolean;
-  description?: string;
-  invoice?: InvoiceDetails;
-  review?: ReceiptReview;
-};
+/** Allowed receipt document types (checked by content, lib/expenses/entry.ts). */
+export type AllowedContentType = "application/pdf" | "image/jpeg" | "image/png";
+
+/** Stored receipt document metadata. `key` is server-generated and never sent to clients. */
+export interface ReceiptFileMeta {
+  key: string;
+  name: string;
+  contentType: AllowedContentType;
+  size: number;
+  sha256: string;
+  uploadedAt: string;
+  uploadedBy: string;
+}
 
 export interface RuleSetting { enabled: boolean; params: Record<string, unknown> }
 export interface ExpenseRulesConfig {
@@ -61,13 +63,12 @@ export interface ExpenseRulesConfig {
   updatedAt?: string;
   updatedBy?: string;
 }
-export type OrgWithExpenseRules = Organization & { expenseRules?: ExpenseRulesConfig };
 
 /** Everything a rule may look at. Rules are pure: no store, no clock. */
 export interface RuleContext {
   trip: Trip;
   /** All receipts of the same claim, in submission order (includes the one under test). */
-  claimReceipts: ExpenseReceipt[];
+  claimReceipts: Receipt[];
   /** Bookings of the trip this claim reconciles, when there is one. */
   sourceBookings: BookingLeg[];
   /** When the claim was submitted (the demonstration business date in demo mode). */
@@ -91,7 +92,7 @@ export interface ExpenseRule {
   /** Legal or policy basis, and anything finance still has to confirm. */
   source: string;
   needsFinanceConfirmation?: string;
-  evaluate(receipt: ExpenseReceipt, ctx: RuleContext, params: Record<string, unknown>): Omit<RuleHit, "ruleId" | "title" | "severity" | "action"> | null;
+  evaluate(receipt: Receipt, ctx: RuleContext, params: Record<string, unknown>): Omit<RuleHit, "ruleId" | "title" | "severity" | "action"> | null;
 }
 
 /** Merchant name: the part before " · " in a vendor line, normalised. */

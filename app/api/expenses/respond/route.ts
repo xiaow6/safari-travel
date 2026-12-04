@@ -10,7 +10,6 @@ import { actorIdFor, canViewReceipt, forbidden, requireActor } from "@/lib/auth/
 import { db } from "@/lib/db/store";
 import { canRespondToClaim } from "@/lib/expenses/access";
 import { QueueError, queueItem, respondToRequest, type EmployeeResponse } from "@/lib/expenses/queue";
-import type { ExpenseReceipt } from "@/lib/expenses/types";
 
 export const runtime = "nodejs";
 
@@ -44,7 +43,7 @@ export async function POST(req: Request) {
     invoice = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, typeof item === "string" ? item.trim() : item])) as EmployeeResponse["invoice"];
   }
 
-  const receipt = db.state.receipts.find((candidate) => candidate.id === body.receiptId) as ExpenseReceipt | undefined;
+  const receipt = db.state.receipts.find((candidate) => candidate.id === body.receiptId);
   if (!receipt || (ctx.required && !canViewReceipt(ctx.user, receipt))) return json({ error: "receipt not found" }, 404);
   const trip = db.state.trips.find((candidate) => candidate.id === receipt.tripId);
   if (!trip) return json({ error: "receipt not found" }, 404);

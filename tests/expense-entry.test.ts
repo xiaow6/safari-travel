@@ -11,7 +11,6 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Trip, User } from "../lib/db/schema";
-import type { EnteredReceipt } from "../lib/expenses/entry";
 
 let store: typeof import("../lib/db/store");
 let seed: typeof import("../lib/seed/seed").seed;
@@ -147,7 +146,7 @@ async function as(userId: string): Promise<string> {
 
 const params = (id: string) => ({ params: Promise.resolve({ id }) });
 const currentTrip = (id: string) => store.db.state.trips.find((candidate) => candidate.id === id)!;
-const receiptById = (id: string) => store.db.state.receipts.find((candidate) => candidate.id === id) as EnteredReceipt | undefined;
+const receiptById = (id: string) => store.db.state.receipts.find((candidate) => candidate.id === id) ;
 
 /** Scenario 06 claim (owner Sipho, stage match); created the demonstration way, then everything runs signed in. */
 async function openClaim(): Promise<Trip> {

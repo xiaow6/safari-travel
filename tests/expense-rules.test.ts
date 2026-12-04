@@ -4,8 +4,8 @@
  */
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import type { Trip } from "../lib/db/schema";
-import type { ExpenseReceipt, ExpenseRule, RuleContext } from "../lib/expenses/types";
+import type { Receipt, Trip } from "../lib/db/schema";
+import type { ExpenseRule, RuleContext } from "../lib/expenses/types";
 import { randText } from "../lib/expenses/types";
 import {
   bookingMismatch, dailyLimit, duplicate, EXPENSE_RULES, foreignCurrency, lateSubmission, missingReceipt,
@@ -17,7 +17,7 @@ import { evaluateRules, suggestionFor } from "../lib/expenses/queue";
 const trip = { id: "TRIP-1", orgId: "ORG-1", ownerId: "USR-1", startDate: "2026-09-08", endDate: "2026-09-09", bookings: [], travellerIds: ["USR-1"] } as unknown as Trip;
 
 let serial = 0;
-function receipt(fields: Partial<ExpenseReceipt> = {}): ExpenseReceipt {
+function receipt(fields: Partial<Receipt> = {}): Receipt {
   serial += 1;
   return {
     id: `RCPT-${serial}`, tripId: trip.id, vendor: "Sandton City lunch", amountZar: 400, vatZar: 52.17,
@@ -26,11 +26,11 @@ function receipt(fields: Partial<ExpenseReceipt> = {}): ExpenseReceipt {
   };
 }
 
-function ctx(subject: ExpenseReceipt, extra: Partial<RuleContext> = {}): RuleContext {
+function ctx(subject: Receipt, extra: Partial<RuleContext> = {}): RuleContext {
   return { trip, claimReceipts: [subject], sourceBookings: [], submittedAt: new Date("2026-09-15T08:00:00Z"), ...extra };
 }
 
-const run = (rule: ExpenseRule, subject: ExpenseReceipt, context = ctx(subject), params: Record<string, unknown> = {}) =>
+const run = (rule: ExpenseRule, subject: Receipt, context = ctx(subject), params: Record<string, unknown> = {}) =>
   rule.evaluate(subject, context, { ...rule.defaults, ...params });
 
 describe("rule catalogue", () => {

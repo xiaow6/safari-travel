@@ -7,7 +7,6 @@
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { canViewReceipt, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
-import type { EnteredReceipt } from "@/lib/expenses/entry";
 import { receiptFileStore } from "@/lib/expenses/storage";
 
 export const runtime = "nodejs";
@@ -19,7 +18,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const ctx = requireActor(req);
   if (ctx instanceof Response) return ctx;
   const { id } = await params;
-  const receipt = db.state.receipts.find((candidate) => candidate.id === id) as EnteredReceipt | undefined;
+  const receipt = db.state.receipts.find((candidate) => candidate.id === id);
   if (!receipt || (ctx.required && !canViewReceipt(ctx.user, receipt)) || !receipt.file) return notFound();
   const bytes = await receiptFileStore().get(receipt.file.key);
   if (!bytes) return notFound();
