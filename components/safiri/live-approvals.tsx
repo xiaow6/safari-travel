@@ -20,7 +20,7 @@ const isAwaitingDecision = (t: Trip) =>
   !["cancelled", "completed", "booked"].includes(t.status) &&
   (t.status === "awaiting-approval" || ["approve", "finance-approve"].includes(t.stage ?? ""));
 
-export const LiveApprovalsQueue = ({ onOpenTrip }: { onOpenTrip: (id: string) => void }) => {
+export const LiveApprovalsQueue = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id: string) => void; onNavigate?: (id: string) => void }) => {
   const [trips, setTrips] = useState<Trip[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -53,6 +53,7 @@ export const LiveApprovalsQueue = ({ onOpenTrip }: { onOpenTrip: (id: string) =>
               <Icon name="check" size={26} color="var(--savanna)"/>
               <strong>Inbox zero. No trips awaiting approval.</strong>
               <p>New requests that need a manager or finance decision will appear here.</p>
+              {onNavigate && <button type="button" className="btn btn--secondary" onClick={() => onNavigate("trips")}>Open My Trips</button>}
             </div>
           )}
 

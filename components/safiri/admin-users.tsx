@@ -160,7 +160,12 @@ export const AdminUsersPage = ({ onNavigate }: { onNavigate: (id: string) => voi
                   </div>
                   {data.users.length === 0 && (
                     <div className="admin-empty">
-                      {debounced ? <>No {status === "all" ? "" : status + " "}people match “{debounced}”.</> : <>No {status === "all" ? "" : status + " "}people.</>}
+                      <p>{debounced ? <>No {status === "all" ? "" : status + " "}people match “{debounced}”. Check the spelling, or clear the search.</> : status === "deactivated" ? "No one is deactivated." : "No people yet. Add the first person who travels."}</p>
+                      {debounced
+                        ? <button type="button" className="btn btn--secondary" onClick={() => { setQuery(""); setDebounced(""); setPage(1); }}>Clear search</button>
+                        : status === "deactivated"
+                          ? <button type="button" className="btn btn--secondary" onClick={() => { setStatus("active"); setPage(1); }}>Show active people</button>
+                          : <button type="button" className="btn btn--primary" onClick={() => { setSelected(null); setPanel({ kind: "create" }); }}>New user</button>}
                     </div>
                   )}
                   {data.users.map((user) => {

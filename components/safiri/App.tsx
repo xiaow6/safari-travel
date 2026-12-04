@@ -7,6 +7,7 @@ import { DemoProvider } from "./demo-context";
 import { AuthProvider, useAuth } from "./auth-context";
 import { AdminUsersPage } from "./admin-users";
 import { AdminPolicyPage } from "./admin-policy";
+import { RoleHome } from "./role-home";
 import { PageHeader } from "./page-chrome";
 import { Icon } from "./atoms";
 import { Blueprint } from "./blueprint";
@@ -15,13 +16,13 @@ import { LiveTripStage } from "./live-trip-stage";
 import { LiveApprovalsQueue } from "./live-approvals";
 import { LiveMyTrips } from "./live-my-trips";
 import { LiveFinanceDashboard } from "./live-finance";
-import { ApprovalFlowsView, BudgetConfigView, RolesView } from "./settings";
-import { OnboardingWizard, PeopleImport } from "./onboarding";
+import { BudgetConfigView } from "./settings";
+import { OnboardingWizard } from "./onboarding";
 import { OrgInference, PolicyImporter } from "./onboarding-2";
 import { Placeholder } from "./placeholder";
 
 const Inner = () => {
-  const [nav, setNav] = useState("hub");
+  const [nav, setNav] = useState("");
   const [openTripId, setOpenTripId] = useState<string | null>(null);
   const [onbStage, setOnbStage] = useState("wizard");
   const { sessionRequired, user } = useAuth();
@@ -35,7 +36,7 @@ const Inner = () => {
         setNav("trip-stage");
       } else {
         setOpenTripId(null);
-        setNav(hash || "hub");
+        setNav(hash);
       }
     };
     syncLocation();
@@ -55,33 +56,33 @@ const Inner = () => {
     setNav(id);
   };
 
+  // Signed-in people land on their Home; the demo keeps the AI Hub.
+  const page = nav || (sessionRequired ? "home" : "hub");
+
   const renderContent = () => {
+    const nav = page;
     if (nav === "trip-stage" && openTripId) {
       return <LiveTripStage tripId={openTripId} onBack={() => navigate("hub")} onOpenTrip={openLiveTrip}/>;
     }
     if (nav.startsWith("admin-") && !isAdmin) return <AdminOnly/>;
     switch (nav) {
+      case "home":         return sessionRequired ? <RoleHome onNavigate={navigate} onOpenTrip={openLiveTrip}/> : <AIHub onOpenTrip={openLiveTrip}/>;
       case "admin-users":  return <AdminUsersPage onNavigate={navigate}/>;
       case "admin-policy": return <AdminPolicyPage/>;
       case "blueprint":    return <Blueprint/>;
       case "onboarding":
-        if (onbStage === "people") return <PeopleImport onBack={() => setOnbStage("wizard")} onNext={() => setOnbStage("org")}/>;
-        if (onbStage === "org") return <OrgInference onBack={() => setOnbStage("people")} onNext={() => setOnbStage("policy")}/>;
+        if (onbStage === "org") return <OrgInference onBack={() => setOnbStage("wizard")} onNext={() => setOnbStage("policy")}/>;
         if (onbStage === "policy") return <PolicyImporter onBack={() => setOnbStage("org")} onNext={() => setOnbStage("wizard")}/>;
         return <OnboardingWizard onNav={(id: string) => {
-          if (id === "onb-people") setOnbStage("people");
-          else if (id === "onb-org") setOnbStage("org");
+          if (id === "onb-org") setOnbStage("org");
           else if (id === "onb-policy") setOnbStage("policy");
         }}/>;
       case "hub":          return <AIHub tasks={[]} onOpenTrip={openLiveTrip}/>;
       case "tasks":        return <AIHub tasks={[]} onOpenTrip={openLiveTrip}/>;
-      case "approvals":    return <LiveApprovalsQueue onOpenTrip={openLiveTrip}/>;
-      case "trips":        return <LiveMyTrips onOpenTrip={openLiveTrip}/>;
-      case "expenses":     return <LiveFinanceDashboard onOpenTrip={openLiveTrip}/>;
-      case "approval-flows": return <ApprovalFlowsView/>;
+      case "approvals":    return <LiveApprovalsQueue onOpenTrip={openLiveTrip} onNavigate={navigate}/>;
+      case "trips":        return <LiveMyTrips onOpenTrip={openLiveTrip} onNavigate={navigate}/>;
+      case "expenses":     return <LiveFinanceDashboard onOpenTrip={openLiveTrip} onNavigate={navigate}/>;
       case "budget":       return <BudgetConfigView/>;
-      case "roles":        return <RolesView/>;
-      case "people":       return <Placeholder title="People & Teams" sub="Org tree, roles, travel profiles, BEE level, frequent flyer info."/>;
       case "policy":       return <Placeholder title="Travel Policy" sub="Rules per tier, per route, per cost centre. AI suggests rule changes from real spend data."/>;
       case "reports":      return <Placeholder title="Reports" sub="Spend, savings, carbon, BEE compliance. Auto-export to SARS / King IV format."/>;
       case "integrations": return <Placeholder title="Integrations" sub="Connect to your HRIS, accounting, calendar, and SARS eFiling."/>;
@@ -90,7 +91,7 @@ const Inner = () => {
   };
 
   return (
-    <Shell active={nav === "trip-stage" ? "trips" : nav} onNavigate={navigate}>
+    <Shell active={page === "trip-stage" ? "trips" : page} onNavigate={navigate}>
       {renderContent()}
     </Shell>
   );

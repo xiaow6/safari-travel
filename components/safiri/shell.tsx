@@ -6,7 +6,8 @@ import { useDemoConfig } from "./demo-context";
 import { roleLabel, useAuth } from "./auth-context";
 
 type NavItem = { id: string; icon: string; label: string };
-type NavGroup = { label: string | null; items: NavItem[] };
+type NavHeading = { heading: string };
+type NavGroup = { label: string | null; items: Array<NavItem | NavHeading> };
 
 export const Shell = ({
   children,
@@ -28,6 +29,7 @@ export const Shell = ({
     {
       label: null,
       items: [
+        ...(sessionRequired ? [{ id: "home", icon: "home", label: "Home" }] : []),
         { id: "hub", icon: "sparkle", label: "AI Hub" },
       ],
     },
@@ -42,7 +44,9 @@ export const Shell = ({
     ...(sessionRequired && user?.role === "admin" ? [{
       label: "Administration",
       items: [
+        { heading: "People" },
         { id: "admin-users", icon: "users", label: "Users" },
+        { heading: "Policy" },
         { id: "admin-policy", icon: "workflow", label: "Approval policy" },
       ],
     }] : []),
@@ -52,8 +56,6 @@ export const Shell = ({
         { id: "blueprint", icon: "layers", label: "Product blueprint" },
         { id: "onboarding", icon: "bolt", label: "Onboarding" },
         { id: "budget", icon: "wallet", label: "Budget" },
-        { id: "approval-flows", icon: "workflow", label: "Approval Flows" },
-        { id: "roles", icon: "lock", label: "Roles & Permissions" },
       ],
     }] : []),
   ];
@@ -80,7 +82,9 @@ export const Shell = ({
                 <div className="section-label shell-nav-label">{g.label}</div>
               )}
               <div className="shell-nav-items">
-                {g.items.map((it) => (
+                {g.items.map((it) => "heading" in it ? (
+                  <div key={`h-${it.heading}`} className="shell-nav-subheading">{it.heading}</div>
+                ) : (
                   <button
                     key={it.id}
                     type="button"

@@ -28,6 +28,7 @@ import { SafiriDSLRenderer } from "./dsl-renderer";
 import { STAGE_VIEWS } from "./stage-views";
 import { apiJson, friendlyConflict, useDemoConfig, NO_ACCESS_MESSAGE } from "./demo-context";
 import { useAuth } from "./auth-context";
+import { TripTimeline } from "./trip-timeline";
 import { TripItinerary } from "./trip-itinerary";
 import { ApprovalRoute } from "./approval-route";
 import { currentReviewer, stageLabel, tripProgress, workflowLabel } from "@/lib/travel/workflow-display";
@@ -308,8 +309,10 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
           const wideStages = new Set(["booking-search", "distribution-card"]);
           const wide = currentSpec && wideStages.has(currentSpec.humanView);
           return (
-        <div data-testid="human-pane" className={"trip-human-pane" + (wide ? " is-wide" : "")}>
+        <div className={"trip-human-pane" + (wide ? " is-wide" : "")}>
           <div style={{maxWidth: wide ? "none" : 900, margin: "0 auto"}}>
+            {/* The decision page; the timeline below is a separate read-only view. */}
+            <div data-testid="human-pane">
             {error && (
               <div role="alert" ref={errorRef} style={{
                 padding: 12, marginBottom: 16,
@@ -388,6 +391,9 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
                 />
               );
             })()}
+            </div>
+
+            {trip.pipeline !== "expense" && trip.status !== "cancelled" && <TripTimeline trip={trip}/>}
           </div>
         </div>
           );

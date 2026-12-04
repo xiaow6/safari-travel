@@ -3,8 +3,6 @@
 
 import { Chip, Icon, Rand } from "./atoms";
 
-export { ApprovalFlowsView } from "./approval-flows";
-
 export const BudgetConfigView = () => (
   <div style={{flex: 1, display: "flex", flexDirection: "column", overflow: "hidden"}}>
     <header style={{height: 52, padding: "0 24px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", gap: 12, background: "var(--bg)"}}>
@@ -76,72 +74,5 @@ const KPI = ({ l, v, sub, tone }) => (
     <div className="section-label">{l}</div>
     <div className="mono tnum" style={{fontSize: 22, color: "var(--text-strong)", marginTop: 4}}>{v}</div>
     {sub && <div style={{fontSize: 11, color: tone === "savanna" ? "var(--savanna)" : "var(--text-3)", marginTop: 4}}>{sub}</div>}
-  </div>
-);
-
-export const RolesView = () => (
-  <div style={{flex: 1, display: "flex", flexDirection: "column", overflow: "hidden"}}>
-    <header style={{height: 52, padding: "0 24px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", gap: 12, background: "var(--bg)"}}>
-      <span className="section-label">Configure</span>
-      <span style={{fontSize: 13, fontWeight: 500, color: "var(--text-strong)"}}>Roles & Permissions</span>
-      <div style={{flex: 1}}/>
-      <button className="btn btn--primary" style={{fontSize: 11}}><Icon name="plus" size={11}/> New role</button>
-    </header>
-    <div style={{flex: 1, overflowY: "auto", padding: 24}}>
-      <div style={{display: "flex", gap: 24, alignItems: "flex-start"}}>
-        <div style={{flex: 1}}>
-          <div style={{fontSize: 13, fontWeight: 500, color: "var(--text-strong)", marginBottom: 12}}>Roles · 7</div>
-          <div className="card">
-            {[
-              { r: "Traveller", n: 1248, tone: "default", perms: ["Book within budget", "Submit expenses", "View own trips"] },
-              { r: "Manager (Tier 2)", n: 412, tone: "default", perms: ["+ Approve direct reports", "+ View team trips", "+ Override policy w/ note"] },
-              { r: "Director (Tier 3)", n: 87, tone: "brand", perms: ["+ Book group trips", "+ Set team budget", "+ View dept reports"] },
-              { r: "Executive (Tier 4)", n: 12, tone: "rose", perms: ["+ Co-sign R 80k+", "+ Cross-dept approval"] },
-              { r: "Travel Manager", n: 6, tone: "indigo", perms: ["Book on behalf", "View all trips", "Negotiate rates"] },
-              { r: "Finance", n: 4, tone: "indigo", perms: ["View all spend", "Submit SARS VAT", "Export reports"] },
-              { r: "Admin", n: 2, tone: "rose", perms: ["Full config", "Manage roles", "Audit log"] },
-            ].map((r, i) => (
-              <div key={i} style={{
-                padding: "14px 16px", display: "flex", alignItems: "center", gap: 14,
-                borderTop: i > 0 ? "1px solid var(--divider)" : "none",
-              }}>
-                <div style={{width: 28, height: 28, borderRadius: 8, background: r.tone === "default" ? "var(--surface-2)" : `var(--${r.tone}-tint)`, display: "grid", placeItems: "center"}}>
-                  <Icon name="user" size={13} color={r.tone === "default" ? "var(--text-2)" : `var(--${r.tone})`}/>
-                </div>
-                <div style={{flex: 1}}>
-                  <div style={{display: "flex", alignItems: "center", gap: 8}}>
-                    <span style={{fontSize: 13, fontWeight: 500, color: "var(--text-strong)"}}>{r.r}</span>
-                    <Chip>{r.n} people</Chip>
-                  </div>
-                  <div style={{fontSize: 11, color: "var(--text-3)", marginTop: 4}}>{r.perms.join(" · ")}</div>
-                </div>
-                <button className="btn btn--ghost btn--icon"><Icon name="edit" size={12}/></button>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div style={{width: 320, position: "sticky", top: 0}}>
-          <div className="card" style={{padding: 14}}>
-            <div className="section-label" style={{marginBottom: 10}}>What changed (last 30d)</div>
-            <div style={{display: "flex", flexDirection: "column", gap: 8, fontSize: 11}}>
-              {[
-                { who: "M. Pieterse", what: "promoted to Executive", when: "3 days ago" },
-                { who: "Travel Manager role", what: "+ rate negotiation perm", when: "1 week ago" },
-                { who: "2 employees", what: "added to RISK-OPS-2026", when: "1 week ago" },
-              ].map((c, i) => (
-                <div key={i} style={{display: "flex", gap: 8, padding: "6px 0", borderBottom: i < 2 ? "1px solid var(--divider)" : "none"}}>
-                  <Icon name="info" size={11} color="var(--text-3)" style={{marginTop: 2, flexShrink: 0}}/>
-                  <div style={{flex: 1}}>
-                    <div style={{color: "var(--text-strong)"}}><strong>{c.who}</strong> · {c.what}</div>
-                    <div style={{color: "var(--text-3)", marginTop: 2}}>{c.when}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
   </div>
 );
