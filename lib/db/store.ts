@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { MemoryBackend, type CommitStats, type PersistenceBackend } from "./backend";
 import { JsonFileBackend } from "./json-backend";
+import { enqueueForTransaction } from "../notify/enqueue";
 import type {
   AiAgentRun,
   AiTask,
@@ -22,6 +23,7 @@ import type {
   LegalEntity,
   OnBehalfGrant,
   Organization,
+  OutboxNotification,
   PasswordSetupToken,
   Receipt,
   Trip,
@@ -48,6 +50,8 @@ export interface DBState {
   credentials: UserCredential[];
   authSessions: AuthSession[];
   passwordSetupTokens: PasswordSetupToken[];
+  /** E-mail outbox, filled from audit entries in the same transaction. */
+  notificationOutbox: OutboxNotification[];
 }
 
 const empty = (): DBState => ({
@@ -67,6 +71,7 @@ const empty = (): DBState => ({
   credentials: [],
   authSessions: [],
   passwordSetupTokens: [],
+  notificationOutbox: [],
 });
 
 class Store {
@@ -173,8 +178,11 @@ class Store {
       await prev;
       const before = structuredClone(this.state);
       const nextIdBefore = this.nextId;
+      const auditBefore = this.state.auditLog.length;
       try {
         const result = await fn();
+        // Audit entries drive e-mail: queue them in this same commit.
+        enqueueForTransaction(this.state, this.state.auditLog.slice(auditBefore));
         this.lastCommit = (await this.backend.commit(this.snapshot())) ?? null;
         return result;
       } catch (error) {

@@ -88,3 +88,111 @@ export function getPersistenceConfig(): PersistenceConfig {
   }
   return { kind: "default" };
 }
+
+/**
+ * Site address used for links in e-mails. Unset → e-mails carry no links
+ * (never a guessed host). Must be an absolute http(s) URL without query or
+ * fragment; a trailing slash is dropped.
+ */
+export function getPublicUrl(): string | null {
+  const raw = process.env.SAFIRI_PUBLIC_URL;
+  if (raw === undefined || raw.trim() === "") return null;
+  let parsed: URL | null = null;
+  try { parsed = new URL(raw.trim()); } catch { parsed = null; }
+  if (!parsed || !["http:", "https:"].includes(parsed.protocol) || parsed.search || parsed.hash || parsed.username || parsed.password) {
+    throw new Error("SAFIRI_PUBLIC_URL must be an absolute http(s) URL without credentials, query or fragment, e.g. https://safiri.example.com");
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+export type NotifyTransportConfig =
+  | { kind: "log" }
+  | {
+      kind: "smtp";
+      host: string;
+      port: number;
+      /** smtps:// — TLS from the first byte. */
+      secure: boolean;
+      /** smtp:// — STARTTLS required unless SMTP_TLS=none. */
+      requireTls: boolean;
+      user?: string;
+      password?: string;
+      from: string;
+    };
+
+export interface NotifyConfig {
+  transport: NotifyTransportConfig;
+  /** Lower-cased addresses and "@domain" entries; null = everyone. */
+  allowlist: string[] | null;
+  maxAttempts: number;
+}
+
+const EMAIL = /^[^\s@<>()",;]+@[^\s@<>()",;]+\.[^\s@<>()",;]+$/;
+
+/**
+ * E-mail delivery. SMTP_URL selects SMTP; without it nothing is sent over the
+ * network (the "log" transport records what would have been sent). This holds
+ * in demo mode too: only an explicit SMTP_URL ever sends mail. Errors never
+ * contain the password.
+ *
+ *   SMTP_URL       smtp://user@host:587 (STARTTLS) or smtps://user@host:465
+ *   SMTP_PASSWORD  preferred over a password inside SMTP_URL
+ *   SMTP_FROM      required with SMTP_URL: "Safiri <noreply@example.com>"
+ *   SMTP_TLS       "required" (default for smtp://) or "none" (local dev mailbox only)
+ *   SAFIRI_NOTIFY_ALLOWLIST     comma list of addresses / @domains; others are suppressed
+ *   SAFIRI_NOTIFY_MAX_ATTEMPTS  1–20, default 8
+ */
+export function getNotifyConfig(): NotifyConfig {
+  const allowRaw = process.env.SAFIRI_NOTIFY_ALLOWLIST;
+  let allowlist: string[] | null = null;
+  if (allowRaw !== undefined && allowRaw.trim() !== "") {
+    allowlist = allowRaw.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
+    for (const item of allowlist) {
+      if (!(EMAIL.test(item) || /^@[^\s@]+\.[^\s@]+$/.test(item))) {
+        throw new Error("SAFIRI_NOTIFY_ALLOWLIST entries must be e-mail addresses or @domain.");
+      }
+    }
+  }
+  const attemptsRaw = process.env.SAFIRI_NOTIFY_MAX_ATTEMPTS;
+  let maxAttempts = 8;
+  if (attemptsRaw !== undefined && attemptsRaw.trim() !== "") {
+    if (!/^\d+$/.test(attemptsRaw.trim()) || Number(attemptsRaw) < 1 || Number(attemptsRaw) > 20) {
+      throw new Error("SAFIRI_NOTIFY_MAX_ATTEMPTS must be a whole number from 1 to 20.");
+    }
+    maxAttempts = Number(attemptsRaw);
+  }
+
+  const url = process.env.SMTP_URL;
+  if (url === undefined || url.trim() === "") {
+    for (const name of ["SMTP_PASSWORD", "SMTP_FROM", "SMTP_TLS"]) {
+      if (process.env[name]?.trim()) throw new Error(`${name} is set but SMTP_URL is not. Set SMTP_URL, or remove ${name}.`);
+    }
+    return { transport: { kind: "log" }, allowlist, maxAttempts };
+  }
+  let parsed: URL | null = null;
+  try { parsed = new URL(url.trim()); } catch { parsed = null; }
+  if (!parsed || !["smtp:", "smtps:"].includes(parsed.protocol) || !parsed.hostname || (parsed.pathname && parsed.pathname !== "/") || parsed.search || parsed.hash) {
+    throw new Error("SMTP_URL must look like smtp://user@host:587 or smtps://user@host:465 (value not shown).");
+  }
+  const secure = parsed.protocol === "smtps:";
+  const port = parsed.port ? Number(parsed.port) : secure ? 465 : 587;
+  const tls = process.env.SMTP_TLS?.trim() || "required";
+  if (!["required", "none"].includes(tls)) throw new Error('SMTP_TLS must be "required" or "none".');
+  if (secure && tls === "none") throw new Error("SMTP_TLS=none contradicts smtps:// (value not shown).");
+  const urlPassword = parsed.password ? decodeURIComponent(parsed.password) : undefined;
+  const envPassword = process.env.SMTP_PASSWORD;
+  if (urlPassword && envPassword) throw new Error("Give the SMTP password either in SMTP_URL or in SMTP_PASSWORD, not both.");
+  const user = parsed.username ? decodeURIComponent(parsed.username) : undefined;
+  const password = envPassword || urlPassword;
+  if (password && !user) throw new Error("An SMTP password needs a user name in SMTP_URL (value not shown).");
+  const from = process.env.SMTP_FROM?.trim();
+  const fromAddress = from ? (/<([^<>]+)>\s*$/.exec(from)?.[1] ?? from) : "";
+  if (!from || !EMAIL.test(fromAddress) || /[\r\n]/.test(from)) {
+    throw new Error('SMTP_FROM is required with SMTP_URL, e.g. "Safiri <noreply@example.com>".');
+  }
+  return {
+    transport: { kind: "smtp", host: parsed.hostname, port, secure, requireTls: !secure && tls === "required", user, password, from },
+    allowlist,
+    maxAttempts,
+  };
+}
