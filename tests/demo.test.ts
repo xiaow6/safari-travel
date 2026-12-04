@@ -22,6 +22,7 @@ let clarifyRoute: typeof import("../app/api/trips/[id]/clarify/route");
 let tripRoute: typeof import("../app/api/trips/[id]/route");
 let expenseRoute: typeof import("../app/api/trips/[id]/start-expense/route");
 let resolveRoute: typeof import("../app/api/expenses/resolve/route");
+let reviewRoute: typeof import("../app/api/expenses/review/route");
 let temporaryDirectory: string;
 const originalFetch = globalThis.fetch;
 let networkCalls = 0;
@@ -56,6 +57,7 @@ before(async () => {
   tripRoute = await import("../app/api/trips/[id]/route");
   expenseRoute = await import("../app/api/trips/[id]/start-expense/route");
   resolveRoute = await import("../app/api/expenses/resolve/route");
+  reviewRoute = await import("../app/api/expenses/review/route");
 });
 
 beforeEach(() => seed(42));
@@ -113,6 +115,21 @@ async function startScenario(id: string): Promise<Trip> {
 
 async function advance(trip: Trip, opKey: string, actorId = "USR-sipho"): Promise<Trip> {
   return tripResponse(await advanceRoute.POST(request({ opKey, actorId }), params(trip.id)));
+}
+
+/**
+ * Scenario 06 under the expense rules: besides Truth Coffee (decided by the
+ * resolve stage's own choice) the queue holds the second R 84 Uber ride
+ * (possible duplicate) and Spar groceries (looks personal). Finance decides
+ * them here; `decisions` maps vendor → action, default approve.
+ */
+async function decideQueuedReceipts(trip: Trip, decisions: Record<string, "approve" | "reject"> = {}, except = "Truth Coffee") {
+  const open = store.db.state.receipts.filter((r) => r.tripId === trip.id && r.status === "flag" && r.vendor !== except);
+  assert.deepEqual(open.map((r) => r.vendor), ["Uber · office → airport", "Spar groceries (snacks)"], "scenario 06 exception queue");
+  for (const receipt of open) {
+    const response = await reviewRoute.POST(request({ receiptId: receipt.id, action: decisions[receipt.vendor] ?? "approve", actorId: "USR-finance" }));
+    assert.equal(response.status, 200, await response.clone().text());
+  }
 }
 
 function assertNotBooked(trip: Trip) {
@@ -792,10 +809,12 @@ describe("Offline demo product flow", () => {
     trip = await advance(trip, "post-gl", "USR-finance");
     trip = await advance(trip, "finish-expense", "USR-finance");
     assert.equal(trip.stage, "done");
+    assert.deepEqual(flagged.map((r) => r.vendor), ["Truth Coffee", "Uber · office → airport", "Spar groceries (snacks)"]);
     for (const receipt of flagged) {
       const claims = store.db.state.vatInvoices.filter((v) => v.receiptId === receipt.id);
-      assert.equal(claims.length, 1, `${receipt.vendor} has exactly one VAT claim`);
-      assert.equal(claims[0].vatZar, receipt.vatZar);
+      // A zero-VAT receipt (the Uber ride) never has a claim; the others exactly one.
+      assert.equal(claims.length, receipt.vatZar > 0 ? 1 : 0, `${receipt.vendor} has ${receipt.vatZar > 0 ? "exactly one VAT claim" : "no VAT claim"}`);
+      if (claims.length) assert.equal(claims[0].vatZar, receipt.vatZar);
     }
     assertStageOutputs(trip);
   });
@@ -811,6 +830,7 @@ describe("Offline demo product flow", () => {
     trip = await tripResponse(await tripRoute.GET(new Request("http://safiri.test"), params(trip.id)));
     assert.equal(trip.totalZar, 7654, "the route persists the new claim amount immediately");
     assert.equal(store.db.state.vatInvoices.some((v) => v.receiptId === receipt.id), false);
+    await decideQueuedReceipts(trip);
     for (const opKey of ["flag-personal", "post-gl", "finish-expense"]) {
       trip = await advance(trip, opKey, "USR-finance");
       assert.equal(trip.totalZar, 7654, `${opKey} preserves the amount after excluding the personal receipt`);
@@ -846,6 +866,8 @@ describe("Offline demo product flow", () => {
         trip = await advance(trip, "finish");
       } else {
         for (const op of ["review-flags", "flag-business", "post-gl", "finish-expense"]) {
+          // Finance decides the queue (following each suggestion) before the stage's own choice.
+          if (op === "flag-business") await decideQueuedReceipts(trip, { "Spar groceries (snacks)": "reject" });
           trip = await advance(trip, op, "USR-finance");
         }
       }
