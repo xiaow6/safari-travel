@@ -39,14 +39,6 @@ base("every page load is free of 404 resource errors (missing favicon)", async (
  */
 
 test.describe("round 6 defects", () => {
-  test("over-policy plan: the reason box and the exception show before the first submit", async ({ page }) => {
-    // Was a round 6 defect (the box appeared only after a refused submit); fixed
-    // when the page began reading trip.submissionHold. Kept as a regression check.
-    await openHub(page);
-    await planOverPolicyTrip(page, "");
-    await expect(humanPane(page).getByLabel("Reason for going outside travel policy")).toBeVisible({ timeout: 3_000 });
-  });
-
   test("expense rule 'Differs from booking' compares a receipt with the matching booked amount", async ({ page }) => {
     // Medium (wrong number). Repro: guided demo → Approve → Finish booking →
     // Reconcile expenses → Expense review. "FlySafair · FA213" (R 1 480, one

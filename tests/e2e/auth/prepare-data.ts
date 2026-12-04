@@ -64,6 +64,8 @@ async function main() {
     peer,
     admin: adminCandidate,
     lockout,
+    // Executive assistant with the seed's on-behalf grant from the CFO.
+    assistant: byId("USR-naledi"),
   };
 
   db.state.credentials = (db.state.credentials ?? []).filter((credential) => !Object.values(accounts).some((user) => user.id === credential.userId));

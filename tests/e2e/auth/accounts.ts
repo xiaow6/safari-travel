@@ -6,7 +6,7 @@
  */
 import { randomBytes } from "node:crypto";
 
-export const ACCOUNT_KEYS = ["employee", "manager", "cfo", "finance", "peer", "admin", "lockout"] as const;
+export const ACCOUNT_KEYS = ["employee", "manager", "cfo", "finance", "peer", "admin", "lockout", "assistant"] as const;
 export type AccountKey = typeof ACCOUNT_KEYS[number];
 
 export interface Account {

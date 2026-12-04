@@ -1,0 +1,50 @@
+import { type Page } from "@playwright/test";
+import { type AccountKey } from "./accounts";
+import { expect, test } from "./auth-fixtures";
+
+/**
+ * The sidebar for each role: exactly its own entries, and every entry opens a
+ * real page (a level-1 heading, no "not available" note, no placeholder).
+ * "Product reference" is a toggle that reveals the design-reference pages.
+ */
+
+const WORK = ["Home", "AI Hub", "My Trips", "Approvals", "Expenses"];
+const EXPECTED: Record<AccountKey, string[]> = {
+  employee: [...WORK, "Product reference"],
+  manager: [...WORK, "Product reference"],
+  cfo: [...WORK, "Product reference"],
+  peer: [...WORK, "Product reference"],
+  assistant: [...WORK, "Product reference"],
+  lockout: [...WORK, "Product reference"],
+  finance: [...WORK, "Expense review", "Reports", "Product reference"],
+  admin: [...WORK, "Expense review", "Users", "Approval policy", "Hotel caps", "Expense rules", "Reports", "Notifications", "Product reference"],
+};
+const REFERENCE = ["Product blueprint", "Onboarding", "Budget"];
+
+const sidebar = (page: Page) => page.getByRole("complementary", { name: "Main navigation" }).getByRole("navigation");
+
+async function entries(page: Page): Promise<string[]> {
+  return (await sidebar(page).getByRole("button").allInnerTexts()).map((text) => text.trim());
+}
+
+async function expectRealPage(page: Page, entry: string, { reference = false } = {}) {
+  await sidebar(page).getByRole("button", { name: entry, exact: true }).click();
+  const main = page.getByRole("main");
+  // Design-reference pages are mock-ups without a page heading (see known-defects); they must still render.
+  if (reference) await expect(main, `${entry} renders`).toContainText(/\S{3,}/);
+  else await expect(main.getByRole("heading", { level: 1 }).first(), `${entry} has a page heading`).toBeVisible();
+  await expect(page.getByTestId("no-access"), `${entry} is not refused`).toHaveCount(0);
+  await expect(main.getByText(/coming soon|not available yet|placeholder/i), `${entry} is not a placeholder`).toHaveCount(0);
+}
+
+for (const key of ["employee", "manager", "cfo", "finance", "admin"] as const) {
+  test(`${key}: the sidebar lists only this role's entries and each opens a real page`, async ({ signInAs }) => {
+    const page = await signInAs(key);
+    await expect(sidebar(page).getByRole("button", { name: "Home", exact: true })).toBeVisible();
+    expect(await entries(page)).toEqual(EXPECTED[key]);
+    for (const entry of EXPECTED[key].filter((name) => name !== "Product reference")) await expectRealPage(page, entry);
+
+    await sidebar(page).getByRole("button", { name: "Product reference", exact: true }).click();
+    for (const entry of REFERENCE) await expectRealPage(page, entry, { reference: true });
+  });
+}
