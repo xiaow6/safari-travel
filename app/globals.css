@@ -709,3 +709,68 @@ button.nav-item.is-active { background: var(--surface-2); }
 .policy-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); min-width: 260px; cursor: pointer; }
 .policy-small { width: 90px; }
 .policy-savebar { position: sticky; bottom: -24px; display: grid; gap: 10px; padding: 14px 0 20px; background: var(--bg); border-top: 1px solid var(--divider); }
+
+/* ── Navigation sub-headings ──────────────────────────────────────────── */
+.shell-nav-subheading { padding: 6px 10px 2px 12px; font-size: 10.5px; color: var(--text-mute); letter-spacing: 0.2px; }
+
+/* ── Empty states ─────────────────────────────────────────────────────── */
+.page-empty .btn { margin-top: 8px; }
+.admin-empty { display: grid; justify-items: center; gap: 10px; }
+.admin-empty p { margin: 0; }
+.finance-empty-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between; }
+
+/* ── Home ─────────────────────────────────────────────────────────────── */
+.home-content { max-width: 960px; margin: 0 auto; padding: 36px 42px 56px; }
+.home-title { font-size: 44px; line-height: 1.08; letter-spacing: -1px; font-weight: 400; color: var(--text-strong); margin: 0 0 10px; }
+.home-content .hub-intro { margin-bottom: 22px; }
+.home-section { padding: 16px 18px; margin-bottom: 16px; }
+.home-list { border: 1px solid var(--divider); border-radius: 10px; }
+.home-waited { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--amber); white-space: nowrap; }
+.home-empty { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 12px 14px; border: 1px dashed var(--border-strong); border-radius: 10px; font-size: 12.5px; line-height: 1.6; color: var(--text-3); }
+.home-empty span { flex: 1 1 320px; }
+.home-next { width: 100%; display: flex; align-items: center; gap: 14px; padding: 14px 16px; border: 1px solid var(--divider); border-radius: 10px; background: var(--surface-2); text-align: left; font: inherit; color: var(--text-2); cursor: pointer; }
+.home-next:hover { border-color: var(--brand-border); }
+.home-next-main { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.home-next-route { font-size: 17px; color: var(--text-strong); }
+.home-more { margin-top: 8px; font-size: 12px; }
+.home-start { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.home-start p { margin: 0; flex: 1 1 360px; font-size: 13px; line-height: 1.6; color: var(--text-2); }
+.home-shortcuts { display: grid; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--divider); }
+.home-shortcut-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.home-kpis { display: grid; grid-template-columns: 1fr 1fr 2fr; gap: 10px; margin-bottom: 12px; }
+.home-kpi { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--divider); border-radius: 10px; }
+.home-kpi strong { font-size: 20px; font-weight: 400; color: var(--text-strong); }
+.home-kpi--wide strong { font-size: 15px; }
+.home-progress { height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+.home-progress span { display: block; height: 100%; background: var(--savanna); }
+.home-checklist { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.home-checklist button { width: 100%; display: flex; align-items: center; gap: 12px; padding: 11px 12px; border: 1px solid var(--divider); border-radius: 10px; background: transparent; text-align: left; font: inherit; color: var(--text-2); cursor: pointer; }
+.home-checklist button:hover { background: var(--hover); }
+.home-check-mark { width: 20px; height: 20px; flex-shrink: 0; border-radius: 50%; border: 1.5px solid var(--border-strong); display: grid; place-items: center; }
+.home-checklist .is-done .home-check-mark { background: var(--savanna); border-color: var(--savanna); color: var(--bg); }
+.home-check-text { flex: 1; min-width: 0; display: grid; gap: 2px; font-size: 12px; color: var(--text-3); }
+.home-check-text strong { font-size: 13px; font-weight: 500; color: var(--text-strong); }
+.home-checklist .is-done .home-check-text strong { color: var(--text-2); }
+.home-check-action { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--brand); white-space: nowrap; }
+
+/* ── Trip timeline ────────────────────────────────────────────────────── */
+.trip-timeline { padding: 16px 18px; margin-top: 20px; }
+.timeline-note { margin-left: auto; font-size: 11.5px; color: var(--text-3); }
+.timeline-days, .timeline-items { list-style: none; margin: 0; padding: 0; }
+.timeline-days { display: grid; gap: 14px; }
+.timeline-day-label { font-size: 12px; font-weight: 500; color: var(--text-strong); margin-bottom: 6px; }
+.timeline-items { display: grid; gap: 0; border-left: 1px solid var(--border-strong); margin-left: 11px; }
+.timeline-item { position: relative; display: flex; gap: 12px; padding: 8px 0 10px 20px; }
+.timeline-icon { position: absolute; left: -12px; top: 8px; width: 23px; height: 23px; border-radius: 50%; display: grid; place-items: center; background: var(--surface); border: 1px solid var(--border-strong); color: var(--brand); }
+.timeline-main { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.timeline-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.timeline-kind { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-3); }
+.timeline-title { font-size: 13px; font-weight: 500; color: var(--text-strong); }
+.timeline-when { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-2); }
+.timeline-nextday { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--amber-tint); color: var(--amber); border: 1px solid var(--amber); }
+.timeline-zone { font-size: 11px; color: var(--text-3); }
+.timeline-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-3); }
+.timeline-expiry { display: inline-flex; align-items: center; gap: 4px; }
+.timeline-expiry.is-expired { color: var(--rose); }
+.timeline-estimated { font-size: 11px; color: var(--text-mute); font-style: italic; }
+.timeline-time { font-weight: 500; color: var(--text-strong); }

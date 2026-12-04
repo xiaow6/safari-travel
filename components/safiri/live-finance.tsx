@@ -19,7 +19,7 @@ type ExpensesPayload = { receipts?: Receipt[]; vatInvoices?: VatInvoice[] };
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-export const LiveFinanceDashboard = ({ onOpenTrip }: { onOpenTrip: (id: string) => void }) => {
+export const LiveFinanceDashboard = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id: string) => void; onNavigate?: (id: string) => void }) => {
   const [trips, setTrips] = useState<Trip[] | null>(null);
   const [expenses, setExpenses] = useState<ExpensesPayload | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -69,7 +69,7 @@ export const LiveFinanceDashboard = ({ onOpenTrip }: { onOpenTrip: (id: string) 
 
   const groups = [
     { title: "Reconciliation queue", rows: queuedTrips, done: false, empty: "Nothing to reconcile right now. Finish a booking and select Reconcile expenses to start one." },
-    { title: "Completed reconciliations", rows: completedTrips, done: true, empty: "No completed reconciliations yet." },
+    { title: "Completed reconciliations", rows: completedTrips, done: true, empty: "No completed reconciliations yet. Finished ones move here from the queue." },
   ];
 
   return (
@@ -90,7 +90,12 @@ export const LiveFinanceDashboard = ({ onOpenTrip }: { onOpenTrip: (id: string) 
               <h2 className="section-label">{group.title}</h2>
               <Chip>{plural(group.rows.length, "reconciliation")}</Chip>
             </div>
-            {group.rows.length === 0 && <p className="finance-empty">{group.empty}</p>}
+            {group.rows.length === 0 && (
+              <div className="finance-empty-row">
+                <p className="finance-empty">{group.empty}</p>
+                {!group.done && onNavigate && <button type="button" className="btn btn--secondary" onClick={() => onNavigate("trips")}>Find a booked trip</button>}
+              </div>
+            )}
             {group.rows.length > 0 && <div className="list-card">
               {group.rows.map((trip) => (
                 <button

@@ -30,7 +30,7 @@ function groupForTrip(trip: Trip): GroupKey {
   return "pending";
 }
 
-export const LiveMyTrips = ({ onOpenTrip }: { onOpenTrip: (id: string) => void }) => {
+export const LiveMyTrips = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id: string) => void; onNavigate?: (id: string) => void }) => {
   const [trips, setTrips] = useState<Trip[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -60,7 +60,8 @@ export const LiveMyTrips = ({ onOpenTrip }: { onOpenTrip: (id: string) => void }
             <div className="page-empty">
               <Icon name="plane" size={26} color="var(--text-mute)"/>
               <strong>No trips yet.</strong>
-              <p>Describe a trip or start a demo from the AI Hub. It will appear here.</p>
+              <p>Describe a trip in the AI Hub and Safiri prepares the options and approval. It will appear here.</p>
+              {onNavigate && <button type="button" className="btn btn--primary" onClick={() => onNavigate("hub")}><Icon name="arrow" size={13}/> Plan a trip</button>}
             </div>
           )}
 

@@ -8,7 +8,7 @@ import { apiJson, useDemoConfig } from "./demo-context";
 import { useAuth } from "./auth-context";
 import { awaitingReviewer, stageLabel, workflowLabel } from "@/lib/travel/workflow-display";
 
-const walkthroughs = [
+export const walkthroughs = [
   { id: "03", title: "Team travel · Cape Town", route: "5 travellers · R 29,860", path: "Manager approval → booking", detail: "The original flow: one manager reviews the team budget.", action: "Start guided demo", testId: "start-guided-demo", icon: "users" },
   { id: "01", title: "Self-service · Durban", route: "1 traveller · R 1,840", path: "Policy check → traveller confirmation", detail: "Within the demo allowance. Review your flights and book without manager approval.", action: "Start self-service demo", testId: "start-self-service-demo", icon: "plane" },
   { id: "02", title: "Policy exception · Lagos", route: "Business class · R 41,240", path: "Department head → finance → booking", detail: "Two separate decisions. Booking waits until both reviewers approve.", action: "Start two-step approval", testId: "start-two-step-demo", icon: "shield" },

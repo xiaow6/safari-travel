@@ -5,7 +5,7 @@ import { Fragment, useState } from "react";
 import { Chip, Icon, Rand } from "./atoms";
 
 export const OrgInference = ({ onBack, onNext }) => {
-  const [activeTab, setActiveTab] = useState("approvals");
+  const [activeTab, setActiveTab] = useState("tiers");
 
   return (
     <div style={{flex: 1, display: "flex", flexDirection: "column", overflow: "hidden"}}>
@@ -51,7 +51,6 @@ export const OrgInference = ({ onBack, onNext }) => {
 
           <div style={{display: "flex", gap: 4, marginBottom: 18, borderBottom: "1px solid var(--border)"}}>
             {[
-              { id: "approvals", l: "Approval flows", n: 4 },
               { id: "tiers", l: "Tiers & policies", n: 5 },
               { id: "budgets", l: "Budgets per CC", n: 23 },
               { id: "exceptions", l: "Exceptions", n: 6, tone: "rose" },
@@ -72,7 +71,6 @@ export const OrgInference = ({ onBack, onNext }) => {
             ))}
           </div>
 
-          {activeTab === "approvals" && <ApprovalFlowsInference/>}
           {activeTab === "tiers" && <TiersInference/>}
           {activeTab === "budgets" && <BudgetsInference/>}
           {activeTab === "exceptions" && <ExceptionsInference/>}
@@ -90,48 +88,6 @@ export const OrgInference = ({ onBack, onNext }) => {
     </div>
   );
 };
-
-const ApprovalFlowsInference = () => (
-  <div style={{display: "flex", flexDirection: "column", gap: 12}}>
-    {[
-      { n: "Domestic SA · self-cap", scope: "Tier 1-2 · ≤ R 12k · within policy", covers: "62% of trips", why: "84% of these got rubber-stamped historically — automating saves 47 min × 5 832 = 4 569 hours/year of manager time.", steps: ["Submitted", "AI compliance", "Auto-approve"], conf: 96 },
-      { n: "Domestic SA · manager", scope: "Tier 2-3 · R 12k–R 35k OR out-of-policy", covers: "24% of trips", why: "Routes to direct_manager (from CSV manager_email). SLA 2h, auto-nudge at 1h, escalate to dept_head at 4h.", steps: ["Submitted", "AI compliance", "Direct manager", "Approve & book"], conf: 94 },
-      { n: "International / regional", scope: "Cross-border · R 35k+ · biz class", covers: "11% of trips", why: "Direct manager → dept head → CFO co-sign over R 80k. Self-approval block at CFO (auto-routes to deputy).", steps: ["Submitted", "AI compliance", "Direct manager", "Dept head", "CFO (if >R80k)"], conf: 91 },
-      { n: "Executive (T4+)", scope: "Director level + · any travel", covers: "3% of trips", why: "Self-cap up to R 100k. Above, only CEO + Board chair can sign. Built around your historical executive travel exception log.", steps: ["Submitted", "AI compliance", "Self-approve under R100k", "CEO over R 100k"], conf: 88 },
-    ].map((f, i) => (
-      <div key={i} style={{padding: 18, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12}}>
-        <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 10, flexWrap: "wrap"}}>
-          <Icon name="workflow" size={14} color="var(--brand)"/>
-          <span style={{fontSize: 14, fontWeight: 500, color: "var(--text-strong)"}}>{f.n}</span>
-          <Chip tone="brand">{f.covers}</Chip>
-          <Chip>{f.scope}</Chip>
-          <div style={{flex: 1}}/>
-          <Chip tone={f.conf > 90 ? "savanna" : "amber"}>{f.conf}% confidence</Chip>
-        </div>
-
-        <div style={{display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap", marginBottom: 10}}>
-          {f.steps.map((s, j) => (
-            <Fragment key={s}>
-              <div style={{padding: "5px 10px", background: "var(--surface-2)", border: "1px solid var(--border)", borderRadius: 6, fontSize: 11, color: "var(--text-2)"}}>{s}</div>
-              {j < f.steps.length - 1 && <Icon name="arrow" size={10} color="var(--text-3)"/>}
-            </Fragment>
-          ))}
-        </div>
-
-        <div style={{fontSize: 12, color: "var(--text-3)", lineHeight: 1.55, marginBottom: 10}}>
-          <Icon name="sparkle" size={10} color="var(--brand)" style={{verticalAlign: "middle", marginRight: 4}}/>
-          {f.why}
-        </div>
-
-        <div style={{display: "flex", gap: 6}}>
-          <button className="btn btn--primary" style={{fontSize: 11, padding: "4px 12px"}}><Icon name="check" size={11}/> Accept</button>
-          <button className="btn btn--secondary" style={{fontSize: 11, padding: "4px 12px"}}><Icon name="edit" size={11}/> Tweak</button>
-          <button className="btn btn--ghost" style={{fontSize: 11, padding: "4px 12px", color: "var(--text-3)"}}>See historical data →</button>
-        </div>
-      </div>
-    ))}
-  </div>
-);
 
 const TiersInference = () => (
   <div className="card" style={{padding: 18}}>
