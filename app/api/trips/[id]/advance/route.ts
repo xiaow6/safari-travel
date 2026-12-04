@@ -5,8 +5,8 @@
  * Submitting a plan (opKey "confirm-plan") whose cart is outside travel policy
  * needs a justification of at least 10 characters (body.justification or
  * args.justification) → 422 code "policy_justification_required" otherwise.
- * The reason is stored on the trip before the approve stage runs, so the
- * approver's stage output includes it.
+ * The runner checks and stores the reason before the approve stage runs, so
+ * the approver's stage output includes it.
  *
  * Applies a stage operation (confirm, approve, decline, confirm-cart, …),
  * advances the pipeline, runs the next stage's AI, and auto-cascades as far as
@@ -19,7 +19,7 @@ import { db } from "@/lib/db/store";
 import { advanceTrip } from "@/lib/pipeline/runner";
 import { ContractViolationError } from "@/lib/pipeline/contract-check";
 import { ApprovalRoutingError } from "@/lib/org/approval-policy";
-import { assertSubmissionJustified, JustificationRequiredError, recordJustification } from "@/lib/policy";
+import { JustificationRequiredError } from "@/lib/policy";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -51,21 +51,18 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   }
   try {
     const actorId = actorIdFor(actor, body.actorId);
-    const trip = await db.tx(() => {
-      const current = db.state.trips.find((t) => t.id === id);
-      if (current && current.stage === "plan" && body.opKey === "confirm-plan") {
-        const { evaluation, justification } = assertSubmissionJustified(current, body.justification ?? body.args?.justification);
-        if (justification) recordJustification(current, justification, actorId ?? current.ownerId, evaluation);
-      }
-      return advanceTrip(id, body.opKey!, {
+    // The runner checks the out-of-policy reason at confirm-plan.
+    const trip = await db.tx(() =>
+      advanceTrip(id, body.opKey!, {
         actorId,
+        justification: typeof body.justification === "string" ? body.justification : undefined,
         expectedStage: body.expectedStage,
         expectedApprovalRound: body.expectedApprovalRound,
         note: body.note,
         args: body.args,
         ...pipelineFlags(actor, body),
-      });
-    });
+      }),
+    );
     return json({ trip });
   } catch (e) {
     if (e instanceof JustificationRequiredError) {

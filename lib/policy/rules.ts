@@ -14,6 +14,8 @@
  * Outcomes: "within" (符合), "over" (超出: a money limit is exceeded, with the
  * amount), "approval-required" (需审批: allowed only with approval, no amount).
  */
+import type { HotelCapPolicy } from "../db/schema";
+import { stayCap } from "./hotel-caps";
 
 export type PolicyOutcome = "within" | "over" | "approval-required";
 
@@ -47,14 +49,21 @@ export interface PolicyItem {
   durationMinutes?: number;
   /** Supplier B-BBEE level, when rated. */
   bbeeLevel?: number;
-  /** Hotels: inside the configured hotel band. Unknown counts as inside. */
+  /** Hotels: inside the configured hotel band. Unknown counts as inside. Used when no cap applies. */
   withinHotelBand?: boolean;
+  /** Hotels: the stay, for the organisation's city/season nightly caps. */
+  city?: string;
+  checkIn?: string;
+  nights?: number;
+  rooms?: number;
 }
 
 export interface PolicyContext {
   travellerTier: number;
   /** Cost-centre budget still available; undefined when the cost centre is unknown. */
   budgetRemainingZar?: number;
+  /** Nightly hotel caps by city and season; none when the organisation has not set any. */
+  hotelCaps?: HotelCapPolicy | null;
 }
 
 /** Trip total limits by employee tier (moved from the evaluate_policy tool). */
@@ -97,7 +106,16 @@ export function evaluateItem(item: PolicyItem, ctx: PolicyContext, itemIndex?: n
         ? { ruleId: "R04-bee", outcome: "within", overByZar: null, message: `${item.vendor} is a preferred B-BBEE Level ${level} supplier.`, ...at }
         : { ruleId: "R04-bee", outcome: "approval-required", overByZar: null, message: `${item.vendor} is B-BBEE Level ${level}; Level 1–${PREFERRED_BBEE_MAX_LEVEL} suppliers are preferred.`, ...at });
   }
-  if (item.kind === "hotel") {
+  const cap = item.kind === "hotel" && item.city && item.checkIn && item.nights
+    ? stayCap(ctx.hotelCaps, { city: item.city, checkIn: item.checkIn, nights: item.nights, rooms: item.rooms ?? 1 })
+    : undefined;
+  if (cap) {
+    const roomNights = cap.nights.length * cap.rooms;
+    const rates = [...new Set(cap.nights.map((n) => `${zar(n.capZar)} (${n.season})`))].join(", ");
+    results.push(item.amountZar > cap.allowedZar
+      ? { ruleId: "R06-hotel-band", outcome: "over", overByZar: item.amountZar - cap.allowedZar, message: `${item.vendor}: ${zar(item.amountZar)} for ${roomNights} room-night(s) is over the ${cap.city} cap of ${zar(cap.allowedZar)} (${rates} per night).`, ...at }
+      : { ruleId: "R06-hotel-band", outcome: "within", overByZar: null, message: `${item.vendor} is within the ${cap.city} cap of ${zar(cap.allowedZar)} for ${roomNights} room-night(s) (${rates} per night).`, ...at });
+  } else if (item.kind === "hotel") {
     results.push(item.withinHotelBand === false
       ? { ruleId: "R06-hotel-band", outcome: "approval-required", overByZar: null, message: `${item.vendor} is above the hotel band for this traveller.`, ...at }
       : { ruleId: "R06-hotel-band", outcome: "within", overByZar: null, message: `${item.vendor} is within the hotel band.`, ...at });

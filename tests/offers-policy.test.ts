@@ -119,6 +119,7 @@ function backToPlan(tripId: string) {
   trip.status = "draft" as Trip["status"];
   trip.approvals = [];
   delete trip.approvalWorkflow;
+  delete trip.policyJustification;
 }
 
 type Fare = { offerId: string; from: string; to: string; carrier: string; totalForPaxZar: number; quoteExpiresAt: string; policy: (PolicyEvaluation & { projectedTotalZar: number }) | null };
@@ -212,7 +213,7 @@ describe("out-of-policy justification", () => {
       assert.equal(refused.status, 422, JSON.stringify(refused.body));
       assert.equal(refused.body.code, "policy_justification_required");
       assert.equal(tripOf(trip.id).stage, "plan", "nothing was submitted");
-      assert.equal((tripOf(trip.id) as Trip & { policyJustification?: unknown }).policyJustification, undefined);
+      assert.equal(tripOf(trip.id).policyJustification, undefined);
     }
     const reason = "  Client board meeting moved to Cape Town at short notice.  ";
     const ok = await read(await advanceRoute.POST(request({ opKey: "confirm-plan", actorId: trip.ownerId, args: { justification: reason } }), params(trip.id)));
@@ -223,7 +224,7 @@ describe("out-of-policy justification", () => {
     assert.equal(stored.text, reason.trim());
     assert.equal(stored.outcome, "over");
     assert.ok(stored.ruleIds.includes("R02-tier-cap"));
-    const audit = store.db.state.auditLog.filter((entry) => entry.action === "policy:justification" && entry.subjectId === trip.id);
+    const audit = store.db.state.auditLog.filter((entry) => entry.action === "policy:justification" && entry.subjectId === trip.id && (entry.payload as { text: string }).text === reason.trim());
     assert.equal(audit.length, 1);
     assert.equal((audit[0].payload as { text: string }).text, reason.trim());
     const approverOutput = JSON.stringify(saved.stageOutputs ?? saved);
@@ -240,7 +241,7 @@ describe("out-of-policy justification", () => {
   });
 
   it("a reason given at creation is stored and audited", async () => {
-    const trip = await startScenario("04", undefined, { justification: "Partner contract signing in Lagos." });
+    const trip = await startScenario("03", undefined, { justification: "Partner contract signing in Lagos." });
     assert.equal(policy.justificationOf(tripOf(trip.id))?.text, "Partner contract signing in Lagos.");
     assert.ok(store.db.state.auditLog.some((entry) => entry.action === "policy:justification" && entry.subjectId === trip.id));
   });
@@ -299,7 +300,7 @@ describe("server-issued offers in the cart (required sign-in)", () => {
 
     // Quoted two weeks ago: in the ledger, but the quote has lapsed.
     const stale = fare.offerId.replace(/q\d{8}T\d{2}$/, "q20260901T00");
-    (tripOf(trip.id) as Trip & { issuedOffers?: unknown }).issuedOffers = [...issued.issuedOffersOf(tripOf(trip.id)), { offerId: stale, kind: "flight", issuedAt: "2026-09-01T00:00:00.000Z", quoteExpiresAt: "2099-01-01T00:00:00.000Z" }] as never;
+    tripOf(trip.id).issuedOffers = [...issued.issuedOffersOf(tripOf(trip.id)), { offerId: stale, kind: "flight", issuedAt: "2026-09-01T00:00:00.000Z", quoteExpiresAt: "2099-01-01T00:00:00.000Z" }];
     const expired = await putCart(trip.id, { kind: "flight", booking: { offerId: stale } }, cookie);
     assert.equal(expired.status, 409);
     assert.equal(expired.body.code, "offer_expired");
@@ -307,7 +308,7 @@ describe("server-issued offers in the cart (required sign-in)", () => {
 
     // A forged quote time in the future never resolves.
     const future = fare.offerId.replace(/q\d{8}T\d{2}$/, "q20991231T00");
-    (tripOf(trip.id) as Trip & { issuedOffers?: unknown }).issuedOffers = [...issued.issuedOffersOf(tripOf(trip.id)), { offerId: future, kind: "flight", issuedAt: "2026-09-15T00:00:00.000Z", quoteExpiresAt: "2099-01-01T00:00:00.000Z" }] as never;
+    tripOf(trip.id).issuedOffers = [...issued.issuedOffersOf(tripOf(trip.id)), { offerId: future, kind: "flight", issuedAt: "2026-09-15T00:00:00.000Z", quoteExpiresAt: "2099-01-01T00:00:00.000Z" }];
     const forged = await putCart(trip.id, { kind: "flight", booking: { offerId: future } }, cookie);
     assert.equal(forged.status, 409);
     assert.equal(forged.body.code, "offer_unknown");

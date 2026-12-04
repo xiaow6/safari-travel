@@ -7,33 +7,20 @@
  * offers, unexpired; its price, supplier and VAT come from the server's quote,
  * never from the client.
  *
- * Stored on the trip record (`issuedOffers`) without a schema entry yet
- * (lib/db/schema.ts is owned elsewhere); see TripOfferLedger.
+ * Stored on the trip record (`Trip.issuedOffers`).
  */
-import type { Trip } from "../db/schema";
+import type { IssuedOffer, Trip } from "../db/schema";
 import { businessNowMs } from "../travel/time";
 import { getInventoryProvider } from "./index";
 import type { OfferLookup } from "./types";
 
-export interface IssuedOffer {
-  offerId: string;
-  kind: "flight" | "hotel";
-  issuedAt: string;
-  quoteExpiresAt: string;
-}
-
-/** Trip field this module stores. To be declared on Trip in lib/db/schema.ts. */
-export interface TripOfferLedger {
-  issuedOffers?: IssuedOffer[];
-}
+export type { IssuedOffer };
 
 /** Most offers kept per trip; the oldest are dropped first. */
 export const MAX_ISSUED_OFFERS_PER_TRIP = 300;
 
-const ledger = (trip: Trip) => trip as Trip & TripOfferLedger;
-
 export function issuedOffersOf(trip: Trip): IssuedOffer[] {
-  return ledger(trip).issuedOffers ?? [];
+  return trip.issuedOffers ?? [];
 }
 
 /** Remember offers a search returned for this trip. Drops expired entries. Call inside db.tx. */
@@ -42,7 +29,7 @@ export function recordIssuedOffers(trip: Trip, kind: IssuedOffer["kind"], offers
   const issuedAt = new Date().toISOString();
   const kept = issuedOffersOf(trip).filter((o) => Date.parse(o.quoteExpiresAt) > now && !offers.some((n) => n.offerId === o.offerId));
   const added = offers.map((o) => ({ offerId: o.offerId, kind, issuedAt, quoteExpiresAt: o.quoteExpiresAt }));
-  ledger(trip).issuedOffers = [...kept, ...added].slice(-MAX_ISSUED_OFFERS_PER_TRIP);
+  trip.issuedOffers = [...kept, ...added].slice(-MAX_ISSUED_OFFERS_PER_TRIP);
 }
 
 export type IssuedOfferCheck =

@@ -5,33 +5,16 @@
  * for approval needs the traveller's reason: at least 10 characters after
  * trimming. Within-policy carts need none. The reason is stored on the trip
  * (`policyJustification`), written to the audit log, and shown to approvers.
- *
- * Stored on the trip record without a schema entry yet (lib/db/schema.ts is
- * owned elsewhere); see TripPolicyFields.
+ * The runner checks it at plan → approval (advanceTrip, confirm-plan).
  */
 import { appendAudit } from "../db/store";
-import type { Trip } from "../db/schema";
+import type { PolicyJustification, Trip } from "../db/schema";
 import type { PolicyEvaluation, PolicyRuleId } from "./rules";
 import { evaluateTripPolicy } from "./trip";
 
 export const MIN_JUSTIFICATION_CHARS = 10;
 
-export interface PolicyJustification {
-  text: string;
-  submittedBy: string;
-  submittedAt: string;
-  /** Cart outcome the reason was given for. */
-  outcome: PolicyEvaluation["outcome"];
-  /** Rules that were not "within" at submission. */
-  ruleIds: PolicyRuleId[];
-  /** Approval round it was given in. */
-  round: number;
-}
-
-/** Trip fields this module stores. To be declared on Trip in lib/db/schema.ts. */
-export interface TripPolicyFields {
-  policyJustification?: PolicyJustification;
-}
+export type { PolicyJustification };
 
 export class JustificationRequiredError extends Error {
   readonly code = "policy_justification_required";
@@ -40,8 +23,6 @@ export class JustificationRequiredError extends Error {
     this.name = "JustificationRequiredError";
   }
 }
-
-const fields = (trip: Trip) => trip as Trip & TripPolicyFields;
 
 export function exceptionIds(evaluation: PolicyEvaluation): PolicyRuleId[] {
   return [...new Set(evaluation.results.filter((r) => r.outcome !== "within").map((r) => r.ruleId))];
@@ -59,7 +40,14 @@ export function cleanJustification(text: unknown): string | undefined {
 }
 
 export function justificationOf(trip: Trip): PolicyJustification | undefined {
-  return fields(trip).policyJustification;
+  return trip.policyJustification;
+}
+
+/** True when submitting this trip now would be refused for lack of a reason. */
+export function submissionNeedsJustification(trip: Trip): boolean {
+  if (!justificationRequired(evaluateTripPolicy(trip))) return false;
+  const existing = justificationOf(trip);
+  return !(existing && existing.round === (trip.approvalWorkflow?.round ?? 1));
 }
 
 /**
@@ -82,12 +70,12 @@ export function recordJustification(trip: Trip, text: string, actorId: string, e
   const record: PolicyJustification = {
     text,
     submittedBy: actorId,
-    submittedAt: new Date().toISOString(),
+    at: new Date().toISOString(),
     outcome: evaluation?.outcome ?? "within",
     ruleIds: evaluation ? exceptionIds(evaluation) : [],
     round: trip.approvalWorkflow?.round ?? 1,
   };
-  fields(trip).policyJustification = record;
+  trip.policyJustification = record;
   appendAudit({
     orgId: trip.orgId,
     actorId,
