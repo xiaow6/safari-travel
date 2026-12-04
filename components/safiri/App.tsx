@@ -11,6 +11,8 @@ import { RoleHome } from "./role-home";
 import { ExpenseReviewPage } from "./expense-review";
 import { AdminNotificationsPage } from "./admin-notifications";
 import { AdminExpenseRulesPage } from "./admin-expense-rules";
+import { AdminHotelCapsPage } from "./admin-hotel-caps";
+import { ReportsPage } from "./reports";
 import { PageHeader } from "./page-chrome";
 import { Icon } from "./atoms";
 import { Blueprint } from "./blueprint";
@@ -74,6 +76,7 @@ const Inner = () => {
       case "admin-policy": return <AdminPolicyPage/>;
       case "admin-notifications": return <AdminNotificationsPage onOpenTrip={openLiveTrip}/>;
       case "admin-expense-rules": return <AdminExpenseRulesPage/>;
+      case "admin-hotel-caps": return <AdminHotelCapsPage/>;
       case "expense-review": return <ExpenseReviewPage onOpenTrip={openLiveTrip}/>;
       case "blueprint":    return <Blueprint/>;
       case "onboarding":
@@ -90,7 +93,7 @@ const Inner = () => {
       case "expenses":     return <LiveFinanceDashboard onOpenTrip={openLiveTrip} onNavigate={navigate}/>;
       case "budget":       return <BudgetConfigView/>;
       case "policy":       return <Placeholder title="Travel Policy" sub="Rules per tier, per route, per cost centre. AI suggests rule changes from real spend data."/>;
-      case "reports":      return <Placeholder title="Reports" sub="Spend, savings, carbon, BEE compliance. Auto-export to SARS / King IV format."/>;
+      case "reports":      return <ReportsPage/>;
       case "integrations": return <Placeholder title="Integrations" sub="Connect to your HRIS, accounting, calendar, and SARS eFiling."/>;
       default:             return <AIHub onOpenTrip={openLiveTrip}/>;
     }
