@@ -29,6 +29,8 @@ import { STAGE_VIEWS } from "./stage-views";
 import { apiJson, friendlyConflict, useDemoConfig, NO_ACCESS_MESSAGE } from "./demo-context";
 import { useAuth } from "./auth-context";
 import { TripTimeline } from "./trip-timeline";
+import type { PolicyEvaluation } from "./policy-display";
+import { TravellerTripPage, isTravellerView } from "./traveller-trip";
 import { TripItinerary } from "./trip-itinerary";
 import { ApprovalRoute } from "./approval-route";
 import { currentReviewer, stageLabel, tripProgress, workflowLabel } from "@/lib/travel/workflow-display";
@@ -54,6 +56,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   }, [error]);
   const [pending, setPending] = useState(false);
   const [pendingOpKey, setPendingOpKey] = useState<string | null>(null);
+  const [policyGate, setPolicyGate] = useState<{ message: string; policy?: PolicyEvaluation | null } | null>(null);
   const [agentCollapsed, setAgentCollapsed] = useState(false);
   const [userToggledAgent, setUserToggledAgent] = useState(false);
   const { sessionRequired, isCurrentUser } = useAuth();
@@ -61,6 +64,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   useEffect(() => {
     let dead = false;
     setTrip(null);
+    setPolicyGate(null);
     setError(null);
     Promise.all([
       fetch(`/api/trips/${tripId}`).then(async (r) => ({ status: r.status, body: await r.json().catch(() => ({})) })),
@@ -92,8 +96,14 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
     return () => window.removeEventListener("safiri:trip-updated", handler);
   }, [tripId]);
 
-  const advance = async (opKey: string, note?: string) => {
+  const advance = async (opKey: string, note?: string, extra?: { justification?: string }) => {
     if (pending || !trip) return;
+    // A decline always carries a reason, whichever button sent it (the AI rail has no note field).
+    if ((opKey === "decline" || opKey === "finance-decline") && !note?.trim()) {
+      setError("To decline, write a reason in the Decision note first. The traveller sees it.");
+      document.getElementById("decision-note")?.focus();
+      return;
+    }
     setPending(true);
     setPendingOpKey(opKey);
     setError(null);
@@ -103,6 +113,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           opKey, note,
+          ...(extra?.justification ? { justification: extra.justification } : {}),
           // Demo mode acts as the step's demo role; with sign-in the server uses the session.
           ...(sessionRequired ? {} : { actorId: currentReviewer(trip)?.actorId }),
           expectedStage: trip.stage, expectedApprovalRound: trip.approvalWorkflow?.round,
@@ -112,8 +123,12 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
       if (r.status === 403) {
         const reviewer = currentReviewer(trip);
         setError(/actor not allowed/i.test(j.error ?? "") && reviewer ? `Only ${reviewer.actorName} (${reviewer.roleLabel}) can make this decision.` : NO_ACCESS_MESSAGE);
+      } else if (r.status === 422 && j.code === "policy_justification_required") {
+        // The plan view asks for the reason next to the policy results.
+        setPolicyGate({ message: j.error, policy: j.policy ?? null });
       } else if (!r.ok) setError((r.status === 409 && friendlyConflict(j.code)) || j.error || `HTTP ${r.status}`);
       else if (j.trip) {
+        setPolicyGate(null);
         const fresh = await apiJson(`/api/trips/${trip.id}`);
         setTrip(fresh.trip);
       }
@@ -213,6 +228,9 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
     );
   }
 
+  // A fellow traveller gets the itinerary only: no amounts, decisions or AI rail.
+  if (isTravellerView(trip)) return <TravellerTripPage trip={trip} onBack={onBack}/>;
+
   const currentStageKey = trip.stage ?? "plan";
   const currentSpec = stages?.[currentStageKey];
   const isTerminal = currentStageKey === "done" || currentStageKey === "cancelled";
@@ -223,6 +241,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   // Demo mode: the presenter acts at every step. With sign-in: only the recorded reviewer.
   const canAct = !waitingOn || isCurrentUser(waitingOn.actorId);
   const myDecision = sessionRequired && Boolean(waitingOn) && canAct;
+  const decisionPage = !isTerminal && currentSpec?.humanView === "approval-card";
 
   return (
     <div style={{flex: 1, display: "flex", flexDirection: "column", overflow: "hidden"}}>
@@ -322,7 +341,8 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
               }}>{error}</div>
             )}
 
-            <ApprovalRoute trip={trip}/>
+            {/* On a decision page the decision comes first; the route follows it. */}
+            {!decisionPage && <ApprovalRoute trip={trip}/>}
 
             {isTerminal && (
               <div style={{
@@ -385,13 +405,16 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
                   key={`${trip.id}:${currentStageKey}:${trip.approvalWorkflow?.round ?? 1}`}
                   trip={trip}
                   operations={currentSpec?.operations ?? []}
-                  onAdvance={(opKey: string, note?: string) => { void advance(opKey, note); }}
+                  onAdvance={(opKey: string, note?: string, extra?: { justification?: string }) => { void advance(opKey, note, extra); }}
+                  policyGate={currentStageKey === "plan" ? policyGate : null}
                   pending={pending}
                   canAct={canAct}
                 />
               );
             })()}
             </div>
+
+            {decisionPage && <div style={{marginTop: 16}}><ApprovalRoute trip={trip}/></div>}
 
             {trip.pipeline !== "expense" && trip.status !== "cancelled" && <TripTimeline trip={trip}/>}
           </div>

@@ -7,6 +7,7 @@
 import { useEffect, useState } from "react";
 import type { Trip } from "@/lib/db/schema";
 import { Chip, Icon, Rand } from "./atoms";
+import { isTravellerView } from "./traveller-trip";
 import { apiJson } from "./demo-context";
 import { stageLabel, workflowLabel } from "@/lib/travel/workflow-display";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
@@ -88,7 +89,7 @@ export const LiveMyTrips = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id: strin
                         <div className="list-row-main">
                           <div className="list-row-title">{trip.origin && trip.pipeline !== "expense" ? `${trip.origin} → ` : ""}{trip.destination || "—"}</div>
                           <div className="list-row-sub">
-                            <span className="mono">{trip.id}</span> · {workflowLabel(trip)}
+                            <span className="mono">{trip.id}</span> · {isTravellerView(trip) ? "You are a traveller" : workflowLabel(trip)}
                             {travellers > 1 ? ` · ${travellers} travellers` : ""}
                           </div>
                         </div>
@@ -96,7 +97,7 @@ export const LiveMyTrips = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id: strin
                           <Chip tone={group.tone} dot={key === "active" || key === "pending"}>
                             {key === "confirmed" ? "Confirmed" : stageLabel(trip)}
                           </Chip>
-                          <span className="list-row-amount"><Rand amount={trip.totalZar}/></span>
+                          {isTravellerView(trip) ? <span className="list-row-amount list-row-amount--none">Itinerary only</span> : <span className="list-row-amount"><Rand amount={trip.totalZar}/></span>}
                           <Icon name="chevron" size={14} color="var(--text-3)"/>
                         </div>
                       </button>

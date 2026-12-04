@@ -12,15 +12,17 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { Receipt, Trip } from "@/lib/db/schema";
 import type { ScenarioFixture } from "@/lib/pipeline/scenarios";
 import { Chip, Icon, Rand, RunDot } from "./atoms";
+import { isTravellerView } from "./traveller-trip";
 import { apiJson, useDemoConfig } from "./demo-context";
 import { useAuth, type SessionUser } from "./auth-context";
 import { PageError, PageLoading } from "./page-chrome";
 import { currentReviewer, stageLabel, workflowLabel } from "@/lib/travel/workflow-display";
 import { walkthroughs } from "./hub";
 import { dayLabel } from "./trip-timeline";
+import type { QueueItem, QueuePayload } from "./expense-review";
 
 type TripDetail = Trip & { travellers?: Array<{ id: string; firstName: string; lastName: string }> };
-type Expenses = { receipts?: Receipt[] };
+type Expenses = { receipts?: Receipt[] } & QueuePayload;
 
 const APPROVER_ROLES = new Set(["manager", "director", "executive"]);
 const TERMINAL = new Set(["done", "cancelled"]);
@@ -200,6 +202,15 @@ function TravelSection({ user, trips, today, onOpenTrip, onNavigate }: {
       todos.push({ trip, label: "Reconcile expenses", tone: "brand" });
     }
   }
+  // Finance's open questions about this person's receipts.
+  const [questions, setQuestions] = useState<QueueItem[]>([]);
+  useEffect(() => {
+    let dead = false;
+    apiJson<Expenses>("/api/expenses")
+      .then((body) => { if (!dead) setQuestions((body.queue?.groups.awaitingEmployee ?? []).filter((item) => item.ownerId === user.id)); })
+      .catch(() => {});
+    return () => { dead = true; };
+  }, [user.id]);
   const actionable = todos.filter((todo) => todo.tone !== "muted");
   const waiting = todos.filter((todo) => todo.tone === "muted");
 
@@ -210,10 +221,10 @@ function TravelSection({ user, trips, today, onOpenTrip, onNavigate }: {
           <button type="button" className="home-next" onClick={() => onOpenTrip(next.id)} aria-label={`Open ${next.destination || "trip"} ${next.id}`} data-testid="home-next-trip">
             <div className="home-next-main">
               <div className="home-next-route">{next.origin ? `${next.origin} → ` : ""}{next.destination || "Destination pending"}</div>
-              <div className="list-row-sub">{dateRange(next)} · {next.travellerIds?.length ?? 1} traveller{(next.travellerIds?.length ?? 1) === 1 ? "" : "s"} · {workflowLabel(next)}</div>
+              <div className="list-row-sub">{dateRange(next)} · {next.travellerIds?.length ?? 1} traveller{(next.travellerIds?.length ?? 1) === 1 ? "" : "s"} · {isTravellerView(next) ? "Organised by someone else" : workflowLabel(next)}</div>
             </div>
             <Chip tone={next.status === "booked" ? "savanna" : "amber"} dot>{next.status === "booked" ? "Booked (simulated)" : stageLabel(next)}</Chip>
-            <span className="list-row-amount"><Rand amount={next.totalZar}/></span>
+            {!isTravellerView(next) && <span className="list-row-amount"><Rand amount={next.totalZar}/></span>}
             <Icon name="chevron" size={14} color="var(--text-3)"/>
           </button>
         ) : (
@@ -222,8 +233,24 @@ function TravelSection({ user, trips, today, onOpenTrip, onNavigate }: {
         {upcoming.length > 1 && <button type="button" className="btn btn--ghost home-more" onClick={() => onNavigate("trips")}>All upcoming trips ({upcoming.length})<Icon name="chevron" size={12}/></button>}
       </HomeSection>
 
-      <HomeSection title="Your to-dos" icon="check" aside={<Chip tone={actionable.length ? "amber" : "savanna"}>{actionable.length}</Chip>}>
-        {actionable.length === 0 && waiting.length === 0 && (
+      <HomeSection title="Your to-dos" icon="check" aside={<Chip tone={actionable.length + questions.length ? "amber" : "savanna"}>{actionable.length + questions.length}</Chip>}>
+        {questions.length > 0 && (
+          <div className="list-card home-list" data-testid="home-expense-questions" style={{ marginBottom: actionable.length || waiting.length ? 8 : 0 }}>
+            {questions.map((item) => (
+              <button key={item.receiptId} type="button" className="list-row list-row--compact" aria-label={`Answer finance about ${item.vendor}`} onClick={() => onNavigate("expense-review")}>
+                <div className="list-row-main">
+                  <div className="list-row-title">{item.vendor}</div>
+                  <div className="list-row-sub">{item.infoRequest?.message ?? "Finance needs more about this receipt."}</div>
+                </div>
+                <div className="list-row-meta">
+                  <Chip tone="amber" dot>Answer finance</Chip>
+                  <Icon name="chevron" size={14} color="var(--text-3)"/>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+        {actionable.length === 0 && waiting.length === 0 && questions.length === 0 && (
           <HomeEmpty text="You're all caught up. To-dos appear when a trip needs your confirmation, booking or expense reconciliation." action="Open My Trips" onClick={() => onNavigate("trips")}/>
         )}
         {(actionable.length > 0 || waiting.length > 0) && (
@@ -324,7 +351,9 @@ function FinanceSection({ trips, onOpenTrip, onNavigate }: { trips: Trip[]; onOp
   const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const monthName = now.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
   const doneThisMonth = claims.filter((trip) => trip.stage === "done" && trip.updatedAt.slice(0, 7) === month);
-  const flagged = (expenses?.receipts ?? []).filter((receipt) => receipt.status === "flag" && !receipt.resolution).length;
+  // Receipts that matched an expense rule and wait for a finance decision.
+  const flagged = expenses?.queue ? expenses.queue.counts.pending : (expenses?.receipts ?? []).filter((receipt) => receipt.status === "flag" && !receipt.resolution).length;
+  const askedEmployee = expenses?.queue?.counts.awaitingEmployee ?? 0;
   // Month progress: finished this month against everything still open plus those.
   const total = doneThisMonth.length + queue.length;
   const pct = total ? Math.round((doneThisMonth.length / total) * 100) : 0;
@@ -333,7 +362,11 @@ function FinanceSection({ trips, onOpenTrip, onNavigate }: { trips: Trip[]; onOp
     <HomeSection title="Expense reconciliation" icon="receipt" aside={<Chip tone={queue.length ? "amber" : "savanna"}>{queue.length} to finish</Chip>}>
       <div className="home-kpis">
         <div className="home-kpi"><span className="section-label">To finish</span><strong className="mono tnum">{queue.length}</strong></div>
-        <div className="home-kpi"><span className="section-label">Flagged receipts</span><strong className="mono tnum" style={{ color: flagged ? "var(--rose)" : undefined }}>{expenses ? flagged : "…"}</strong></div>
+        <button type="button" className="home-kpi home-kpi--link" onClick={() => onNavigate("expense-review")} aria-label={`Receipts to decide: ${expenses ? flagged : "loading"}. Open expense review`}>
+          <span className="section-label">Receipts to decide</span>
+          <strong className="mono tnum" style={{ color: flagged ? "var(--rose)" : undefined }}>{expenses ? flagged : "…"}</strong>
+          {askedEmployee > 0 && <small>{askedEmployee} waiting on employees</small>}
+        </button>
         <div className="home-kpi home-kpi--wide">
           <span className="section-label">Reconciled in {monthName}</span>
           <strong className="mono tnum">{doneThisMonth.length} of {total}</strong>
