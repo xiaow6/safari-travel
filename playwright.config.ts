@@ -98,7 +98,9 @@ export default defineConfig({
     // Same production build as above: Playwright starts web servers one after
     // another, so the build from `scripts/demo.mjs` is complete by now. A
     // second `next build` here would rewrite .next under the running server.
-    command: `node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port ${AUTH_PORT}`,
+    // With `output: "standalone"` the production server is the standalone
+    // server.js (static assets were already copied in by `scripts/demo.mjs`).
+    command: "node .next/standalone/server.js",
     url: `${AUTH_BASE_URL}/api/health`,
     reuseExistingServer: false,
     timeout: 120_000,
@@ -106,6 +108,7 @@ export default defineConfig({
     stderr: "pipe",
     env: {
       PORT: String(AUTH_PORT),
+      HOSTNAME: "127.0.0.1",
       SAFIRI_AI_MODE: "demo",
       SAFIRI_AUTH_MODE: "required",
       SAFIRI_DATA_FILE: AUTH_DATA_FILE,
