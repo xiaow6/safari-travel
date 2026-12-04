@@ -23,6 +23,7 @@
  * "GAP: …" that fail today and are skipped with the hand-over reason.
  */
 import { strict as assert } from "node:assert";
+import { randomBytes } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import type { Trip, User } from "../lib/db/schema";
 
@@ -94,11 +95,20 @@ const ROUTE_FILES = {
   notifications: "../app/api/admin/notifications/route",
   retryNotification: "../app/api/admin/notifications/[id]/retry/route",
   reassign: "../app/api/admin/trips/[id]/reassign/route",
+  profile: "../app/api/profile/route",
+  profileProtected: "../app/api/profile/protected/route",
+  profileUser: "../app/api/profile/[userId]/route",
+  profileReadiness: "../app/api/profile/readiness/route",
 } as const;
+
+/** A test-only data key (random per run); protected profile fields need one with real sign-in. */
+const MATRIX_DATA_KEY = randomBytes(32).toString("base64");
+const DOCUMENT_NUMBER = "M1234567";
 
 before(async () => {
   process.env.SAFIRI_AI_MODE = "demo";
   process.env.SAFIRI_DATA_FILE = ":memory:";
+  process.env.SAFIRI_DATA_KEY = MATRIX_DATA_KEY;
   delete process.env.SAFIRI_AUTH_MODE;
   globalThis.fetch = async () => {
     networkCalls += 1;
@@ -202,6 +212,18 @@ before(async () => {
     } as DBState["notificationOutbox"][number]);
   });
 
+  // The fellow traveller's own profile, with a travel document.
+  const profileLib = await import("../lib/profile");
+  await store.db.tx(() => {
+    const traveller = users.find((user) => user.id === ids.traveller)!;
+    profileLib.applyProfilePatch(traveller.id, traveller, profileLib.parseProfilePatch({
+      acceptNotice: profileLib.PROFILE_NOTICE.version,
+      legalName: { givenNames: traveller.firstName, surname: traveller.lastName },
+      document: { type: "passport", country: "ZAF", expiresOn: "2031-01-31", number: DOCUMENT_NUMBER },
+      dateOfBirth: "1990-04-02", nationality: "ZAF",
+    }));
+  });
+
   // Sessions straight from the session layer (sign-in itself is covered in auth.test.ts).
   cookies.anon = undefined;
   for (const actor of ACTORS) {
@@ -214,6 +236,7 @@ before(async () => {
 
 after(() => {
   globalThis.fetch = originalFetch;
+  delete process.env.SAFIRI_DATA_KEY;
   delete process.env.SAFIRI_AUTH_MODE;
   assert.equal(networkCalls, 0, "the matrix makes no network requests");
   for (const body of bodies) assert.doesNotMatch(body, /scrypt\$|passwordHash|tokenHash/, "no credential material in any response");
@@ -382,6 +405,28 @@ const CASES: Case[] = [
     call: (c) => routes.retryNotification.POST(post("/api/admin/notifications/NTF-matrix/retry", {}, c), params("NTF-matrix")),
     expect: ADMIN_A_RECORD(),
   },
+
+  // Traveller profiles: everyone has their own; only an administrator of the
+  // same organisation sees someone else's status (never the protected values).
+  { name: "GET /api/profile", call: (c) => routes.profile.GET(get("/api/profile", c)), expect: SIGNED_IN },
+  { name: "PUT /api/profile (preferences)", call: (c) => routes.profile.PUT(post("/api/profile", { seatPreference: "aisle", mealPreference: "vegetarian" }, c, "PUT")), expect: SIGNED_IN },
+  {
+    name: "PUT /api/profile (document, with notice accepted)",
+    call: (c) => routes.profile.PUT(post("/api/profile", {
+      acceptNotice: "2026-12-draft-1", document: { type: "passport", country: "ZAF", expiresOn: "2030-06-30", number: "A9876543" }, dateOfBirth: "1985-01-15",
+    }, c, "PUT")),
+    expect: SIGNED_IN,
+  },
+  // Only the traveller accepted the notice in the fixture.
+  { name: "PUT /api/profile (date of birth, no notice)", call: (c) => routes.profile.PUT(post("/api/profile", { dateOfBirth: "1985-01-15" }, c, "PUT")), expect: row(409, { traveller: 200 }) },
+  { name: "PUT /api/profile (actorId of someone else is ignored)", call: (c) => routes.profile.PUT(post("/api/profile", { actorId: "USR-sipho", mobile: "+27821234567" }, c, "PUT")), expect: SIGNED_IN },
+  { name: "DELETE /api/profile/protected", call: (c) => routes.profileProtected.DELETE(new Request("http://safiri.test/api/profile/protected", { method: "DELETE", headers: c ? { cookie: c } : {} })), expect: SIGNED_IN },
+  {
+    name: "GET /api/profile/{traveller}",
+    call: (c) => routes.profileUser.GET(get(`/api/profile/${ids.traveller}`, c), { params: Promise.resolve({ userId: ids.traveller }) }),
+    expect: row(404, { traveller: 200, admin: 200, owner: 403, employee: 403, manager: 403, finance: 403 }),
+  },
+  { name: "GET /api/profile/readiness?tripId", call: (c) => routes.profileReadiness.GET(get(`/api/profile/readiness?tripId=${T()}`, c)), expect: TRIP_FULL() },
 ];
 
 const passes = (status: number) => status < 500 && ![401, 403, 404].includes(status);
@@ -502,6 +547,36 @@ describe("access matrix: what each caller sees", () => {
     const claim = (JSON.parse(text) as { trip: Trip }).trip;
     assert.equal(claim.sourceTripId, ids.paidBooking);
     assert.deepEqual(store.db.state.receipts.filter((receipt) => receipt.tripId === claim.id), [], "no fabricated receipts");
+  });
+
+  it("profiles: the document number reaches only its holder; the administrator's view is masked and audited", async () => {
+    const userParams = { params: Promise.resolve({ userId: ids.traveller }) };
+    const self = JSON.parse((await run("traveller", (c) => routes.profileUser.GET(get(`/api/profile/${ids.traveller}`, c), userParams))).text);
+    assert.equal(self.profile.document.number, DOCUMENT_NUMBER);
+    const { status, text } = await run("admin", (c) => routes.profileUser.GET(get(`/api/profile/${ids.traveller}`, c), userParams));
+    assert.equal(status, 200);
+    assert.doesNotMatch(text, /M123/, "no clear document number for the administrator");
+    assert.doesNotMatch(text, /1990-04-02/, "no date of birth for the administrator");
+    assert.equal(JSON.parse(text).profile.document.numberMasked, "•••• 4567");
+    const reads = store.db.state.auditLog.filter((entry) => entry.action === "profile:read" && entry.subjectId === ids.traveller);
+    assert.equal(reads.length, 1, "the administrator's read is in the trail");
+    assert.equal(reads[0].actorId, ids.admin);
+    const leak = new RegExp(`${DOCUMENT_NUMBER}|1990-04-02|sfe1\\.`);
+    for (const actor of ACTORS) {
+      for (const call of [
+        (c?: string) => routes.trips.GET(get("/api/trips", c)),
+        (c?: string) => routes.trip.GET(get(`/api/trips/${T()}`, c), params(T())),
+        (c?: string) => routes.export.GET(get(`/api/trips/${T()}/export`, c), params(T())),
+        (c?: string) => routes.collect.GET(get(`/api/trips/${T()}/collect`, c), params(T())),
+        (c?: string) => routes.audit.GET(get("/api/audit", c)),
+        (c?: string) => routes.adminUsers.GET(get("/api/admin/users?pageSize=100", c)),
+        (c?: string) => routes.me.GET(get("/api/auth/me", c)),
+        (c?: string) => routes.profileReadiness.GET(get(`/api/profile/readiness?tripId=${T()}`, c)),
+      ]) {
+        const answer = await run(actor, call);
+        assert.doesNotMatch(answer.text, leak, `${actor}: no protected value or ciphertext in other routes`);
+      }
+    }
   });
 
   it("/api/health shows store-wide counts to nobody when the store holds several organisations", async () => {
