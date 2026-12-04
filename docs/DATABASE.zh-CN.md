@@ -115,25 +115,59 @@ DATABASE_URL=postgres://… npm run db:import -- .local/safiri-demo.json
 
 ## 7. 备份与恢复
 
-Postgres：
+数据库（或 JSON 数据文件）和收据文件目录必须**成对**备份、成对恢复：收据的照片和 PDF 存放在
+`SAFIRI_RECEIPT_FILE_DIR`（镜像内 `/receipts`，compose 里是卷 `safiri-pg-receipts`；不用容器时默认项目下
+`.local/receipt-files`），数据库里的收据记录只保存文件键、类型、大小和 sha256。只恢复数据库时记录还在但下载返回 404；
+只恢复文件时多出的文件不会被引用。`scripts/backup.ts` 把两者一起处理。
 
 ```sh
-# 备份（应用可以继续运行；pg_dump 读取的是一致快照）
-pg_dump --format=custom --no-owner --file=safiri-$(date +%F).dump "$DATABASE_URL"
+# 不用容器（npm start）：需要 PostgreSQL 17 客户端（pg_dump / pg_restore）在 PATH 上
+npm run backup -- --out /srv/backups          # 写出 /srv/backups/safiri-backup-<UTC 时间>/
+npm run restore -- /srv/backups/safiri-backup-20261205T101500Z
 
-# 恢复：停应用，恢复到一个新建的空库，再把 DATABASE_URL 指向它
-createdb safiri_restored
-pg_restore --no-owner --single-transaction --dbname=postgres://…/safiri_restored safiri-YYYY-MM-DD.dump
+# compose（Postgres profile）：镜像已带 postgresql17-client 和 ops/backup.mjs
+mkdir -p backups                               # Linux 上需对 uid 1000 可写：sudo chown 1000 backups
+docker compose stop app-postgres
+docker compose --profile postgres --profile backup run --rm backup
+docker compose start app-postgres
+# 恢复（空库：例如新建卷后先运行 migrate；再恢复；再启动应用）
+docker compose --profile postgres --profile backup run --rm backup restore /backups/safiri-backup-<时间>
 ```
 
-- 恢复使用 `COPY` 写入，不触发审计表的 `UPDATE`/`DELETE` 触发器；恢复到已有数据的库会冲突，请始终恢复到空库。
-- 恢复后启动应用，`/api/health` 的 `auditChainOk` 应为 `true`；结构版本不符时应用会拒绝启动，按提示迁移。
-- 也可以用 `pg_dump`/`psql` 在库之间迁移；或把旧 JSON 文件保留作为冷备份，用 `db:import` 恢复到空库。
-- 托管服务的时间点恢复（PITR）同样适用，不在本文范围。
+备份目录（权限 0700，内含个人数据和密码哈希，请按数据库同等级别保管）：
 
-JSON 文件模式的备份方式不变：停应用后复制数据文件。
+| 文件 | 内容 |
+| --- | --- |
+| `manifest.json` | 存储类型、结构版本、各表行数、审计链最后一个 hash、每个收据文件的大小和 sha256、备份时就缺失的文件 |
+| `database.dump` | Postgres：`pg_dump --format=custom --no-owner --no-privileges` |
+| `data.json` | JSON 文件模式：数据文件原样（原子写入，一次读取就是一个完整版本） |
+| `receipts/` | 收据文件，目录结构与 `SAFIRI_RECEIPT_FILE_DIR` 相同，文件 0600 |
 
-**收据文件不在数据库里。** 收据的照片和 PDF 存放在 `SAFIRI_RECEIPT_FILE_DIR`（镜像内 `/receipts`，compose 里是卷 `safiri-pg-receipts`；不用容器时默认项目下 `.local/receipt-files`），数据库的收据记录只保存文件键、类型和大小。`pg_dump` 不包含这些文件，请同时备份该目录（如 `tar czf receipts-$(date +%F).tgz -C /receipts .`），并与同一时间点的数据库备份一起恢复。只恢复数据库时记录仍在但下载返回 404；只恢复文件时，多出的文件不会被引用。
+**咨询锁规则。** 应用运行时持有存储锁（`STORE_LOCK_KEY`）。备份先取同一把锁：取不到说明应用（或导入、迁移、另一个备份）
+正在运行，备份拒绝执行；拿到锁后导出数据库并复制收据文件，期间没有任何写入，两者是同一个时间点。
+`--online` 跳过取锁：`pg_dump` 仍是一致快照，但收据文件在导出之后复制，中间新增或删除的文件可能对不上
+（清单会列出备份时被引用却不存在的文件）。恢复总是取锁（先停应用），目标库已有数据时拒绝，除非 `--force`；
+恢复用 `pg_restore --clean --if-exists --single-transaction`，按 dump 重建结构（`DROP TABLE` 不受审计表禁止删改的触发器影响）。
+收据目录非空时同样拒绝，`--force` 时已有文件保留、同名文件被替换。
+
+**恢复后自动校验**：按应用的方式打开存储（检查结构版本、取锁、加载全部行），然后确认审计 hash 链完整、
+各表行数和最后一个审计 hash 与清单一致、每个被引用的收据文件都能读出且 sha256 与记录一致。任何一项不符即报错退出。
+恢复前还会先校验备份里每个收据文件的 sha256，损坏的备份不会改动任何东西。
+
+- `SAFIRI_PG_DUMP` / `SAFIRI_PG_RESTORE` 可以换成别的命令（按空格切分），例如宿主机没有客户端时用
+  `docker exec -i -e PGPASSWORD -e PGUSER -e PGDATABASE <容器> pg_dump`（注意此时 `PGHOST`/`PGPORT` 也按容器内的地址传）。
+- 连接信息以 `PG*` 环境变量传给子进程，不出现在命令行（`ps` 看不到密码）；错误信息里的连接串和密码会被抹掉。
+- JSON 文件和 Postgres 之间不能直接交叉恢复：恢复到同类存储后，用 `db:import` 把 JSON 导入空的 Postgres。
+- 托管服务的时间点恢复（PITR）同样适用，但收据目录要另外按同一时间点备份。
+
+**实测（2026-12-05）**：
+
+- JSON 文件：示例数据 → 备份 → 删除数据文件和收据目录 → 恢复 → 校验通过，数据文件和每个收据文件逐字节相同
+  （`tests/backup.test.ts` 在临时目录里自动执行同一循环，并覆盖“目标已有数据拒绝”“备份被篡改拒绝且不改动”）。
+- Postgres（compose，postgres:17-alpine + 本镜像的 `ops/backup.mjs`，pg_dump 17.12）：`app-postgres` 运行时备份被拒绝（咨询锁）；
+  停应用后 `sample` 服务写入示例数据（3,234 行、1,206 条审计、19 个收据文件）→ 备份 → `docker compose down -v`
+  删除数据库卷和收据卷 → 重新 `migrate` 得到空库 → 恢复，自动校验通过；启动 `app-postgres`，财务用户登录后下载一张收据，
+  sha256 与备份清单一致；报表接口在恢复后的库上与同一种子写入 JSON 文件时的数字完全相同。
 
 ## 8. 单实例限制
 

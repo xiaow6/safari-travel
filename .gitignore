@@ -13,6 +13,9 @@ next-env.d.ts
 
 # Local app state, agent sessions and generated documents
 .local/
+# Backups (npm run backup) and the local HTTPS certificate (ops/https/make-cert.sh)
+/backups/
+/ops/https/certs/
 .gstack/
 /output/
 /tmp/

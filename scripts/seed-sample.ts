@@ -45,7 +45,6 @@
  * its own (a fresh SAFIRI_DATA_FILE or database), or take a backup first
  * (npm run backup) and restore it to remove the sample (npm run restore).
  */
-import { randomBytes } from "node:crypto";
 import { appendAudit, db } from "../lib/db/store";
 import type { CostCentre, Trip, User } from "../lib/db/schema";
 import { bootStore, shutdownStore } from "../lib/server/bootstrap";
@@ -647,7 +646,6 @@ async function main() {
   console.log("To remove the sample: it cannot be deleted in place (the audit log is append-only).");
   console.log("Restore the backup taken before seeding (npm run backup / npm run restore, docs/DATABASE.zh-CN.md),");
   console.log("or discard this store (its data file, or its database) if it was made for the sample.");
-  void randomBytes; // keep node:crypto import local to the sample script
 }
 
 if (/seed-sample\.(ts|js|mjs|cjs)$/.test(process.argv[1] ?? "")) {

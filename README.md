@@ -28,6 +28,10 @@ npm run demo
 npm run dev:demo
 ```
 
+示例数据：`npm run seed:sample` 在一个**还没有行程**的存储里生成一个明确标注的示例组织（“Kopano Logistics (SAMPLE DATA)”，`sampleData.sample = true`，邮箱都在 `@kopano-sample.example`）约 6 个月的历史：约 50 个行程覆盖三种审批路线、超标并说明理由、驳回和取消，以及处于各个复核状态的费用收据。数据全部通过真实的路由和流水线生成（JSON 文件和 Postgres 都可用，同一 `--seed` 结果相同）。审计日志只能追加，示例数据不能就地删除：请写进一个单独的存储，或先 `npm run backup`，用完 `npm run restore` 回去。
+
+备份与恢复：`npm run backup` / `npm run restore -- <目录>` 同时处理数据（JSON 文件或 Postgres）和收据文件目录，恢复后自动校验审计链和收据文件，见 `docs/DATABASE.zh-CN.md` 第 7 节。
+
 生产方式启动：`npm run build && npm start`。`npm start` 运行 standalone 服务，默认只监听 `127.0.0.1:3000`；需要其他地址或端口时用 `npm start -- --hostname 0.0.0.0 --port 3100`（对外监听必须配合 `SAFIRI_AUTH_MODE=required`），见 `docs/DEPLOY.zh-CN.md`。
 
 容器：`docker compose up --build`（JSON 文件，本机 127.0.0.1:3000）或 `--profile postgres`（见 `compose.yaml` 顶部）。若拉取基础镜像卡住并报 `error getting credentials`，是本机 Docker 凭据助手挂起而不是 Docker Hub 不可达；公共镜像不需要凭据，可临时换一个不含 `credsStore` 的 `DOCKER_CONFIG`，详见 `docs/DEPLOY.zh-CN.md`。

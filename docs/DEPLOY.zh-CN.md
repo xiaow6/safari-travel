@@ -53,9 +53,9 @@ npm start -- --port 3100 --hostname 0.0.0.0    # 监听所有网卡（必须配�
   不含 `credsStore` 的 `DOCKER_CONFIG` 目录构建。2026-12-04 用这种方式完成了 `docker compose --profile postgres`
   构建，并跑通 app-postgres + Postgres 17 + Mailpit（场景 03 共 7 封邮件、报表接口、容器内 `ops/create-admin.mjs`、重启后数据与发件状态保留）。
 - 请保留 `--init`（compose 中为 `init: true`），让 `docker stop` 的 SIGTERM 被正确转发和回收。
-- 镜像在 `/app/ops/` 带有两个运维命令 `create-admin.mjs` 和 `set-password.mjs`：
-  构建时用 esbuild 把 `scripts/*.ts` 打成独立的 ESM 文件（合计约 50 KB），
-  运行时不需要 `tsx`、TypeScript 源码或额外依赖。
+- 镜像在 `/app/ops/` 带有运维命令 `create-admin.mjs`、`set-password.mjs` 和 `backup.mjs`（备份/恢复，
+  见 `docs/DATABASE.zh-CN.md` 第 7 节）：构建时用 esbuild 把 `scripts/*.ts` 打成独立的 ESM 文件，
+  运行时不需要 `tsx`、TypeScript 源码或额外依赖。镜像另装了 `postgresql17-client`（`pg_dump`/`pg_restore`，约 10 MB）。
 
 ## 2. 首次部署：创建组织管理员 → 设置密码 → 以 required 模式启动
 
@@ -149,7 +149,8 @@ esbuild 打包后的 `ops/create-admin.mjs` 同样可用；链接设置密码后
   通过“写临时文件 + rename”原子替换，文件权限 0600。
 - 镜像中 `/data` 归 `node` 用户所有，权限 0700；请把持久卷挂到 `/data`。
   使用 bind mount 时，宿主目录需要对 uid 1000 可写。
-- 备份：停止容器后复制 `/data/safiri.json` 即可；运行中复制可能拿到旧快照，但不会是半截文件。
+- 备份：`node ops/backup.mjs backup --out <目录>`（不用容器时 `npm run backup`）把数据文件和收据目录一起保存并写清单，
+  恢复后自动校验，见 `docs/DATABASE.zh-CN.md` 第 7 节。只复制 `/data/safiri.json` 会漏掉收据文件。
 - 首次启动（或首次运行 `create-admin`）时文件不存在，会写入演示种子数据。
 
 ## 5. 健康检查
@@ -171,7 +172,7 @@ esbuild 打包后的 `ops/create-admin.mjs` 同样可用；链接设置密码后
 
 因此部署时必须：副本数固定为 1；滚动发布采用“先停旧、再起新”（Recreate），
 不要用会让新旧实例并存的策略；不要把同一个卷挂给两个容器。
-多副本需要等数据库改造完成（`compose.yaml` 中已预留注释掉的 Postgres 服务）。
+改用 Postgres（`compose.yaml` 的 `postgres` profile）后同样只能有一个应用实例：启动时的咨询锁会拒绝第二个，见 `docs/DATABASE.zh-CN.md`。
 
 ## 7. 为什么不要直接暴露到公网
 
@@ -182,7 +183,7 @@ esbuild 打包后的 `ops/create-admin.mjs` 同样可用；链接设置密码后
 - 业务数据仍是演示种子数据（演示用户、模拟库存和支付）。
 - 没有安全响应头配置和整体的 CSRF 评审。
 - `live` 模式下，已登录用户可以触发付费的模型调用。
-- 没有 TLS：镜像只提供 HTTP，证书由前置反向代理负责；登录 Cookie 带 `Secure`，必须经 HTTPS 访问。
+- 没有 TLS：镜像只提供 HTTP，证书由前置反向代理负责（第 9 节有一个本机可跑的示例）；登录 Cookie 带 `Secure`，必须经 HTTPS 访问。
 
 在这些完成并评审之前，只在本机、VPN 或带访问控制的反向代理之后使用此镜像。
 
@@ -197,3 +198,47 @@ esbuild 打包后的 `ops/create-admin.mjs` 同样可用；链接设置密码后
 
 工作流权限为 `contents: read`，固定 `SAFIRI_AI_MODE=demo`，不配置也不引用任何密钥；
 第三方 action 固定到提交 SHA。
+
+## 9. HTTPS 反向代理（compose profile `https`）
+
+用于在本机验证“TLS 终止在代理、应用只走 HTTP”的部署形态。证书由本机生成，不使用任何外部服务或真实域名。
+
+```bash
+sh ops/https/make-cert.sh                       # 本机 CA + localhost/127.0.0.1 证书，写入 ops/https/certs（已被 git/docker 忽略）
+docker compose --profile https build
+# 首次：在 app-https 自己的数据卷里创建管理员并设置密码（应用未运行时）
+docker compose --profile https run --rm --no-deps app-https \
+  node ops/create-admin.mjs --email you@example.org --org ORG-… --first-name … --last-name … --origin https://localhost:8443
+docker compose --profile https run --rm --no-deps app-https node ops/set-password.mjs you@example.org
+docker compose --profile https up -d proxy      # 只起 proxy 和它依赖的 app-https
+curl --cacert ops/https/certs/ca.crt https://localhost:8443/api/health
+```
+
+（新 JSON 数据卷第一次启动时写入演示种子，组织 ID 可用
+`docker compose --profile https run --rm --no-deps app-https node -e 'console.log(JSON.parse(require("fs").readFileSync("/data/safiri.json","utf8")).organizations.map(o=>o.id))'` 查看。
+不要写成 `docker compose --profile https up`：那样还会启动没有 profile 的默认 `app`（3000 端口的演示登录副本）。）
+
+组成：
+
+- `proxy`：`nginx:1.27-alpine`，只发布 `127.0.0.1:8443`，配置在 `ops/https/nginx.conf`：TLS 1.2/1.3、HTTP/2、
+  `client_max_body_size 6m`（收据上传上限 5 MB）、短期 HSTS，`X-Forwarded-For` 用 `$proxy_add_x_forwarded_for`
+  在客户端发来的值后**追加**真实连接地址，`X-Forwarded-Proto https`。上游地址每次请求经 Docker DNS 解析，
+  应用容器重建（新 IP）后代理不会持续 502。
+- `app-https`：同一镜像，`SAFIRI_AUTH_MODE=required`、`SAFIRI_PUBLIC_URL=https://localhost:8443`、
+  `SAFIRI_TRUSTED_PROXY_HOPS=1`，数据卷 `safiri-https-data` / `safiri-https-receipts` 与其它服务分开，不发布端口。
+
+`SAFIRI_TRUSTED_PROXY_HOPS=1` 的含义：登录限流的客户端键取 `X-Forwarded-For` 的最后一项，也就是这一层代理追加的地址；
+客户端自己写在前面的值不会被采用。代理前面再有一层你运营的负载均衡/CDN 时设 2；没有代理时不要让客户端直连应用端口。
+
+**实测（2026-12-05，Docker Desktop，nginx 1.27 + 本镜像）：**
+
+- `curl --cacert ca.crt` 校验证书通过（HTTP/2）；直接用明文 HTTP 访问 8443 返回 400。
+- 经代理登录 200，`Set-Cookie: safiri_session=…; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200; Secure`，
+  `/api/auth/me` 带 Cookie 返回该管理员。镜像是生产构建，`Secure` 本来就始终存在；“仅因 `SAFIRI_PUBLIC_URL`
+  为 https 而加 `Secure`”这条分支（开发模式）由 `tests/auth.test.ts` 覆盖，没有在容器里单独验证。
+- 限流：宿主机连续 30 次失败登录（每次不同的账号、每次伪造不同的 `X-Forwarded-For`）后第 31 次返回 429，
+  随后用正确密码加伪造的两段 `X-Forwarded-For` 仍是 429，说明键是代理追加的地址（宿主在 Docker 网络里的地址），伪造值无效；
+  另一个客户端（代理容器内，代理看到 127.0.0.1）失败登录 401、正确密码 200，即使它伪造成被封的宿主地址也不受影响。
+- `docker compose up -d --force-recreate app-https` 后代理无需重启，健康检查恢复 200。
+- 用后已删除容器、卷、网络、镜像和本机证书。
+
