@@ -14,6 +14,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { appendAudit, db } from "../db/store";
 import { getRuntimeMode } from "../server/config";
+import { consentCurrent, consentEnforced, maskDocumentNumber, PROFILE_NOTICE, writeBackFromCollection } from "../profile";
 import type {
   CollectionSession,
   PassportFields,
@@ -101,6 +102,10 @@ export function sessionContext(token: string) {
     },
     orgName: org?.name,
     organizerName: organizer ? `${organizer.firstName} ${organizer.lastName}` : undefined,
+    // Submitting stores the details in the traveller's own profile: with real
+    // sign-in the page must show this notice and send acceptNotice: version.
+    privacyNotice: PROFILE_NOTICE,
+    consentRequired: consentEnforced() && !consentCurrent(traveller.profile),
   };
 }
 
@@ -152,20 +157,34 @@ export async function runOcr(
   return { ok: true, extracted, source, simulated, notice: simulated ? DEMO_OCR_NOTICE : undefined };
 }
 
-/** Traveller confirms the (possibly edited) fields → persist to their profile. */
+/**
+ * Traveller confirms the (possibly edited) fields → written to their own
+ * profile (lib/profile: validated, protected fields encrypted, audited), when
+ * the link belongs to an active person of the trip's organisation. With real
+ * sign-in the current privacy notice must be accepted (`acceptNotice`), and
+ * the plaintext document number and date of birth are then removed from the
+ * collection record, which keeps only a masked number.
+ * Must run inside db.tx: a refused profile write (ProfileError) rolls back.
+ */
 export function submitSession(
   token: string,
   fields: PassportFields,
-  extras: { dietary?: string; seatPreference?: CollectionSession["seatPreference"] },
+  extras: { dietary?: string; seatPreference?: CollectionSession["seatPreference"]; acceptNotice?: unknown },
 ): { ok: boolean; error?: string } {
   const session = getSession(token);
   if (!session) return { ok: false, error: "session_not_found" };
   const traveller = db.state.users.find((u) => u.id === session.travellerId);
-  if (!traveller) return { ok: false, error: "traveller_not_found" };
+  const trip = db.state.trips.find((t) => t.id === session.tripId);
+  if (!traveller || !trip) return { ok: false, error: "traveller_not_found" };
+  if (!writeBackFromCollection(trip, traveller, fields, extras.acceptNotice)) return { ok: false, error: "traveller_not_found" };
 
-  // Mock "encryption": stash the confirmed fields as the passport blob.
-  traveller.passportEnc = `enc:${Buffer.from(JSON.stringify(fields)).toString("base64")}`;
-  session.extracted = fields;
+  if (getAuthModeRequired()) {
+    const { passportNumber, dateOfBirth: _dob, sex: _sex, ...rest } = fields;
+    session.extracted = { ...rest, ...(passportNumber ? { passportNumber: maskDocumentNumber(passportNumber.replace(/-/g, "").slice(-4)) } : {}) };
+  } else {
+    // Demonstration fixture values (labelled DEMO-…), kept for the presentation.
+    session.extracted = fields;
+  }
   session.dietary = extras.dietary;
   session.seatPreference = extras.seatPreference;
   session.status = "collected";
@@ -187,6 +206,8 @@ export function submitSession(
   });
   return { ok: true };
 }
+
+const getAuthModeRequired = () => consentEnforced();
 
 /* ---------------------------------------------------------------- */
 /* OCR backends                                                      */

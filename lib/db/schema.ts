@@ -162,6 +162,51 @@ export interface User {
   salaryBand?: string;
   /** Set by an administrator: no sign-in, no new approvals; history is kept. */
   deactivatedAt?: string;
+  /**
+   * Traveller profile (lib/profile). Read and written only through
+   * lib/profile: protected fields hold AES-256-GCM envelopes, never plaintext.
+   */
+  profile?: TravellerProfile;
+}
+
+/** Envelope "sfe1.<keyId>.<iv>.<ciphertext>.<tag>" (lib/profile/crypto.ts). */
+export type EncryptedField = string;
+
+export type TravelDocumentType = "passport" | "national-id";
+export type SeatPreference = "window" | "aisle" | "no-preference";
+export type MealPreference = "none" | "vegetarian" | "vegan" | "halal" | "kosher" | "gluten-free" | "diabetic" | "other";
+
+export interface TravellerProfile {
+  /** Names exactly as printed on the travel document. */
+  legalGivenNames?: string;
+  legalSurname?: string;
+  document?: {
+    type: TravelDocumentType;
+    /** Issuing country, ISO 3166-1 alpha-3. */
+    country: string;
+    /** YYYY-MM-DD */
+    expiresOn: string;
+    /** Protected. */
+    numberEnc: EncryptedField;
+    /** Last four characters, kept in clear for the masked display only. */
+    numberLast4: string;
+  };
+  /** Protected: YYYY-MM-DD. */
+  dateOfBirthEnc?: EncryptedField;
+  /** ISO 3166-1 alpha-3. */
+  nationality?: string;
+  /** E.164, e.g. +27821234567. */
+  mobile?: string;
+  /** Protected: JSON { name, relationship, phone }. */
+  emergencyContactEnc?: EncryptedField;
+  seatPreference?: SeatPreference;
+  mealPreference?: MealPreference;
+  /** Airline IATA code → membership number. */
+  frequentFlyer?: Array<{ airline: string; number: string }>;
+  /** Privacy notice the person accepted before protected fields were stored. */
+  consent?: { noticeVersion: string; acceptedAt: string; withdrawnAt?: string };
+  protectedErasedAt?: string;
+  updatedAt?: string;
 }
 
 export interface CostCentre {
