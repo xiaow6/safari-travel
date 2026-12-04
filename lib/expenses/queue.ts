@@ -14,6 +14,7 @@ import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
 import { effectiveRuleSettings } from "./config";
 import { EXPENSE_RULES, RULES_VERSION } from "./rules";
 import type { InvoiceDetails, ReceiptReview, RuleContext, RuleHit, RuleSetting, SuggestedAction } from "./types";
+import { DEFAULT_WORKING_DAY, workingHoursBetween } from "../org/working-time";
 
 /** Same as syncExpenseTotal in lib/pipeline/demo.ts: personal receipts are excluded. */
 export function syncExpenseTotal(trip: Trip) {
@@ -32,6 +33,8 @@ export function evaluateRules(receipt: Receipt, ctx: RuleContext, settings: Reco
   for (const rule of EXPENSE_RULES) {
     const setting = settings[rule.id];
     if (!setting?.enabled) continue;
+    // Allowance lines (per diem, mileage) have no receipt: receipt rules do not apply.
+    if (receipt.allowance && rule.appliesTo !== "all") continue;
     evaluated.push(rule.id);
     const found = rule.evaluate(receipt, ctx, setting.params);
     if (found) hits.push({ ruleId: rule.id, title: rule.title, severity: rule.severity, action: rule.action, ...found });
@@ -46,13 +49,22 @@ export function suggestionFor(hits: RuleHit[]): SuggestedAction {
   return "approve";
 }
 
+/** Every line of a claim: receipts and allowance lines. */
 export const claimReceipts = (tripId: string) => db.state.receipts.filter((receipt) => receipt.tripId === tripId);
 
 function claimContext(trip: Trip): RuleContext {
   const source = trip.sourceTripId ? db.state.trips.find((candidate) => candidate.id === trip.sourceTripId) : undefined;
   const created = Date.parse(trip.createdAt);
   const submittedAt = getRuntimeMode().mode === "demo" ? getDemoNow() : new Date(Number.isFinite(created) ? created : Date.now());
-  return { trip, claimReceipts: claimReceipts(trip.id), sourceBookings: source?.bookings ?? [], submittedAt };
+  const lines = claimReceipts(trip.id);
+  return {
+    trip,
+    claimReceipts: lines.filter((line) => !line.allowance),
+    allowances: lines.filter((line) => !!line.allowance),
+    sourceBookings: source?.bookings ?? [],
+    ...(source ? { sourceTravellerCount: source.travellerIds.length } : {}),
+    submittedAt,
+  };
 }
 
 function addVatClaim(trip: Trip, receipt: Receipt) {
@@ -84,7 +96,7 @@ export function screenClaim(trip: Trip, actorId: string): { pending: string[]; a
   const settings = effectiveRuleSettings(trip.orgId);
   const pending: string[] = [];
   const autoApproved: string[] = [];
-  for (const receipt of ctx.claimReceipts) {
+  for (const receipt of claimReceipts(trip.id)) {
     if (receipt.review) continue;
     const { hits, evaluated } = evaluateRules(receipt, ctx, settings);
     const review: ReceiptReview = {
@@ -238,44 +250,67 @@ export function assertClaimReviewed(trip: Trip) {
   }
 }
 
+export interface RecheckReason {
+  /** Short key for history and audit, e.g. "duplicate-removed". */
+  key: string;
+  /** Completes "Passed automatically after …" and "… : N rules match", e.g. "its duplicate was removed". */
+  after: string;
+}
+
 /**
- * After a receipt leaves the claim, receipts flagged only as its duplicate
- * may no longer be. Re-evaluates every undecided receipt with a duplicate
- * hit: a pending one with no hits left passes automatically (with its VAT
- * claim); one awaiting the employee keeps waiting with updated hits.
- * Must run inside db.tx.
+ * Something else on the claim changed (a receipt removed, a per diem added or
+ * removed): re-evaluate the undecided receipts whose result for `ruleId`
+ * changes. Must run inside db.tx.
+ * - gains the hit: an auto-approved receipt goes to pending (VAT claim
+ *   withdrawn); an open one gets the new hit;
+ * - loses the hit: a pending receipt that had only that rule's hit passes
+ *   automatically (with its VAT claim); otherwise the hits are updated and it
+ *   stays where it is, so finance keeps the decisions it is owed.
  */
-export function recheckDuplicates(trip: Trip, actorId: string): string[] {
+export function recheckRule(trip: Trip, actorId: string, ruleId: string, reason: RecheckReason): string[] {
   const ctx = claimContext(trip);
   const settings = effectiveRuleSettings(trip.orgId);
   const changed: string[] = [];
   for (const receipt of ctx.claimReceipts) {
     const review = receipt.review;
-    if (!review || !OPEN_STATES.has(review.state) || !review.hits.some((hit) => hit.ruleId === "duplicate")) continue;
+    if (!review || !["pending", "awaiting-employee", "auto-approved"].includes(review.state)) continue;
+    const had = review.hits.some((hit) => hit.ruleId === ruleId);
+    const onlyThatRule = review.hits.every((hit) => hit.ruleId === ruleId);
     const { hits, evaluated } = evaluateRules(receipt, ctx, settings);
-    if (hits.some((hit) => hit.ruleId === "duplicate")) continue;
+    const has = hits.some((hit) => hit.ruleId === ruleId);
+    if (had === has) continue;
     review.hits = hits;
     review.rulesEvaluated = evaluated;
     review.suggestedAction = suggestionFor(hits);
-    if (review.state === "pending" && hits.length === 0) {
+    const matching = `${hits.length} rule${hits.length === 1 ? "" : "s"} match${hits.length === 1 ? "es" : ""}: ${hits.map((hit) => hit.ruleId).join(", ") || "none"}`;
+    if (has && review.state === "auto-approved") {
+      review.state = "pending";
+      receipt.status = "flag";
+      dropVatClaim(receipt);
+      review.basis = `Sent to finance after ${reason.after}: ${matching}.`;
+    } else if (!has && review.state === "pending" && hits.length === 0 && onlyThatRule) {
       review.state = "auto-approved";
-      review.basis = `Passed automatically after its duplicate was removed: none of the ${evaluated.length} enabled rules (${RULES_VERSION}) match now.`;
+      review.basis = `Passed automatically after ${reason.after}: none of the ${evaluated.length} enabled rules (${RULES_VERSION}) match now.`;
       receipt.status = review.matchStatus === "flag" ? "auto" : review.matchStatus;
       addVatClaim(trip, receipt);
     } else {
-      review.basis = `Its duplicate was removed; ${hits.length} rule${hits.length === 1 ? "" : "s"} still match${hits.length === 1 ? "es" : ""}: ${hits.map((hit) => hit.ruleId).join(", ") || "none"}.`;
+      review.basis = `Checked again after ${reason.after}; ${matching}.`;
     }
-    review.history.push({ action: "rechecked:duplicate-removed", by: actorId, at: now() });
+    review.history.push({ action: `rechecked:${reason.key}`, by: actorId, at: now() });
     changed.push(receipt.id);
   }
   if (changed.length) {
     appendAudit({
       orgId: trip.orgId, actorId, actorKind: "ai", action: "expense:rechecked", subjectKind: "trip", subjectId: trip.id,
-      payload: { reason: "duplicate-removed", receipts: changed },
+      payload: { reason: reason.key, rule: ruleId, receipts: changed },
     });
   }
   return changed;
 }
+
+/** After a receipt leaves or changes: receipts flagged only as its duplicate may now pass. */
+export const recheckDuplicates = (trip: Trip, actorId: string) =>
+  recheckRule(trip, actorId, "duplicate", { key: "duplicate-removed", after: "its duplicate was removed" });
 
 export type QueueGroup = "pending" | "awaitingEmployee" | "autoApproved" | "handled";
 const GROUP_OF: Record<string, QueueGroup> = {
@@ -289,11 +324,27 @@ function nameOf(orgId: string | undefined, userId: string | null | undefined): s
   return user ? `${user.firstName} ${user.lastName}` : null;
 }
 
-/** API view of one queue item. Names are given beside ids so lists need no further lookups. */
-export function queueItem(receipt: Receipt) {
+const OPENING_ACTIONS = /^(screened:pending|request-info|employee-response|edited|rechecked:)/;
+
+/** When the item entered its current open state (pending or awaiting the employee). */
+function openedAt(receipt: Receipt): string | null {
+  const review = receipt.review;
+  if (!review || !OPEN_STATES.has(review.state)) return null;
+  const entry = [...review.history].reverse().find((item) => OPENING_ACTIONS.test(item.action));
+  return entry?.at ?? review.history[0]?.at ?? null;
+}
+
+/**
+ * API view of one queue item. Names are given beside ids so lists need no
+ * further lookups. For sorting: amountAtStakeZar (what approving pays out)
+ * and ageWorkingHours (working hours in the current open state, on the
+ * organisation's working day; null once decided).
+ */
+export function queueItem(receipt: Receipt, at: Date = new Date()) {
   const trip = db.state.trips.find((candidate) => candidate.id === receipt.tripId);
   const orgId = trip?.orgId;
   const review = receipt.review;
+  const opened = openedAt(receipt);
   const infoRequest = review?.infoRequest
     ? {
       ...review.infoRequest,
@@ -314,6 +365,11 @@ export function queueItem(receipt: Receipt) {
     category: receipt.category,
     source: receipt.source ?? null,
     hasFile: !!receipt.file,
+    allowance: receipt.allowance ?? null,
+    amountAtStakeZar: receipt.amountZar,
+    vatAtStakeZar: receipt.vatZar,
+    openedAt: opened,
+    ageWorkingHours: opened ? workingHoursBetween(new Date(opened), at, workingDayOf(orgId)) : null,
     state: stateOf(receipt),
     suggestedAction: review?.suggestedAction ?? null,
     hits: review?.hits ?? [],
@@ -323,9 +379,15 @@ export function queueItem(receipt: Receipt) {
   };
 }
 
-export function groupQueue(receipts: Receipt[]) {
+/** The organisation's working day (approval settings), else 08:00–17:00. */
+function workingDayOf(orgId: string | undefined) {
+  const sla = orgId ? db.state.organizations.find((org) => org.id === orgId)?.approvalSla : undefined;
+  return sla ? { startHour: sla.dayStartHour, endHour: sla.dayEndHour } : DEFAULT_WORKING_DAY;
+}
+
+export function groupQueue(receipts: Receipt[], at: Date = new Date()) {
   const groups: Record<QueueGroup, ReturnType<typeof queueItem>[]> = { pending: [], awaitingEmployee: [], autoApproved: [], handled: [] };
-  for (const receipt of receipts) groups[GROUP_OF[stateOf(receipt)]].push(queueItem(receipt));
+  for (const receipt of receipts) groups[GROUP_OF[stateOf(receipt)]].push(queueItem(receipt, at));
   return {
     groups,
     counts: { pending: groups.pending.length, awaitingEmployee: groups.awaitingEmployee.length, autoApproved: groups.autoApproved.length, handled: groups.handled.length },

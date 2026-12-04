@@ -9,7 +9,7 @@ import type { ExpenseRule, RuleContext } from "../lib/expenses/types";
 import { randText } from "../lib/expenses/types";
 import {
   bookingMismatch, dailyLimit, duplicate, EXPENSE_RULES, foreignCurrency, lateSubmission, missingReceipt,
-  personalKeyword, taxInvoice, unmatched, weekendHoliday,
+  perDiemMeals, personalKeyword, taxInvoice, unmatched, weekendHoliday,
 } from "../lib/expenses/rules";
 import { saHolidayName, saPublicHolidays } from "../lib/expenses/holidays";
 import { evaluateRules, suggestionFor } from "../lib/expenses/queue";
@@ -34,9 +34,9 @@ const run = (rule: ExpenseRule, subject: Receipt, context = ctx(subject), params
   rule.evaluate(subject, context, { ...rule.defaults, ...params });
 
 describe("rule catalogue", () => {
-  it("has ten rules with unique ids, a title, description, severity, suggested action and a source", () => {
-    assert.equal(EXPENSE_RULES.length, 10);
-    assert.equal(new Set(EXPENSE_RULES.map((rule) => rule.id)).size, 10);
+  it("has eleven rules with unique ids, a title, description, severity, suggested action and a source", () => {
+    assert.equal(EXPENSE_RULES.length, 11);
+    assert.equal(new Set(EXPENSE_RULES.map((rule) => rule.id)).size, 11);
     for (const rule of EXPENSE_RULES) {
       assert.ok(rule.title && rule.description && rule.source, rule.id);
       assert.ok(["high", "medium", "low"].includes(rule.severity), rule.id);
@@ -137,15 +137,62 @@ describe("each rule", () => {
     assert.equal(run(personalKeyword, receipt({ vendor: "Spar groceries" }), undefined, { keywords: ["wine"] }), null);
   });
 
-  it("booking-mismatch: same supplier and kind as a booked leg, amount outside tolerance", () => {
-    const sourceBookings = [{ kind: "flight", vendor: "FlySafair", amountZar: 12420, vatZar: 0, metadata: {} }] as RuleContext["sourceBookings"];
-    const flight = receipt({ vendor: "FlySafair · FA213", category: "flight", amountZar: 1480 });
-    assert.equal(run(bookingMismatch, flight, ctx(flight, { sourceBookings }))!.message.includes(randText(12420)), true);
-    const close = receipt({ vendor: "FlySafair · FA213", category: "flight", amountZar: 12_900 });
-    assert.equal(run(bookingMismatch, close, ctx(close, { sourceBookings })), null, "within 5%");
-    assert.equal(run(bookingMismatch, flight), null, "no booking to compare with");
+  it("per-diem-meals: a meals receipt on a day the claim pays a per diem for", () => {
+    const perDiem = receipt({
+      vendor: "Per diem · domestic · 1 day", category: "meals", vatZar: 0, source: "allowance", invoice: undefined,
+      allowance: { kind: "per-diem", region: "domestic", days: [{ date: "2026-09-08", rateZar: 500, effectiveFrom: "2026-01-01" }] },
+    });
+    const lunch = receipt();
+    const hit = run(perDiemMeals, lunch, ctx(lunch, { allowances: [perDiem] }));
+    assert.ok(hit);
+    assert.match(hit.message, /per diem of R 500[,.]00 for 2026-09-08/);
+    assert.equal(run(perDiemMeals, receipt({ date: "2026-09-09" }), ctx(lunch, { allowances: [perDiem] })), null, "another day");
+    assert.equal(run(perDiemMeals, receipt({ category: "ground" }), ctx(lunch, { allowances: [perDiem] })), null, "not meals");
+    assert.equal(run(perDiemMeals, lunch, ctx(lunch, { allowances: [{ ...perDiem, resolution: "personal" }] })), null, "a per diem marked personal");
+    assert.equal(run(perDiemMeals, lunch), null, "no per diem on the claim");
+  });
+
+  it("booking-mismatch: compares like with like, using the guided scenario's booking", () => {
+    // Scenario 03 as booked: one FlySafair return (FA213 out, FA216 back) for five travellers,
+    // R 12,420; Radisson Red V&A, three rooms for two nights, R 16,080.
+    const guided = [
+      {
+        kind: "flight", vendor: "FlySafair", amountZar: 12420, vatZar: 0,
+        metadata: { pax: 5, flightCode: "FA213", roundTrip: true, segments: [{ flightCode: "FA213", pax: 5 }, { flightCode: "FA216", pax: 5 }] },
+      },
+      { kind: "hotel", vendor: "Radisson Red V&A", amountZar: 16080, vatZar: 0, metadata: { rooms: 3, nights: 2 } },
+    ] as RuleContext["sourceBookings"];
+    const check = (fields: Partial<Receipt>) => {
+      const subject = receipt({ category: "flight", ...fields });
+      return run(bookingMismatch, subject, ctx(subject, { sourceBookings: guided, sourceTravellerCount: 5 }));
+    };
+    // The QA defect: one traveller's outbound fare against the whole group's return.
+    assert.equal(check({ vendor: "FlySafair · FA213", amountZar: 1480 }), null, "one flight of the return, below one traveller's R 2,484 share");
+    assert.equal(check({ vendor: "FlySafair · FA216", amountZar: 1242 }), null);
+    assert.equal(check({ vendor: "FlySafair", amountZar: 2484 }), null, "one traveller's whole return");
+    assert.equal(check({ vendor: "FlySafair", amountZar: 12420 }), null, "one person paid for the group");
+    assert.equal(check({ vendor: "FlySafair · FA218", amountZar: 1480 }), null, "a flight that is not part of the booking cannot be attributed");
+    const over = check({ vendor: "FlySafair · FA213", amountZar: 3000 });
+    assert.ok(over, "one flight costing more than the traveller's whole return share");
+    assert.equal(over.message.includes(randText(2484)), true, over.message);
+    assert.equal(over.message.includes(`${randText(12420)} for 5 travellers`), true, over.message);
+    assert.ok(check({ vendor: "FlySafair", amountZar: 2000 }), "a whole-return receipt 19% below the share");
+    assert.equal(check({ vendor: "FlySafair", amountZar: 2580 }), null, "within 5% of the share");
+    // Hotel: per room for the stay; a receipt may cover fewer nights.
+    assert.equal(check({ vendor: "Radisson Red V&A", category: "hotel", amountZar: 5360 }), null, "one room for both nights");
+    assert.equal(check({ vendor: "Radisson Red V&A", category: "hotel", amountZar: 2680 }), null, "one room for one night");
+    assert.ok(check({ vendor: "Radisson Red V&A", category: "hotel", amountZar: 8000 }), "more than one room's share");
+    // Unknown number of travellers on a group leg: no guess.
+    const group = [{ kind: "flight", vendor: "FlySafair", amountZar: 12420, vatZar: 0, metadata: {} }] as RuleContext["sourceBookings"];
+    const unknown = receipt({ vendor: "FlySafair", category: "flight", amountZar: 1480 });
+    assert.equal(run(bookingMismatch, unknown, ctx(unknown, { sourceBookings: group, sourceTravellerCount: 5 })), null);
+    // A single traveller's booking compares with the whole leg.
+    const solo = [{ kind: "flight", vendor: "FlySafair", amountZar: 2480, vatZar: 0, metadata: { flightCode: "FA213" } }] as RuleContext["sourceBookings"];
+    const soloReceipt = receipt({ vendor: "FlySafair · FA213", category: "flight", amountZar: 1480 });
+    assert.ok(run(bookingMismatch, soloReceipt, ctx(soloReceipt, { sourceBookings: solo, sourceTravellerCount: 1 })));
+    assert.equal(run(bookingMismatch, soloReceipt), null, "no booking to compare with");
     const otherAirline = receipt({ vendor: "Airlink", category: "flight", amountZar: 1480 });
-    assert.equal(run(bookingMismatch, otherAirline, ctx(otherAirline, { sourceBookings })), null);
+    assert.equal(run(bookingMismatch, otherAirline, ctx(otherAirline, { sourceBookings: guided, sourceTravellerCount: 5 })), null);
   });
 
   it("late-submission: days after the trip ended against the deadline", () => {

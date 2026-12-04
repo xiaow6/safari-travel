@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { appendAudit, db, newId } from "../db/store";
 import type { Receipt, Trip } from "../db/schema";
 import { getDemoNow, getRuntimeMode } from "../server/config";
-import { dropVatClaim, QueueError, recheckDuplicates, screenClaim, syncExpenseTotal } from "./queue";
+import { dropVatClaim, QueueError, recheckDuplicates, recheckRule, screenClaim, syncExpenseTotal } from "./queue";
 import type { AllowedContentType, InvoiceDetails, ReceiptFileMeta } from "./types";
 
 export type { ReceiptFileMeta };
@@ -58,18 +58,18 @@ export class EntryError extends Error {
 
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f]/;
-const text = (value: unknown, max: number) => typeof value === "string" && value.trim().length > 0 && value.length <= max && !CONTROL.test(value);
+export const text = (value: unknown, max: number) => typeof value === "string" && value.trim().length > 0 && value.length <= max && !CONTROL.test(value);
 const cents = (value: number) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
 const money = (value: unknown) => typeof value === "number" && Number.isFinite(value) && cents(value);
-const round2 = (value: number) => Math.round(value * 100) / 100;
+export const round2 = (value: number) => Math.round(value * 100) / 100;
 
 /** Business "today" (fixed in the demonstration). */
-function today(): string {
+export function today(): string {
   const now = getRuntimeMode().mode === "demo" ? getDemoNow() : new Date();
   return now.toISOString().slice(0, 10);
 }
 
-function validDate(value: unknown): value is string {
+export function validDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
@@ -202,7 +202,7 @@ export function publicReceipt(receipt: Receipt) {
   return { ...rest, file: fileView(file), ...(file ? { fileUrl: `/api/expenses/receipts/${encodeURIComponent(receipt.id)}/file` } : {}) };
 }
 
-function auditSummary(receipt: Receipt) {
+export function auditSummary(receipt: Receipt) {
   return {
     tripId: receipt.tripId, vendor: receipt.vendor, date: receipt.date, amountZar: receipt.amountZar,
     currency: receipt.currency ?? "ZAR", category: receipt.category, vatZar: receipt.vatZar,
@@ -225,7 +225,7 @@ function apply(receipt: Receipt, fields: ReceiptFields) {
 }
 
 /** Screen again from scratch: earlier hits and suggestions no longer apply. */
-function rescreen(trip: Trip, receipt: Receipt, actorId: string) {
+export function rescreen(trip: Trip, receipt: Receipt, actorId: string) {
   const history = receipt.review?.history ?? [];
   delete receipt.review;
   // Manual entries have no card feed to match against; "auto" = not matched, not flagged.
@@ -293,20 +293,26 @@ export function editReceipt(trip: Trip, receipt: Receipt, fields: ReceiptFields,
   return dropped;
 }
 
-/** Returns the storage key of the receipt's document, to delete after commit. */
-export function removeReceipt(trip: Trip, receipt: Receipt, actorId: string): string | null {
+/** Returns the storage key of the receipt's document (to delete after commit) and the receipts rechecked. */
+export function removeReceipt(trip: Trip, receipt: Receipt, actorId: string): { key: string | null; rechecked: string[] } {
   assertReceiptEditable(trip, receipt);
   dropVatClaim(receipt);
   db.state.receipts = db.state.receipts.filter((candidate) => candidate.id !== receipt.id);
-  // A receipt flagged only as this one's duplicate may now pass.
-  const rechecked = recheckDuplicates(trip, actorId);
+  // A receipt flagged only as this one's duplicate may now pass; meals on the
+  // days of a removed per diem are no longer covered by it.
+  const rechecked = [
+    ...recheckDuplicates(trip, actorId),
+    ...(receipt.allowance?.kind === "per-diem"
+      ? recheckRule(trip, actorId, "per-diem-meals", { key: "per-diem-removed", after: "the per diem for that day was removed" })
+      : []),
+  ];
   syncExpenseTotal(trip);
   trip.updatedAt = nowIso();
   appendAudit({
     orgId: trip.orgId, actorId, actorKind: "human", action: "expense:receipt:remove", subjectKind: "receipt", subjectId: receipt.id,
     payload: { ...auditSummary(receipt), rechecked },
   });
-  return receipt.file?.key ?? null;
+  return { key: receipt.file?.key ?? null, rechecked };
 }
 
 export { QueueError };

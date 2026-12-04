@@ -13,6 +13,7 @@ export const lateSubmission: ExpenseRule = {
   params: { maxDaysAfterTrip: { type: "number", min: 0, max: 3650 } },
   defaults: { maxDaysAfterTrip: 30 },
   source: "Company expense policy: claims are submitted within the organisation's deadline.",
+  appliesTo: "all",
   evaluate(_receipt, ctx, params) {
     const end = Date.parse(ctx.trip.endDate || ctx.trip.startDate);
     if (!Number.isFinite(end)) return null;

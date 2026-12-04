@@ -8,7 +8,8 @@
  */
 
 import type { PolicyOutcome, PolicyRuleId, PolicyRuleResult } from "../policy/rules";
-import type { ExpenseRulesConfig, InvoiceDetails, ReceiptFileMeta, ReceiptReview } from "../expenses/types";
+import type { AllowanceDetails, AllowanceSettings, ExpenseRulesConfig, InvoiceDetails, ReceiptFileMeta, ReceiptReview } from "../expenses/types";
+import type { ApprovalSlaSettings } from "../org/types";
 
 export type Tier = 1 | 2 | 3 | 4 | 5;
 export type Role =
@@ -29,6 +30,10 @@ export interface Organization {
   approvalPolicy?: OrgApprovalPolicy;
   /** Expense audit rule settings (lib/expenses/config.ts). Missing means rule defaults. */
   expenseRules?: ExpenseRulesConfig;
+  /** Per diem and mileage rates (lib/expenses/allowances.ts). Missing means none configured. */
+  allowances?: AllowanceSettings;
+  /** How long an approval may wait, in working hours (lib/org/approval-sla.ts). Missing means no due time. */
+  approvalSla?: ApprovalSlaSettings;
   /** Nightly hotel caps by city and season (lib/policy/hotel-caps.ts). Missing means no caps. */
   hotelCaps?: HotelCapPolicy;
   /** Destinations that are blocked, need extra approval or carry an advisory (Navan R13). Missing means none. */
@@ -517,8 +522,10 @@ export interface Receipt {
   invoice?: InvoiceDetails;
   /** Expense rule review (lib/expenses/queue.ts). */
   review?: ReceiptReview;
-  /** "manual" for receipts typed in by a person (lib/expenses/entry.ts); absent for generated sample data. */
-  source?: "manual";
+  /** "manual": typed in by a person (lib/expenses/entry.ts); "allowance": a per diem or mileage line without a receipt (lib/expenses/allowances.ts); absent for generated sample data. */
+  source?: "manual" | "allowance";
+  /** For source "allowance": how the amount was computed. */
+  allowance?: AllowanceDetails;
   /** Amount on the document in its own currency; amountZar is what the claim pays. */
   amountOriginal?: number;
   /** Attached receipt document (lib/expenses/storage.ts). */

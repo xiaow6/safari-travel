@@ -14,17 +14,18 @@ import { bookingMismatch } from "./booking-mismatch";
 import { lateSubmission } from "./late-submission";
 import { foreignCurrency } from "./foreign-currency";
 import { unmatched } from "./unmatched";
+import { perDiemMeals } from "./per-diem-meals";
 
-export const RULES_VERSION = "expense-rules-v1";
+export const RULES_VERSION = "expense-rules-v2";
 
 export const EXPENSE_RULES: readonly ExpenseRule[] = [
   missingReceipt, taxInvoice, duplicate, weekendHoliday, dailyLimit,
-  personalKeyword, bookingMismatch, lateSubmission, foreignCurrency, unmatched,
+  personalKeyword, bookingMismatch, lateSubmission, foreignCurrency, unmatched, perDiemMeals,
 ];
 
 export const ruleById = (id: string) => EXPENSE_RULES.find((rule) => rule.id === id);
 
 export {
   missingReceipt, taxInvoice, duplicate, weekendHoliday, dailyLimit,
-  personalKeyword, bookingMismatch, lateSubmission, foreignCurrency, unmatched,
+  personalKeyword, bookingMismatch, lateSubmission, foreignCurrency, unmatched, perDiemMeals,
 };
