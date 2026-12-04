@@ -1,4 +1,4 @@
-import { expect, people, signIn, test } from "./auth-fixtures";
+import { expect, fillLogin, people, signIn, test } from "./auth-fixtures";
 
 /**
  * A fellow traveller (listed on someone else's trip, not its owner, approver,
@@ -81,4 +81,65 @@ test("a fellow traveller signs in and sees the itinerary without amounts", async
   // The owner still sees the amounts.
   const owner = await (await page.request.get(`/api/trips/${tripId}`)).json();
   expect(owner.trip.totalZar).toBe(owned.bookings.reduce((sum, leg) => sum + leg.amountZar, 0));
+});
+
+const RAND = /R\s?\d[\d\s,  ]*\d{3}(?!\d)|ZAR|\bR\s?\d+\b/;
+
+test("a fellow traveller's Home, My Trips and trip page show no rand amount, even once it is booked and paid", async ({ page, signInAs, newVisitor }) => {
+  // A brand-new colleague with no trips of their own, so any amount on their
+  // pages could only come from the trip they travel on.
+  const { employee } = people();
+  await signIn(page, "admin");
+  const stamp = `${Date.now()}`;
+  const created = await page.request.post("/api/admin/users", {
+    data: { email: `e2e.fellow.${stamp}@sb.co.za`, firstName: "Ayanda", lastName: `Fellow${stamp.slice(-5)}`, role: "employee", department: "Operations", costCentreId: "CC-OPS-FACILITIES-2026" },
+  });
+  expect(created.status()).toBe(201);
+  const fellow = (await created.json()).user as { id: string; email: string; firstName: string; lastName: string };
+  const invite = await page.request.post(`/api/admin/users/${fellow.id}/invite`, { data: {} });
+  const token = (await invite.json()).path.split("#token=")[1] as string;
+  const password = `Fellow-${stamp}-${Math.random().toString(36).slice(2)}`;
+  const visitor = await newVisitor();
+  expect((await visitor.request.post("/api/auth/set-password", { data: { token, password } })).status()).toBe(200);
+
+  // The employee's trip lists the colleague as a traveller (the Hub cannot pick
+  // travellers yet, so this one step uses the API); the manager approves by click.
+  const owner = await signInAs("employee");
+  const started = await owner.request.post("/api/trips/start", {
+    data: {
+      prompt: "Client workshop in Cape Town",
+      tripSeed: { travellerIds: [employee.id, fellow.id], origin: "JNB", destination: "Cape Town", startDate: "2026-10-13", endDate: "2026-10-15" },
+    },
+  });
+  expect(started.status()).toBe(200);
+  const tripId = (await started.json()).trip.id as string;
+  const manager = await signInAs("manager");
+  await manager.goto(`/#trip/${tripId}`);
+  await manager.getByTestId("approval-sheet").getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(manager.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
+  expect((await (await owner.request.get(`/api/trips/${tripId}`)).json()).trip.paymentRecord?.chargedZar).toBeGreaterThan(0);
+
+  // The fellow traveller signs in through the login page.
+  await fillLogin(visitor, fellow.email, password);
+  await expect(visitor.getByTestId("signed-in-user")).toContainText(`${fellow.firstName} ${fellow.lastName}`);
+
+  const main = visitor.getByRole("main");
+  // Home: their next trip is this one, itinerary only.
+  await expect(visitor.getByTestId("home-next-trip")).toContainText("Cape Town");
+  expect(await visitor.locator("body").innerText()).not.toMatch(RAND);
+
+  await visitor.getByRole("button", { name: "My Trips", exact: true }).click();
+  await expect(main.getByRole("button", { name: `Open Cape Town ${tripId}` })).toBeVisible();
+  expect(await visitor.locator("body").innerText()).not.toMatch(RAND);
+
+  await main.getByRole("button", { name: `Open Cape Town ${tripId}` }).click();
+  await expect(visitor).toHaveURL(new RegExp(`#trip/${tripId}$`));
+  await expect(visitor.getByText("Cape Town").first()).toBeVisible();
+  expect(await visitor.locator("body").innerText()).not.toMatch(RAND);
+
+  for (const item of ["Approvals", "Expenses"]) {
+    await visitor.getByRole("button", { name: item, exact: true }).click();
+    await expect(visitor.getByRole("heading", { level: 1 }).first()).toBeVisible();
+    expect(await visitor.locator("body").innerText(), item).not.toMatch(/R\s?\d[\d\s,  ]*\d{3}(?!\d)/);
+  }
 });
