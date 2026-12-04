@@ -253,6 +253,54 @@ describe("login, sessions and logout", () => {
     assert.equal((await login("USR-mandla")).status, 200, "other accounts are unaffected");
   });
 
+  it("behind a TLS proxy the cookie is Secure whenever SAFIRI_PUBLIC_URL is https", async () => {
+    const saved = process.env.SAFIRI_PUBLIC_URL;
+    try {
+      process.env.SAFIRI_PUBLIC_URL = "https://safiri.example.com";
+      // The app itself sees plain http from the proxy; the public address decides.
+      const secure = await login("USR-sipho");
+      assert.match(secure.setCookie ?? "", /; HttpOnly; SameSite=Lax; Max-Age=43200; Secure$/);
+      const cleared = await logoutRoute.POST(request({}, { cookie: secure.cookie }));
+      assert.match(cleared.headers.get("set-cookie") ?? "", /Max-Age=0; Secure$/, "the clearing cookie matches, or browsers keep the old one");
+      await read(cleared);
+      process.env.SAFIRI_PUBLIC_URL = "http://127.0.0.1:3000";
+      assert.doesNotMatch((await login("USR-sipho")).setCookie ?? "", /Secure/, "plain http address outside production");
+      process.env.SAFIRI_PUBLIC_URL = "not a url";
+      assert.equal((await login("USR-sipho")).status, 200, "an invalid address never breaks sign-in");
+    } finally {
+      if (saved === undefined) delete process.env.SAFIRI_PUBLIC_URL;
+      else process.env.SAFIRI_PUBLIC_URL = saved;
+    }
+  });
+
+  it("the per-client limit keys on the address our proxy wrote, not on what the client put in X-Forwarded-For", async () => {
+    const attempt = (forwardedFor: string, n: number) => loginRoute.POST(request(
+      { email: `nobody-${n}@example.invalid`, password: "definitely-not-it-123" },
+      { headers: { "x-forwarded-for": forwardedFor } },
+    ));
+    // A new forged first entry every time; the proxy-appended last entry is the same client.
+    for (let n = 0; n < limiter.MAX_FAILURES_PER_CLIENT; n++) {
+      assert.equal((await read(await attempt(`198.51.100.${n}, 203.0.113.7`, n))).status, 401);
+    }
+    assert.equal((await read(await attempt("192.0.2.99, 203.0.113.7", 999))).status, 429, "rotating the forged entry does not escape the limit");
+    assert.equal((await read(await attempt("203.0.113.7, 203.0.113.8", 1000))).status, 401, "another client is unaffected");
+
+    const saved = process.env.SAFIRI_TRUSTED_PROXY_HOPS;
+    try {
+      const req = (value: string) => new Request("http://safiri.test/api", { headers: { "x-forwarded-for": value } });
+      assert.equal(limiter.clientKeyFor(req("1.1.1.1, 2.2.2.2, 3.3.3.3")), "3.3.3.3", "default: one reverse proxy");
+      process.env.SAFIRI_TRUSTED_PROXY_HOPS = "2";
+      assert.equal(limiter.clientKeyFor(req("1.1.1.1, 2.2.2.2, 3.3.3.3")), "2.2.2.2", "CDN in front of the proxy");
+      assert.equal(limiter.clientKeyFor(req("2.2.2.2")), "2.2.2.2", "fewer entries than hops");
+      assert.equal(limiter.clientKeyFor(new Request("http://safiri.test/api")), "local");
+      process.env.SAFIRI_TRUSTED_PROXY_HOPS = "zero";
+      assert.throws(() => limiter.clientKeyFor(req("1.1.1.1")), /SAFIRI_TRUSTED_PROXY_HOPS/);
+    } finally {
+      if (saved === undefined) delete process.env.SAFIRI_TRUSTED_PROXY_HOPS;
+      else process.env.SAFIRI_TRUSTED_PROXY_HOPS = saved;
+    }
+  });
+
   it("an expired session is rejected", async () => {
     const { cookie } = await login("USR-sipho");
     assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie })))).status, 200);
