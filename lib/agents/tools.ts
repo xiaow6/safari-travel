@@ -18,6 +18,10 @@ import { ApprovalRoutingError } from "../org/approval-policy";
 import { getInventoryProvider, type CabinClass, type FlightOffer, type HotelOffer } from "../providers";
 import { checkOutAfter } from "../providers/demo/inventory";
 import { reserveBookings, settleTripPayment } from "../providers/fulfilment";
+import { recordIssuedOffers } from "../providers/issued";
+import { legFromFlightOffer, legFromHotelOffer } from "../providers/offer-legs";
+import { evaluateCart, TIER_CAP_ZAR as TIER_CAP, type PolicyContext, type PolicyEvaluation, type PolicyItem, type PolicyOutcome } from "../policy/rules";
+import { evaluateOfferForTrip, itemFromFlightOffer, itemFromHotelOffer, itemFromLeg, otherLegsFor, policyContextFor } from "../policy/trip";
 import { sumZar, vatForBookingLeg } from "../tax/vat";
 import { businessNowMs, isoDate } from "../travel/time";
 import type {
@@ -172,6 +176,18 @@ const lookupCostCentre: ToolDef = {
   },
 };
 
+/** Trip a tool call is about: the run's trip, or an explicit tripId argument. */
+function tripFor(args: Record<string, unknown>, ctx: ToolContext | undefined): Trip | undefined {
+  const id = ctx?.tripId ?? (typeof args.tripId === "string" ? args.tripId : undefined);
+  return id ? db.state.trips.find((t) => t.id === id) : undefined;
+}
+
+/** Policy context for a search: the trip's traveller, else an explicit travellerId. */
+function searchPolicyContext(args: Record<string, unknown>, trip: Trip | undefined): PolicyContext | undefined {
+  if (trip) return policyContextFor(trip.ownerId, trip.costCentreId);
+  return typeof args.travellerId === "string" ? policyContextFor(args.travellerId, typeof args.costCentreId === "string" ? args.costCentreId : undefined) : undefined;
+}
+
 /* ============================================================ */
 /* Travel inventory tools                                        */
 /* ============================================================ */
@@ -197,12 +213,13 @@ const searchFlights: ToolDef = {
             description: "Cabin class.",
             default: "eco",
           },
+          travellerId: { type: "string", description: "Traveller whose policy each fare is checked against, when there is no trip context." },
         },
         required: ["from", "to", "date"],
       },
     },
   },
-  handler: async (args) => {
+  handler: async (args, ctx) => {
     const pax = Math.max(1, Number(args.paxCount ?? 1));
     if (typeof args.date !== "string" || !args.date) return { error: "date_required" };
     const { offers } = await getInventoryProvider().searchFlights({
@@ -213,7 +230,14 @@ const searchFlights: ToolDef = {
       departureDate: isoDate(args.date, "date"),
       ...(typeof args.returnDate === "string" && args.returnDate ? { returnDate: isoDate(args.returnDate, "returnDate") } : {}),
     });
-    return { count: offers.length, fares: offers };
+    const trip = tripFor(args, ctx);
+    const policyCtx = searchPolicyContext(args, trip);
+    const fares = offers.map((offer) => ({
+      ...offer,
+      policy: policyCtx ? evaluateOfferForTrip(itemFromFlightOffer(offer), otherLegsFor(trip, "flight", { from: offer.from, to: offer.to }), policyCtx) : null,
+    }));
+    if (trip) recordIssuedOffers(trip, "flight", offers);
+    return { count: fares.length, fares };
   },
 };
 
@@ -231,12 +255,13 @@ const searchHotels: ToolDef = {
           checkOut: { type: "string", description: "Check-out date, YYYY-MM-DD (usually trip.endDate). Defaults to checkIn + nights." },
           nights: { type: "integer", description: "Number of nights; only used when checkOut is omitted.", default: 1 },
           rooms: { type: "integer", description: "Number of rooms.", default: 1 },
+          travellerId: { type: "string", description: "Traveller whose policy each hotel is checked against, when there is no trip context." },
         },
         required: ["city", "checkIn"],
       },
     },
   },
-  handler: async (args) => {
+  handler: async (args, ctx) => {
     if (typeof args.checkIn !== "string" || !args.checkIn) return { error: "checkIn_required" };
     const checkIn = isoDate(args.checkIn, "checkIn");
     const checkOut = typeof args.checkOut === "string" && args.checkOut
@@ -248,7 +273,14 @@ const searchHotels: ToolDef = {
       checkOut,
       rooms: Math.max(1, Number(args.rooms ?? 1)),
     });
-    return { count: offers.length, hotels: offers };
+    const trip = tripFor(args, ctx);
+    const policyCtx = searchPolicyContext(args, trip);
+    const hotels = offers.map((offer) => ({
+      ...offer,
+      policy: policyCtx ? evaluateOfferForTrip(itemFromHotelOffer(offer), otherLegsFor(trip, "hotel"), policyCtx) : null,
+    }));
+    if (trip) recordIssuedOffers(trip, "hotel", offers);
+    return { count: hotels.length, hotels };
   },
 };
 
@@ -256,57 +288,65 @@ const searchHotels: ToolDef = {
 /* Policy + approval tools                                       */
 /* ============================================================ */
 
+/** Legacy verdict names kept for existing callers (runner self-service check, stage prompts). */
+const legacyVerdict: Record<PolicyOutcome, "pass" | "warn" | "fail"> = { within: "pass", "approval-required": "warn", over: "fail" };
+
+/**
+ * evaluate_policy — the trip's cart against the shared rule set in
+ * lib/policy/rules.ts, the same rules each search option is labelled with.
+ * With a trip (run context or tripId) the cart legs are judged; without one, a
+ * single flight described by cabin / sectorMinutes and the total.
+ */
 const evaluatePolicy: ToolDef = {
   schema: {
     type: "function",
     function: {
       name: "evaluate_policy",
       description:
-        "Run the travel policy against a draft trip. Returns one verdict per rule (pass | warn | fail) plus the routing recommendation.",
+        "Run the travel policy against a draft trip. Returns one result per rule (outcome within | over | approval-required, overByZar, message), the overall outcome, legacy pass/warn/fail verdicts and the routing recommendation.",
       parameters: {
         type: "object",
         properties: {
           travellerId: { type: "string" },
-          totalZar: { type: "number" },
+          totalZar: { type: "number", description: "Cart total; ignored when the trip's cart is known." },
           costCentreId: { type: "string" },
           cabin: { type: "string", enum: ["eco", "premium-eco", "biz"], default: "eco" },
           sectorMinutes: { type: "number", description: "Longest leg duration in minutes." },
           paxCount: { type: "integer", default: 1 },
+          tripId: { type: "string", description: "Trip whose cart to evaluate; defaults to the run's trip." },
         },
         required: ["travellerId", "totalZar", "costCentreId"],
       },
     },
   },
-  handler: (args) => {
+  handler: (args, ctx) => {
     const traveller = db.state.users.find((u) => u.id === String(args.travellerId));
     const cc = db.state.costCentres.find((c) => c.id === String(args.costCentreId));
-    const total = Number(args.totalZar ?? 0);
-    const cabin = String(args.cabin ?? "eco");
-    const sector = Number(args.sectorMinutes ?? 0);
     const pax = Math.max(1, Number(args.paxCount ?? 1));
     if (!traveller || !cc) return { error: "unknown_traveller_or_cc" };
+    const policyCtx = policyContextFor(traveller.id, cc.id)!;
 
-    const tierCap: Record<number, number> = { 1: 12000, 2: 18000, 3: 35000, 4: 100000, 5: Infinity };
-    const cap = tierCap[traveller.tier];
-    const overCap = total > cap;
-    const classAllowed =
-      cabin === "eco" ||
-      (cabin === "premium-eco" && traveller.tier >= 2 && sector >= 120) ||
-      (cabin === "biz" && traveller.tier >= 3 && sector >= 240);
-    const budgetOk = total <= cc.budgetZarFy - cc.spentZarFy;
+    const trip = tripFor(args, ctx);
+    const quoted = trip?.bookings.filter((b) => b.kind === "flight" || b.kind === "hotel") ?? [];
+    let evaluation: PolicyEvaluation;
+    let total: number;
+    if (trip && quoted.length) {
+      // Same items and total as submission (lib/policy/justification.ts).
+      const items = trip.bookings.map(itemFromLeg);
+      total = items.reduce((sum, item) => sum + item.amountZar, 0);
+      evaluation = evaluateCart(items, policyCtx, total);
+    } else {
+      total = Number(args.totalZar ?? 0);
+      const flight: PolicyItem = { kind: "flight", vendor: "the selected carrier", amountZar: total, cabin: String(args.cabin ?? "eco"), durationMinutes: Number(args.sectorMinutes ?? 0) };
+      evaluation = evaluateCart([flight], policyCtx, total);
+    }
+
+    const rules = evaluation.results.map((r) => ({ id: r.ruleId, verdict: legacyVerdict[r.outcome], reason: r.message, ...(r.itemIndex !== undefined ? { itemIndex: r.itemIndex } : {}) }));
+    const exceptions = evaluation.results.filter((r) => r.outcome !== "within").length;
+    const cap = TIER_CAP[traveller.tier] ?? 0;
     const group = pax >= 3;
-
-    const rules = [
-      { id: "R01-budget", verdict: budgetOk ? "pass" : "fail" as const, reason: budgetOk ? "Within cost-centre budget" : "Cost centre would go over budget" },
-      { id: "R02-tier-cap", verdict: overCap ? "fail" : "pass" as const, reason: overCap ? `Over Tier ${traveller.tier} cap (R ${cap})` : "Within tier cap" },
-      { id: "R03-class", verdict: classAllowed ? "pass" : "fail" as const, reason: classAllowed ? "Cabin class allowed for tier+sector" : "Cabin class not allowed for tier" },
-      { id: "R04-bee", verdict: "pass" as const, reason: "BEE-preferred carrier selected" },
-      { id: "R05-vat", verdict: "pass" as const, reason: "VAT-recoverable amounts identified" },
-    ];
-
-    const fails = rules.filter((r) => r.verdict === "fail").length;
     const route =
-      fails > 0 || overCap
+      exceptions > 0 || total > cap
         ? group
           ? "FLOW-group"
           : traveller.tier >= 3
@@ -316,7 +356,14 @@ const evaluatePolicy: ToolDef = {
           ? "FLOW-self-cap"
           : "FLOW-manager";
 
-    return { rules, overallVerdict: fails === 0 ? "pass" : "warn", routeFlowId: route };
+    return {
+      outcome: evaluation.outcome,
+      results: evaluation.results,
+      totalZar: total,
+      rules,
+      overallVerdict: evaluation.outcome === "within" ? "pass" : "warn",
+      routeFlowId: route,
+    };
   },
 };
 
@@ -641,71 +688,12 @@ const proposeCart: ToolDef = {
     for (const offerId of flightIds as string[]) {
       const found = await resolve(offerId, "flight");
       if ("error" in found) return found;
-      const f = found.offer;
-      const metadata = {
-        flightCode: f.flightCode,
-        from: f.from,
-        to: f.to,
-        date: f.departureDate,
-        depTime: f.depTime,
-        arrTime: f.arrTime,
-        arrivalDate: f.arrivalDate,
-        departureAt: f.departureAt,
-        arrivalAt: f.arrivalAt,
-        departureTimeZone: f.departureTimeZone,
-        arrivalTimeZone: f.arrivalTimeZone,
-        cabin: f.classCabin,
-        class: f.classCabin,
-        pax: f.passengers,
-        durationMinutes: f.durationMinutes,
-        arrivalDayOffset: f.arrivalDayOffset,
-        bee: f.bbeeLevel,
-        simulated: f.source === "demo",
-      };
-      const vat = vatForBookingLeg({ kind: "flight", amountZar: f.totalForPaxZar, metadata }, ctxVat);
-      bookings.push({
-        kind: "flight",
-        vendor: f.carrier,
-        amountZar: f.totalForPaxZar,
-        vatZar: vat.vatZar,
-        vatCategory: vat.category,
-        status: "draft",
-        offerId: f.offerId,
-        quotedAt: f.quotedAt,
-        quoteExpiresAt: f.quoteExpiresAt,
-        source: f.source,
-        metadata,
-      });
+      bookings.push(legFromFlightOffer(found.offer, ctxVat));
     }
     if (typeof hotelId === "string") {
       const found = await resolve(hotelId, "hotel");
       if ("error" in found) return found;
-      const h = found.offer;
-      const metadata = {
-        area: h.area,
-        city: h.city,
-        rooms: h.rooms,
-        nights: h.nights,
-        checkIn: h.checkIn,
-        checkOut: h.checkOut,
-        timeZone: h.timeZone,
-        rating: h.rating,
-        simulated: h.source === "demo",
-      };
-      const vat = vatForBookingLeg({ kind: "hotel", amountZar: h.totalForStayZar, metadata }, ctxVat);
-      bookings.push({
-        kind: "hotel",
-        vendor: h.name,
-        amountZar: h.totalForStayZar,
-        vatZar: vat.vatZar,
-        vatCategory: vat.category,
-        status: "draft",
-        offerId: h.offerId,
-        quotedAt: h.quotedAt,
-        quoteExpiresAt: h.quoteExpiresAt,
-        source: h.source,
-        metadata,
-      });
+      bookings.push(legFromHotelOffer(found.offer, ctxVat));
     }
     // Legs search cannot quote (ground, visa) stay as they were.
     bookings.push(...trip.bookings.filter((b) => b.kind !== "flight" && b.kind !== "hotel"));

@@ -1,7 +1,15 @@
 /**
  * POST /api/trips/start
  * Body: { prompt: string, actorId?: string, pipeline?: "booking" | "expense",
- *         tripSeed?: Partial<Trip> }
+ *         tripSeed?: Partial<Trip>, justification?: string }
+ *
+ * Required sign-in mode: cart legs in tripSeed.bookings are validated and then
+ * discarded; the plan stage builds the cart from server-issued offers, so no
+ * price the browser sent reaches the approver. Demo mode (DEMO ONLY) keeps
+ * scenario seed bookings as they are.
+ *
+ * `justification`: the traveller's reason when the cart is outside policy
+ * (lib/policy/justification.ts); stored on the trip and in the audit log.
  *
  * Starts a fresh Trip, runs Stage 1 (PLAN for booking / MATCH for expense)
  * via the pipeline runner. Returns the full Trip including the first
@@ -19,6 +27,7 @@ import { startTrip } from "@/lib/pipeline/runner";
 import type { Trip } from "@/lib/db/schema";
 import { ContractViolationError } from "@/lib/pipeline/contract-check";
 import { ApprovalRoutingError } from "@/lib/org/approval-policy";
+import { cleanJustification, evaluateTripPolicy, recordJustification } from "@/lib/policy";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -32,6 +41,7 @@ export async function POST(req: Request) {
     actorId?: string;
     pipeline?: "booking" | "expense";
     tripSeed?: Record<string, unknown>;
+    justification?: string;
     deterministic?: boolean;
     strict?: boolean;
   } | null;
@@ -46,19 +56,24 @@ export async function POST(req: Request) {
     return json({ error: "tripSeed must be an object" }, 400);
   }
   try {
-    const trip = await db.tx<Trip | Response>(() => {
+    const trip = await db.tx<Trip | Response>(async () => {
       // Required mode: only whitelisted, ownership-checked seed fields reach the runner.
       const tripSeed = actor.required
         ? sanitiseTripSeed(actor.user, body.pipeline ?? "booking", body.tripSeed)
         : body.tripSeed;
       if (tripSeed instanceof Response) return tripSeed;
-      return startTrip(body.prompt!.trim(), {
+      // Required mode: prices come only from the server's own quotes.
+      if (actor.required && tripSeed) delete (tripSeed as { bookings?: unknown }).bookings;
+      const trip = await startTrip(body.prompt!.trim(), {
         initiatorId: actorIdFor(actor, body.actorId),
         pipeline: body.pipeline,
         tripSeed: tripSeed as never,
         deterministic: body.deterministic,
         strict: body.strict,
       });
+      const reason = cleanJustification(body.justification);
+      if (reason) recordJustification(trip, reason, trip.ownerId, evaluateTripPolicy(trip));
+      return trip;
     });
     if (trip instanceof Response) return trip;
     return json({ trip });
