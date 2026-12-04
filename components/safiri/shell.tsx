@@ -40,6 +40,8 @@ export const Shell = ({
         { id: "approvals", icon: "shield", label: "Approvals" },
         { id: "expenses", icon: "receipt", label: "Expenses" },
         ...(!sessionRequired || user?.role === "finance" || user?.role === "admin" ? [{ id: "expense-review", icon: "flag", label: "Expense review" }] : []),
+        // Administrators find Reports under Administration; finance and the demo here.
+        ...(!sessionRequired || user?.role === "finance" ? [{ id: "reports", icon: "chart", label: "Reports" }] : []),
       ],
     },
     ...(sessionRequired && user?.role === "admin" ? [{
@@ -49,8 +51,11 @@ export const Shell = ({
         { id: "admin-users", icon: "users", label: "Users" },
         { heading: "Policy" },
         { id: "admin-policy", icon: "workflow", label: "Approval policy" },
+        { id: "admin-hotel-caps", icon: "hotel", label: "Hotel caps" },
         { id: "admin-expense-rules", icon: "sliders", label: "Expense rules" },
-        { heading: "Messages" },
+        { heading: "Reports" },
+        { id: "reports", icon: "chart", label: "Reports" },
+        { heading: "Settings" },
         { id: "admin-notifications", icon: "mail", label: "Notifications" },
       ],
     }] : []),

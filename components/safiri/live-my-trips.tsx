@@ -97,6 +97,9 @@ export const LiveMyTrips = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id: strin
                           <Chip tone={group.tone} dot={key === "active" || key === "pending"}>
                             {key === "confirmed" ? "Confirmed" : stageLabel(trip)}
                           </Chip>
+                          {!isTravellerView(trip) && (trip as { submissionHold?: { code?: string } }).submissionHold?.code === "policy_justification_required" && trip.stage === "plan" && (
+                            <Chip tone="rose">Needs a policy reason</Chip>
+                          )}
                           {isTravellerView(trip) ? <span className="list-row-amount list-row-amount--none">Itinerary only</span> : <span className="list-row-amount"><Rand amount={trip.totalZar}/></span>}
                           <Icon name="chevron" size={14} color="var(--text-3)"/>
                         </div>

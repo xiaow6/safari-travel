@@ -23,6 +23,7 @@ import { currentReviewer } from "@/lib/travel/workflow-display";
 import { TIER_CAP_ZAR } from "@/lib/policy/rules";
 import { useAuth } from "./auth-context";
 import { PlanOffers } from "./plan-offers";
+import { CATEGORY_LABELS, ReceiptEntryPanel, ReceiptRowExtras } from "./receipt-entry";
 import {
   MIN_REASON_CHARS, PolicyChip, PolicyResults, QuoteNote, durationText, earliestQuoteExpiry, latestCartPolicy,
   offerPolicies, quoteClock, quoteState, useBusinessNow, type PolicyEvaluation, type PolicyJustification,
@@ -113,18 +114,27 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: Vie
   const searched = offerPolicies(trip);
   const legPolicy = (leg: any): PolicyEvaluation | undefined =>
     (leg.offerId && (chosen.get(leg.offerId) ?? searched.get(leg.offerId))) || chosen.get(legKey(leg));
-  const legPolicies = (trip.bookings ?? []).map(legPolicy);
+  // Results the server stored with a hold name the cart item they concern.
+  const heldFor = (i: number): PolicyEvaluation | undefined => {
+    const own = (trip.submissionHold?.results ?? []).filter((r) => r.itemIndex === i && r.outcome !== "within");
+    if (!own.length) return undefined;
+    return { outcome: own.some((r) => r.outcome === "over") ? "over" : "approval-required", results: own };
+  };
+  const legPolicies = (trip.bookings ?? []).map((leg, i) => legPolicy(leg) ?? heldFor(i));
   const knownExceptions = legPolicies.flatMap((p) => p?.results.filter((r) => r.outcome !== "within") ?? []);
-  const gateResults = policyGate?.policy?.results?.filter((r) => r.outcome !== "within") ?? [];
-  // A reason is needed when an option in the cart is outside policy, or the server said so.
-  const needsReason = Boolean(policyGate) || legPolicies.some((p) => p && p.outcome !== "within");
+  // The server holds an over-policy cart at plan until a reason is given.
+  const hold = trip.submissionHold?.code === "policy_justification_required" ? trip.submissionHold : null;
+  const minChars = typeof hold?.minChars === "number" && hold.minChars > 0 ? hold.minChars : MIN_REASON_CHARS;
+  const gateResults = (policyGate?.policy?.results ?? hold?.results ?? []).filter((r) => r.outcome !== "within");
+  // A reason is needed when the server holds the trip or refused it, or an option in the cart is outside policy.
+  const needsReason = Boolean(policyGate) || Boolean(hold) || legPolicies.some((p) => p && p.outcome !== "within");
   useEffect(() => { if (policyGate) reasonRef.current?.focus(); }, [policyGate]);
 
   const submit = (opKey: string, note?: string) => {
     if (opKey === "confirm-plan" && needsReason) {
       const text = reason.trim();
-      if ([...text].length < MIN_REASON_CHARS) {
-        setReasonError(`Write a reason of at least ${MIN_REASON_CHARS} characters. Your approver sees it with the policy results.`);
+      if ([...text].length < minChars) {
+        setReasonError(`Write a reason of at least ${minChars} characters. Your approver sees it with the policy results.`);
         reasonRef.current?.focus();
         return;
       }
@@ -345,7 +355,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: Vie
         <div className="policy-reason card" data-testid="policy-reason">
           <label htmlFor="policy-reason-input" className="policy-reason-label">Reason for going outside travel policy</label>
           <p className="policy-reason-help">
-            {policyGate
+            {policyGate || hold
               ? "This trip is outside travel policy, so it can only be submitted with a reason. Your approver sees it next to the policy results."
               : "An option in this cart is outside travel policy. Say why it is needed; your approver sees it next to the policy results."}
           </p>
@@ -365,7 +375,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: Vie
             aria-describedby="policy-reason-count"
           />
           <div className="policy-reason-foot">
-            <span id="policy-reason-count">{[...reason.trim()].length} / at least {MIN_REASON_CHARS} characters</span>
+            <span id="policy-reason-count">{[...reason.trim()].length} / at least {minChars} characters</span>
             {reasonError && <span className="field-error" role="alert">{reasonError}</span>}
           </div>
         </div>
@@ -448,7 +458,11 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true 
   const quote = quoteState(earliestQuoteExpiry(trip.bookings ?? []), now);
   const quoteExpired = quote.kind === "expired";
 
-  const policy = latestCartPolicy(trip);
+  // Prefer the policy result stored when the trip was submitted; older trips
+  // fall back to the latest evaluate_policy tool result.
+  const atSubmission = trip.policyAtSubmission && Array.isArray(trip.policyAtSubmission.results) ? trip.policyAtSubmission : null;
+  const policy = atSubmission ? { outcome: atSubmission.outcome, results: atSubmission.results } : latestCartPolicy(trip);
+  const submittedCaps = atSubmission?.hotelCaps ?? null;
   const exceptions = policy?.results.filter((r) => r.outcome !== "within") ?? [];
   const reason: PolicyJustification | undefined = trip.policyJustification;
   const canRequote = quoteExpired && (!sessionRequired || isCurrentUser(trip.ownerId));
@@ -524,6 +538,16 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true 
             {policy && <span style={{marginLeft: 8}}>{policy.outcome === "within" ? <Chip tone="savanna" dot>All rules met</Chip> : <Chip tone={policy.outcome === "over" ? "rose" : "amber"} dot>{exceptions.length} exception{exceptions.length === 1 ? "" : "s"}</Chip>}</span>}
           </div>
           {policy ? <PolicyResults results={policy.results} label="Policy results for this trip"/> : <p className="approval-muted">No per-rule policy result was recorded for this request.</p>}
+          {atSubmission && (
+            <p className="approval-muted" data-testid="policy-at-submission">
+              Checked when the request was submitted, {fmtDate(atSubmission.at)}{(atSubmission.round ?? 1) > 1 ? ` (round ${atSubmission.round})` : ""}.
+              {submittedCaps
+                ? submittedCaps.defaultNightlyCapZar != null
+                  ? <> Hotel caps then in force: default <Rand amount={submittedCaps.defaultNightlyCapZar}/> a night{submittedCaps.cities?.length ? `, plus ${submittedCaps.cities.length} cit${submittedCaps.cities.length === 1 ? "y" : "ies"} with their own cap` : ""}.</>
+                  : submittedCaps.cities?.length ? <> Hotel caps then in force for {submittedCaps.cities.length} cit{submittedCaps.cities.length === 1 ? "y" : "ies"}.</> : null
+                : <> No hotel caps were set then.</>}
+            </p>
+          )}
         </div>
 
         {quoteExpired && (
@@ -1468,21 +1492,38 @@ const DistributionCardView_LEGACY = ({ trip, operations, onAdvance, pending }: V
 const useReceiptsForTrip = (tripId: string) => {
   const [receipts, setReceipts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [version, setVersion] = useState(0);
   useEffect(() => {
     let dead = false;
-    setLoading(true);
+    if (version === 0) setLoading(true);
     fetch(`/api/expenses?tripId=${tripId}`)
       .then((r) => r.json())
       .then((j) => !dead && setReceipts((j.receipts ?? []).filter((r: any) => r.tripId === tripId)))
       .catch(() => !dead && setReceipts([]))
       .finally(() => !dead && setLoading(false));
     return () => { dead = true; };
-  }, [tripId]);
-  return { receipts, loading };
+  }, [tripId, version]);
+  return { receipts, loading, reload: () => setVersion((n) => n + 1) };
+};
+
+/** After a receipt is added, changed or removed: reload the list and the trip total. */
+const refreshClaim = async (tripId: string, reload: () => void) => {
+  reload();
+  try {
+    const r = await fetch(`/api/trips/${encodeURIComponent(tripId)}`);
+    if (r.ok) {
+      const fresh = await r.json();
+      window.dispatchEvent(new CustomEvent("safiri:trip-updated", { detail: fresh.trip ?? fresh }));
+    }
+  } catch { /* the list is already reloading; the total follows on the next poll */ }
 };
 
 const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
-  const { receipts, loading } = useReceiptsForTrip(trip.id);
+  const { receipts, loading, reload } = useReceiptsForTrip(trip.id);
+  const [editing, setEditing] = useState(null);
+  const [closed, setClosed] = useState(null);
+  const changed = () => refreshClaim(trip.id, reload);
+  const rowClosed = (code, message) => { setClosed({ code, message }); setEditing(null); changed(); };
   const totalSpend = receipts.reduce((s, r) => s + (r.amountZar ?? 0), 0);
   const totalVat = receipts.reduce((s, r) => s + (r.vatZar ?? 0), 0);
   const flaggedCount = receipts.filter((r) => r.status === "flag").length;
@@ -1491,7 +1532,7 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
     <div>
       <div className="card card-shadow" style={{padding: 20}}>
         <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 14, flexWrap: "wrap"}}>
-          <div className="section-label">Sample receipts — expense matching</div>
+          <div className="section-label">Receipts — expense matching</div>
           <Chip>{receipts.length} receipts</Chip>
           {flaggedCount > 0 && <Chip tone="rose">{flaggedCount} flagged</Chip>}
           <div style={{flex: 1}}/>
@@ -1539,7 +1580,10 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
                 }}>
                   <div>
                     <div style={{color: "var(--text-strong)"}}>{r.vendor}</div>
-                    <div style={{fontSize: 10, color: "var(--text-3)"}}>{r.category}</div>
+                    <div style={{fontSize: 10, color: "var(--text-3)"}}>
+                      {CATEGORY_LABELS[r.category] ?? r.category}
+                      <ReceiptRowExtras trip={trip} receipt={r} onEdit={setEditing} onChanged={changed} onClosed={rowClosed}/>
+                    </div>
                   </div>
                   <span className="mono" style={{fontSize: 11, color: "var(--text-3)"}}>{r.date}</span>
                   <span className="mono tnum" style={{fontSize: 11, color: "var(--text-3)", textAlign: "right"}}>
@@ -1556,6 +1600,8 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
             })}
           </div>
         )}
+
+        <ReceiptEntryPanel trip={trip} editing={editing} onEdit={setEditing} onChanged={changed} closed={closed} setClosed={setClosed}/>
 
         <div style={{
           marginTop: 14, padding: "10px 12px",
@@ -1577,7 +1623,8 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
 /* ============================================================ */
 
 const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
-  const { receipts, loading } = useReceiptsForTrip(trip.id);
+  const { receipts, loading, reload } = useReceiptsForTrip(trip.id);
+  const [entryClosed, setEntryClosed] = useState(null);
   const [resolving, setResolving] = useState<string | null>(null);
   const [resolved, setResolved] = useState<Record<string, "business" | "personal">>({});
   const [resolveError, setResolveError] = useState<string | null>(null);
@@ -1690,6 +1737,9 @@ const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps)
             </div>
           </div>
         )}
+      </div>
+      <div className="card" style={{padding: "4px 20px 14px", marginTop: 12}}>
+        <ReceiptEntryPanel trip={trip} editing={null} onEdit={() => {}} onChanged={() => refreshClaim(trip.id, reload)} closed={entryClosed} setClosed={setEntryClosed}/>
       </div>
       <OperationsFooter trip={trip} operations={operations.filter((op) => op.key === "flag-business").map((op) => ({...op, label: "Continue to VAT summary"}))} onAdvance={onAdvance} pending={pending || Boolean(resolving) || !allResolved} hint={allResolved ? undefined : "Classify each flagged receipt to continue."}/>
     </div>
