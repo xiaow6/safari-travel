@@ -229,10 +229,15 @@ describe("reports summary: seeded reconciliation (required sign-in)", () => {
     assert.equal(r.spend.tripCount, 2);
     assert.equal(r.spend.legCount, 4);
     assert.deepEqual(r.spend.byMonth, [
-      { month: M2, amountZar: 7000, tripCount: 1, legCount: 2 },
-      { month: M1, amountZar: 38000, tripCount: 1, legCount: 2 },
-      { month: CUR, amountZar: 0, tripCount: 0, legCount: 0 },
+      // Month on month: M2 against the month before (R3, 1 000), then each against the one before.
+      { month: M2, amountZar: 7000, tripCount: 1, legCount: 2, previousMonth: reports.addMonths(M2, -1), changeZar: 6000, changeShare: 6 },
+      { month: M1, amountZar: 38000, tripCount: 1, legCount: 2, previousMonth: M2, changeZar: 31000, changeShare: 4.4286 },
+      { month: CUR, amountZar: 0, tripCount: 0, legCount: 0, previousMonth: M1, changeZar: -38000, changeShare: -1 },
     ]);
+    assert.deepEqual(r.spend.monthOnMonth, { month: CUR, previousMonth: M1, amountZar: 0, previousAmountZar: 38000, changeZar: -38000, changeShare: -1, partialMonth: true });
+    // Top lists over the same spend; R1 and R2 have one traveller each.
+    assert.deepEqual(r.top.travellers.map((t) => [t.userId, t.amountZar, t.tripCount]), [[EMP_A2, 38000, 1], [EMP_A1, 7000, 1]]);
+    assert.equal(r.top.routes.reduce((sum, route) => sum + route.amountZar, 0), 45000);
     assert.deepEqual(r.spend.byCostCentre.map((s) => [s.key, s.label, s.amountZar, s.tripCount, s.share]), [
       ["CC-A2", "ENG-200", 38000, 1, 0.8444],
       ["CC-A1", "SAL-100", 7000, 1, 0.1556],
@@ -259,7 +264,7 @@ describe("reports summary: seeded reconciliation (required sign-in)", () => {
     // Savings: R1 12 000 − 7 000; R2 over its 35 000 cap by 3 000. Approved: R1 0, R2 exceeded by 1 000.
     assert.deepEqual(r.savings.vsTripCap, {
       savedZar: 11000, tripsUnderCap: 1, overCapZar: 3000, tripsOverCap: 1, tripsWithoutCap: 0,
-      capSource: { recordedAtSubmission: 1, currentTier: 1 },
+      capSource: { recordedAtSubmission: 1, currentTier: 1 }, capAmountSource: { recorded: 0, codeConstant: 2 },
     });
     assert.deepEqual(r.savings.vsHotelCap, {
       basis: "hotel-caps-recorded-at-submission", savedZar: 0, legsUnderCap: 0, overCapZar: 1000, legsOverCap: 1, legsWithoutCap: 0, legsWithoutRecord: 1,

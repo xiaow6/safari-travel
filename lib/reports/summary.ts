@@ -34,6 +34,18 @@
  * - Claimable VAT: VAT on the counted legs whose category is deductible input
  *   tax (lib/tax/vat.ts), plus VAT on SARS-valid tax invoices of business
  *   expense receipts dated in the period. Reported separately and summed.
+ * - Month on month: each month's spend against the month before (the first
+ *   month against the month before the period).
+ * - Top travellers and routes: the same spend, a trip's amount split equally
+ *   between its travellers (remainder cents to the first listed); a route is
+ *   the trip's origin → destination as entered.
+ * - Approval time: approver decisions (`trip.approvals`, gates `approve` and
+ *   `finance-approve`, not automatic ones) decided in the period, measured
+ *   from when the decision was asked for: the latest submission
+ *   (`stage:plan:confirm` audit entry) or earlier decision of the trip,
+ *   whichever is later, before it. Share decided by the due time only for
+ *   decisions whose record carries `dueAt` (decision or gate); otherwise null
+ *   with the reason.
  */
 import type { DBState } from "../db/store";
 import type { BookingLeg, Trip, User } from "../db/schema";
@@ -108,6 +120,10 @@ export function defaultPeriod(now = Date.now()): ReportPeriod {
 /* ------------------------------ helpers ----------------------------- */
 
 const cents = (zar: number) => Math.round(zar * 100);
+/** Entries in each top list. */
+export const TOP_LIMIT = 10;
+/** Gates decided by an approver (self-confirm and the automatic policy pass are not approvals). */
+const APPROVER_STEPS = new Set(["approve", "finance-approve"]);
 const zar = (c: number) => c / 100;
 const ratio = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 10_000) / 10_000 : null);
 const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
@@ -132,11 +148,20 @@ export function legBbeeLevel(leg: BookingLeg): number | undefined {
   return finite(m.bee) ? m.bee : finite(m.bbeeLevel) ? m.bbeeLevel : undefined;
 }
 
-/** Tier recorded in the R02 result at submission ("… Tier 3 trip cap …"). */
-function recordedTier(trip: Trip): number | undefined {
-  const r02 = trip.policyAtSubmission?.results?.find((r) => r.ruleId === "R02-tier-cap");
+/**
+ * Tier and trip cap recorded at submission. Numeric fields first (`tier` /
+ * `capZar` on the R02 result, or `tier` / `tierCapZar` on the record, when
+ * the policy record carries them), else the tier named in the R02 message
+ * ("… Tier 3 trip cap …"); the cap is then the code constant for that tier.
+ */
+function recordedTierCap(trip: Trip): { tier?: number; capZar?: number } {
+  const record = trip.policyAtSubmission as (Trip["policyAtSubmission"] & { tier?: unknown; tierCapZar?: unknown }) | undefined;
+  const r02 = record?.results?.find((r) => r.ruleId === "R02-tier-cap") as ({ message?: string; tier?: unknown; capZar?: unknown }) | undefined;
+  const numericTier = [r02?.tier, record?.tier].find((t): t is number => Number.isInteger(t) && (t as number) >= 1 && (t as number) <= 5);
+  const numericCap = [r02?.capZar, record?.tierCapZar].find((c): c is number => typeof c === "number" && (Number.isFinite(c) || c === Infinity) && c >= 0);
+  if (numericTier !== undefined || numericCap !== undefined) return { tier: numericTier, capZar: numericCap };
   const match = r02?.message?.match(/\bTier (\d)\b/);
-  return match ? Number(match[1]) : undefined;
+  return match ? { tier: Number(match[1]) } : {};
 }
 
 /** Legs that count as spend: not cancelled, with a finite amount. */
@@ -184,7 +209,9 @@ export interface SummaryReport {
     totalZar: number;
     tripCount: number;
     legCount: number;
-    byMonth: Array<{ month: string; amountZar: number; tripCount: number; legCount: number }>;
+    byMonth: Array<{ month: string; amountZar: number; tripCount: number; legCount: number; previousMonth: string; changeZar: number; changeShare: number | null }>;
+    /** The period's last month against the month before; `partialMonth` when that month has not ended at generatedAt. */
+    monthOnMonth: { month: string; previousMonth: string; amountZar: number; previousAmountZar: number; changeZar: number; changeShare: number | null; partialMonth: boolean };
     byCostCentre: SplitRow[];
     byDepartment: SplitRow[];
     bySupplier: SplitRow[];
@@ -206,6 +233,8 @@ export interface SummaryReport {
       savedZar: number; tripsUnderCap: number; overCapZar: number; tripsOverCap: number; tripsWithoutCap: number;
       /** Trips whose tier came from the submission record vs. the owner's current tier (no record). */
       capSource: { recordedAtSubmission: number; currentTier: number };
+      /** Cap amounts recorded at submission vs. the code constant for the tier (TIER_CAP_ZAR). */
+      capAmountSource: { recorded: number; codeConstant: number };
     };
     vsHotelCap: {
       basis: "hotel-caps-recorded-at-submission";
@@ -216,6 +245,31 @@ export interface SummaryReport {
       legsWithoutRecord: number;
     };
     vsApprovedAmount: { savedZar: number; tripsUnderApproved: number; exceededZar: number; tripsOverApproved: number; tripsWithoutApprovedAmount: number };
+  };
+  top: {
+    simulated: true;
+    basis: "spend-split-equally-between-travellers";
+    limit: number;
+    travellers: Array<{ userId: string; name: string; department: string; amountZar: number; tripCount: number; share: number | null }>;
+    routes: Array<{ key: string; origin: string; destination: string; amountZar: number; tripCount: number; share: number | null }>;
+  };
+  approvals: {
+    simulated: true;
+    basis: "approver-decisions-decided-in-period";
+    decisions: number;
+    approved: number;
+    declined: number;
+    averageHours: number | null;
+    medianHours: number | null;
+    byStep: Array<{ step: string; decisions: number; averageHours: number | null }>;
+    withinDue: {
+      /** Share of decisions with a due time that were made by it; null when none has one. */
+      share: number | null;
+      count: number;
+      withDueAt: number;
+      withoutDueAt: number;
+      reason: string | null;
+    };
   };
   bbee: {
     simulated: true;
@@ -282,12 +336,14 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
   const bySupplier = new Map<string, Bucket>();
   const byLevel = new Map<string, Bucket>();
   const unknownLevel = new Map<string, Bucket>();
+  const byTraveller = new Map<string, Bucket>();
+  const byRoute = new Map<string, Bucket>();
   const vatByCategory = new Map<string, { category: string; deductible: "yes" | "no" | "pending-finance" | "unknown"; cents: number; legs: number }>();
   let totalCents = 0;
   let legCount = 0;
   let preferredCents = 0;
   let knownLevelCents = 0;
-  const savings = { savedCents: 0, under: 0, overCents: 0, over: 0, noCap: 0, recorded: 0, current: 0 };
+  const savings = { savedCents: 0, under: 0, overCents: 0, over: 0, noCap: 0, recorded: 0, current: 0, capRecorded: 0, capConstant: 0 };
   const hotel = { savedCents: 0, under: 0, overCents: 0, over: 0, noCap: 0, noRecord: 0 };
   const approved = { savedCents: 0, under: 0, overCents: 0, over: 0, none: 0 };
 
@@ -345,13 +401,29 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
     }
     totalCents += tripCents;
 
-    const tierAtSubmission = recordedTier(trip);
-    const tier = tierAtSubmission ?? owner?.tier;
-    if (tier !== undefined) {
-      if (tierAtSubmission !== undefined) savings.recorded += 1;
-      else savings.current += 1;
+    const travellers = trip.travellerIds?.length ? trip.travellerIds : [trip.ownerId];
+    const each = Math.floor(tripCents / travellers.length);
+    travellers.forEach((id, i) => {
+      const person = users.get(id);
+      const b = bucket(byTraveller, id, person ? `${person.firstName} ${person.lastName}`.trim() : id);
+      b.cents += each + (i < tripCents - each * travellers.length ? 1 : 0);
+      b.trips.add(trip.id);
+    });
+    const origin = trip.origin?.trim() || "(origin not recorded)";
+    const destination = trip.destination?.trim() || "(destination not recorded)";
+    const route = bucket(byRoute, `${origin} → ${destination}`, `${origin} → ${destination}`);
+    route.cents += tripCents;
+    route.trips.add(trip.id);
+
+    const atSubmission = recordedTierCap(trip);
+    const tier = atSubmission.tier ?? owner?.tier;
+    if (atSubmission.tier !== undefined || atSubmission.capZar !== undefined) savings.recorded += 1;
+    else if (tier !== undefined) savings.current += 1;
+    const cap = atSubmission.capZar ?? (tier !== undefined ? TIER_CAP_ZAR[tier] : undefined);
+    if (cap !== undefined) {
+      if (atSubmission.capZar !== undefined) savings.capRecorded += 1;
+      else savings.capConstant += 1;
     }
-    const cap = tier !== undefined ? TIER_CAP_ZAR[tier] : undefined;
     if (cap === undefined || !Number.isFinite(cap)) savings.noCap += 1;
     else if (cents(cap) >= tripCents) { savings.savedCents += cents(cap) - tripCents; savings.under += 1; }
     else { savings.overCents += tripCents - cents(cap); savings.over += 1; }
@@ -405,6 +477,61 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
   }
   const withoutOver = submitted - outcomes.over;
 
+  /* Approval time */
+  const submissionsByTrip = new Map<string, number[]>();
+  for (const entry of state.auditLog) {
+    if (entry.orgId !== orgId || entry.subjectKind !== "trip" || entry.action !== "stage:plan:confirm") continue;
+    const ms = Date.parse(entry.at);
+    if (Number.isFinite(ms)) submissionsByTrip.set(entry.subjectId, [...(submissionsByTrip.get(entry.subjectId) ?? []), ms]);
+  }
+  const durations: number[] = [];
+  const stepDurations = new Map<string, number[]>();
+  const decisionCounts = { approved: 0, declined: 0 };
+  const due = { met: 0, withDue: 0, without: 0 };
+  for (const trip of state.trips) {
+    if (trip.orgId !== orgId || (trip.pipeline ?? "booking") !== "booking" || !trip.approvals?.length) continue;
+    const submittedAt = [...(submissionsByTrip.get(trip.id) ?? [])];
+    if (!submittedAt.length && trip.policyAtSubmission?.at) submittedAt.push(Date.parse(trip.policyAtSubmission.at));
+    const decided = trip.approvals
+      .map((decision) => ({ decision, ms: Date.parse(decision.decidedAt) }))
+      .filter((d) => Number.isFinite(d.ms))
+      .sort((a, b) => a.ms - b.ms);
+    for (const [i, { decision, ms }] of decided.entries()) {
+      if (!APPROVER_STEPS.has(decision.stepId) || decision.decision === "auto") continue;
+      if (!months.has(saMonth(decision.decidedAt) ?? "")) continue;
+      const askedAt = Math.max(
+        ...submittedAt.filter((t) => t <= ms),
+        ...decided.slice(0, i).map((d) => d.ms),
+      );
+      if (!Number.isFinite(askedAt)) continue;
+      durations.push(ms - askedAt);
+      stepDurations.set(decision.stepId, [...(stepDurations.get(decision.stepId) ?? []), ms - askedAt]);
+      if (decision.decision === "decline") decisionCounts.declined += 1;
+      else decisionCounts.approved += 1;
+      const gate = trip.approvalWorkflow?.steps?.find((step) => step.key === decision.stepId) as { dueAt?: unknown } | undefined;
+      const dueAt = [(decision as { dueAt?: unknown }).dueAt, gate?.dueAt].map((v) => (typeof v === "string" ? Date.parse(v) : NaN)).find(Number.isFinite);
+      if (dueAt === undefined) due.without += 1;
+      else { due.withDue += 1; if (ms <= dueAt) due.met += 1; }
+    }
+  }
+  const hours = (ms: number[]) => (ms.length ? Math.round((ms.reduce((a, b) => a + b, 0) / ms.length / 3_600_000) * 100) / 100 : null);
+  const sorted = [...durations].sort((a, b) => a - b);
+  const median = sorted.length
+    ? Math.round(((sorted.length % 2 ? sorted[(sorted.length - 1) / 2] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2) / 3_600_000) * 100) / 100
+    : null;
+
+  /* Month on month */
+  const previousMonth = addMonths(period.from, -1);
+  const previousCents = spendTrips(state, orgId, { from: previousMonth, to: previousMonth, months: [previousMonth] })
+    .reduce((sum, trip) => sum + countedLegs(trip).reduce((s2, leg) => s2 + cents(leg.amountZar), 0), 0);
+  const monthCents = period.months.map((m) => byMonth.get(m)!.cents);
+  const change = (i: number) => {
+    const before = i === 0 ? previousCents : monthCents[i - 1];
+    return { previousMonth: addMonths(period.months[i], -1), previousCents: before, changeZar: zar(monthCents[i] - before), changeShare: before > 0 ? Math.round(((monthCents[i] - before) / before) * 10_000) / 10_000 : null };
+  };
+  const last = period.months.length - 1;
+  const lastChange = change(last);
+
   /* Expense-claim VAT */
   const expenseTrips = new Set(state.trips.filter((t) => t.orgId === orgId && t.pipeline === "expense").map((t) => t.id));
   const receipts = new Map(state.receipts.filter((r) => expenseTrips.has(r.tripId) && months.has(String(r.date ?? "").slice(0, 7))).map((r) => [r.id, r]));
@@ -453,10 +580,16 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
       totalZar: zar(totalCents),
       tripCount: trips.length,
       legCount,
-      byMonth: period.months.map((m) => {
+      byMonth: period.months.map((m, i) => {
         const b = byMonth.get(m)!;
-        return { month: m, amountZar: zar(b.cents), tripCount: b.trips.size, legCount: b.legs };
+        const c = change(i);
+        return { month: m, amountZar: zar(b.cents), tripCount: b.trips.size, legCount: b.legs, previousMonth: c.previousMonth, changeZar: c.changeZar, changeShare: c.changeShare };
       }),
+      monthOnMonth: {
+        month: period.to, previousMonth: lastChange.previousMonth, amountZar: zar(monthCents[last]), previousAmountZar: zar(lastChange.previousCents),
+        changeZar: lastChange.changeZar, changeShare: lastChange.changeShare,
+        partialMonth: now.getTime() < Date.parse(monthStartUtc(addMonths(period.to, 1))),
+      },
       byCostCentre: split(byCc),
       byDepartment: split(byDept),
       bySupplier: split(bySupplier),
@@ -476,6 +609,7 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
       vsTripCap: {
         savedZar: zar(savings.savedCents), tripsUnderCap: savings.under, overCapZar: zar(savings.overCents), tripsOverCap: savings.over, tripsWithoutCap: savings.noCap,
         capSource: { recordedAtSubmission: savings.recorded, currentTier: savings.current },
+        capAmountSource: { recorded: savings.capRecorded, codeConstant: savings.capConstant },
       },
       vsHotelCap: {
         basis: "hotel-caps-recorded-at-submission",
@@ -483,6 +617,43 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
         legsWithoutCap: hotel.noCap, legsWithoutRecord: hotel.noRecord,
       },
       vsApprovedAmount: { savedZar: zar(approved.savedCents), tripsUnderApproved: approved.under, exceededZar: zar(approved.overCents), tripsOverApproved: approved.over, tripsWithoutApprovedAmount: approved.none },
+    },
+    top: {
+      simulated: true,
+      basis: "spend-split-equally-between-travellers",
+      limit: TOP_LIMIT,
+      travellers: [...byTraveller.values()]
+        .sort((a, b) => b.cents - a.cents || a.label.localeCompare(b.label))
+        .slice(0, TOP_LIMIT)
+        .map((b) => ({ userId: b.key, name: b.label, department: users.get(b.key)?.department ?? "(unknown department)", amountZar: zar(b.cents), tripCount: b.trips.size, share: ratio(b.cents, totalCents) })),
+      routes: [...byRoute.values()]
+        .sort((a, b) => b.cents - a.cents || a.label.localeCompare(b.label))
+        .slice(0, TOP_LIMIT)
+        .map((b) => {
+          const [origin, destination] = b.key.split(" → ");
+          return { key: b.key, origin, destination, amountZar: zar(b.cents), tripCount: b.trips.size, share: ratio(b.cents, totalCents) };
+        }),
+    },
+    approvals: {
+      simulated: true,
+      basis: "approver-decisions-decided-in-period",
+      decisions: durations.length,
+      approved: decisionCounts.approved,
+      declined: decisionCounts.declined,
+      averageHours: hours(durations),
+      medianHours: median,
+      byStep: [...stepDurations].map(([step, list]) => ({ step, decisions: list.length, averageHours: hours(list) })).sort((a, b) => a.step.localeCompare(b.step)),
+      withinDue: {
+        share: due.withDue > 0 ? ratio(due.met, due.withDue) : null,
+        count: due.met,
+        withDueAt: due.withDue,
+        withoutDueAt: due.without,
+        reason: durations.length === 0
+          ? "No approver decision in the period."
+          : due.withDue === 0
+            ? "No approval record in the period carries a due time (dueAt on the decision or its gate), so the share is not computed."
+            : due.without > 0 ? `${due.without} decision(s) without a due time are left out of the share.` : null,
+      },
     },
     bbee: {
       simulated: true,
@@ -532,6 +703,9 @@ function summaryRows(r: Omit<SummaryReport, "rows">): ReportRow[] {
   add("period", "time-zone", `Months cut at 00:00 ${r.period.timeZone} (UTC${r.period.utcOffset})`, { note: `${r.period.from} to ${r.period.to}` });
   add("spend", "total", "Total spend", { amountZar: r.spend.totalZar, count: r.spend.tripCount, note: `${r.period.from} to ${r.period.to}; trips` });
   for (const m of r.spend.byMonth) add("spend-by-month", m.month, m.month, { month: m.month, amountZar: m.amountZar, count: m.tripCount, note: "trips" });
+  for (const m of r.spend.byMonth) add("spend-month-on-month", m.month, `${m.month} against ${m.previousMonth}`, { month: m.month, amountZar: m.changeZar, share: m.changeShare, note: "change in ZAR; share = change / previous month (blank when the previous month had no spend)" });
+  const mom = r.spend.monthOnMonth;
+  add("spend-month-on-month", "latest", `${mom.month} against ${mom.previousMonth}`, { month: mom.month, amountZar: mom.changeZar, share: mom.changeShare, note: `ZAR ${mom.amountZar.toFixed(2)} against ZAR ${mom.previousAmountZar.toFixed(2)}${mom.partialMonth ? "; month not yet ended" : ""}` });
   const splits: Array<[string, SplitRow[]]> = [["spend-by-cost-centre", r.spend.byCostCentre], ["spend-by-department", r.spend.byDepartment], ["spend-by-supplier", r.spend.bySupplier]];
   for (const [section, list] of splits) {
     for (const s of list) add(section, s.key, s.label, { amountZar: s.amountZar, count: section === "spend-by-supplier" ? s.legCount : s.tripCount, share: s.share, note: section === "spend-by-supplier" ? "legs" : "trips" });
@@ -546,6 +720,13 @@ function summaryRows(r: Omit<SummaryReport, "rows">): ReportRow[] {
   add("savings", "vs-trip-cap", "Saved against tier trip cap", { amountZar: s.vsTripCap.savedZar, count: s.vsTripCap.tripsUnderCap, note: `over cap ZAR ${s.vsTripCap.overCapZar.toFixed(2)} on ${s.vsTripCap.tripsOverCap} trips; ${s.vsTripCap.tripsWithoutCap} without a cap` });
   add("savings", "vs-hotel-cap", "Saved against hotel caps at submission", { amountZar: s.vsHotelCap.savedZar, count: s.vsHotelCap.legsUnderCap, note: `over cap ZAR ${s.vsHotelCap.overCapZar.toFixed(2)} on ${s.vsHotelCap.legsOverCap} hotel legs; ${s.vsHotelCap.legsWithoutCap} without a cap; ${s.vsHotelCap.legsWithoutRecord} submitted before caps were recorded` });
   add("savings", "vs-approved-amount", "Saved against approved amount", { amountZar: s.vsApprovedAmount.savedZar, count: s.vsApprovedAmount.tripsUnderApproved, note: `exceeded ZAR ${s.vsApprovedAmount.exceededZar.toFixed(2)} on ${s.vsApprovedAmount.tripsOverApproved} trips; ${s.vsApprovedAmount.tripsWithoutApprovedAmount} without an approved amount` });
+  for (const t of r.top.travellers) add("top-traveller", t.userId, t.name, { amountZar: t.amountZar, count: t.tripCount, share: t.share, note: `${t.department}; trips; trip spend split equally between travellers` });
+  for (const t of r.top.routes) add("top-route", t.key, t.key, { amountZar: t.amountZar, count: t.tripCount, share: t.share, note: "trips" });
+  const a = r.approvals;
+  add("approvals", "decisions", "Approver decisions in the period", { count: a.decisions, note: `${a.approved} approved, ${a.declined} declined` });
+  add("approvals", "average-hours", "Average hours from request to decision", { count: a.averageHours, note: `median ${a.medianHours ?? "n/a"} hours` });
+  for (const step of a.byStep) add("approvals-by-step", step.step, step.step, { count: step.decisions, note: `average ${step.averageHours ?? "n/a"} hours` });
+  add("approvals", "within-due", "Decided by the due time", { count: a.withinDue.count, share: a.withinDue.share, note: a.withinDue.reason ?? `${a.withinDue.withDueAt} decisions with a due time` });
   const b = r.bbee;
   add("bbee", "preferred-spend-share", `Spend with B-BBEE Level 1–${b.preferredMaxLevel} suppliers`, { amountZar: b.preferredSpendZar, share: b.preferredSpendShare, note: b.reason ?? "" });
   add("bbee", "known-level", "Spend with a recorded supplier level", { amountZar: b.knownLevelSpendZar, share: b.knownLevelShare });
