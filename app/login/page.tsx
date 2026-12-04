@@ -32,6 +32,7 @@ export default function LoginPage() {
       .then(async (response) => {
         const body = (await response.json().catch(() => null)) as { authMode?: string; user?: unknown } | null;
         if (dead) return;
+        // 200 with user: null means signed out.
         if (response.ok && body?.user) window.location.replace("/");
         else setCheck(body?.authMode === "demo" ? "not-required" : "ready");
       })

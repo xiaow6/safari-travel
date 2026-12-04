@@ -2,12 +2,9 @@ import { watchConsole } from "../fixtures";
 import { expect, resourceStatus, signIn, test } from "./auth-fixtures";
 
 /**
- * Application defects specific to required sign-in. Application code is out
- * of scope for the test work, so each is pinned with `test.fail`: the test
- * states the correct behaviour and is expected to fail today. When the app is
- * fixed, Playwright reports "unexpectedly passed" — then drop `test.fail` (and,
- * for the session probe, SESSION_PROBE_401 in auth-fixtures.ts).
- * The authorisation gaps found at the API are in api-access.spec.ts.
+ * Defects specific to required sign-in that have been fixed, kept as
+ * regression tests. A new defect is pinned here with `test.fail` until fixed.
+ * Authorisation regressions at the API live in api-access.spec.ts.
  */
 
 test("a setup link opens a page where the person can choose a password", async ({ page, newVisitor }) => {
@@ -27,13 +24,8 @@ test("a setup link opens a page where the person can choose a password", async (
 });
 
 test("the sign-in page loads without console errors", async ({ newVisitor }) => {
-  // Repro: SAFIRI_AUTH_MODE=required, signed out, open /login in desktop
-  // Chrome → DevTools Console: "Failed to load resource: the server responded
-  // with a status of 401" for /api/auth/me. The page probes the session on
-  // every load and the probe answers 401 when nobody is signed in (it could
-  // answer 200 with user: null), so every visit to the sign-in page logs an
-  // error. Allowed globally in auth-fixtures.ts until fixed.
-  test.fail();
+  // Fixed: signed out, GET /api/auth/me answers 200 with user: null instead
+  // of a 401 that Chrome logged on every visit. Kept as a regression test.
   const visitor = await newVisitor();
   const problems = watchConsole(visitor);
   await visitor.goto("/login");

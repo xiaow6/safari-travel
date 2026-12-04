@@ -32,6 +32,7 @@ let auditRoute: typeof import("../app/api/audit/route");
 let healthRoute: typeof import("../app/api/health/route");
 let scenariosRoute: typeof import("../app/api/scenarios/route");
 let collectTokenRoute: typeof import("../app/api/collect/[token]/route");
+let startExpenseRoute: typeof import("../app/api/trips/[id]/start-expense/route");
 
 const originalFetch = globalThis.fetch;
 let networkCalls = 0;
@@ -70,6 +71,7 @@ before(async () => {
   healthRoute = await import("../app/api/health/route");
   scenariosRoute = await import("../app/api/scenarios/route");
   collectTokenRoute = await import("../app/api/collect/[token]/route");
+  startExpenseRoute = await import("../app/api/trips/[id]/start-expense/route");
 });
 
 beforeEach(async () => {
@@ -232,7 +234,15 @@ describe("login, sessions and logout", () => {
     assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie })))).status, 200);
     for (const session of store.db.state.authSessions) session.expiresAt = new Date(Date.now() - 1000).toISOString();
     assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie })))).status, 401);
-    assert.equal((await read(await meRoute.GET(request(undefined, { cookie })))).status, 401);
+    const me = await read(await meRoute.GET(request(undefined, { cookie })));
+    assert.equal(me.status, 200, "the session probe never answers 401");
+    assert.equal(me.body.user, null);
+  });
+
+  it("signed out, /api/auth/me answers 200 with user null while business routes still answer 401", async () => {
+    const me = await read(await meRoute.GET(request()));
+    assert.deepEqual([me.status, me.body], [200, { authMode: "required", user: null }]);
+    assert.equal((await read(await tripsRoute.GET(request()))).status, 401);
   });
 
   it("logout revokes the server session and clears the cookie", async () => {
@@ -381,5 +391,136 @@ describe("SAFIRI_AUTH_MODE=demo (default) keeps the presentation behaviour", () 
     const health = await read(await healthRoute.GET(request()));
     assert.ok(health.body.counts, "health keeps its full payload");
     assert.equal(store.db.state.authSessions.length, 0);
+  });
+});
+
+describe("required mode: tripSeed whitelist", () => {
+  beforeEach(() => { process.env.SAFIRI_AUTH_MODE = "required"; });
+
+  const start = async (cookie: string | undefined, body: Record<string, unknown>) =>
+    read(await startRoute.POST(request({ prompt: "Trip to Durban tomorrow, back the same day", ...body }, { cookie })));
+
+  /** A paid, finished self-service booking owned by the signed-in user. */
+  async function finishedBooking(cookie: string): Promise<Trip> {
+    const trip = await startScenario("01", cookie);
+    assert.equal((await advance(trip.id, { opKey: "confirm-booking" }, cookie)).status, 200);
+    const done = await advance(trip.id, { opKey: "finish" }, cookie);
+    assert.equal(done.status, 200);
+    assert.equal((done.body.trip as Trip).stage, "done");
+    return done.body.trip as Trip;
+  }
+
+  it("an expense claim can only point at a booking the caller operates; others answer 404", async () => {
+    const sipho = await login("USR-sipho");
+    const booking = await finishedBooking(sipho.cookie!);
+    const outsider = await login(outsiderId());
+    const before = store.db.state.trips.length;
+    const hijack = await start(outsider.cookie, { pipeline: "expense", tripSeed: { sourceTripId: booking.id, seedReceipts: true } });
+    assert.equal(hijack.status, 404, "same answer as a trip that does not exist");
+    assert.deepEqual(hijack.body, (await start(outsider.cookie, { pipeline: "expense", tripSeed: { sourceTripId: "TRIP-999999" } })).body);
+    assert.equal(store.db.state.trips.length, before, "nothing was created");
+    assert.equal((await start(sipho.cookie, { tripSeed: { sourceTripId: booking.id } })).status, 400, "a booking cannot carry a source trip");
+
+    const own = await start(sipho.cookie, { pipeline: "expense", tripSeed: { sourceTripId: booking.id, seedReceipts: true } });
+    assert.equal(own.status, 200);
+    assert.equal((own.body.trip as Trip).sourceTripId, booking.id);
+    assert.equal((own.body.trip as Trip).ownerId, "USR-sipho");
+    assert.equal((await start(sipho.cookie, { pipeline: "expense", tripSeed: { sourceTripId: booking.id } })).status, 409, "one claim per booking");
+    const reuse = await read(await startExpenseRoute.POST(request({}, { cookie: sipho.cookie }), params(booking.id)));
+    assert.equal((reuse.body.trip as Trip).id, (own.body.trip as Trip).id, "start-expense reuses the owner's own claim");
+  });
+
+  it("start-expense never hands back a claim someone else linked to the booking", async () => {
+    const sipho = await login("USR-sipho");
+    const booking = await finishedBooking(sipho.cookie!);
+    // A foreign claim as it could exist from before this fix.
+    const foreign = structuredClone(booking);
+    Object.assign(foreign, { id: "TRIP-foreign", pipeline: "expense", stage: "match", ownerId: outsiderId(), travellerIds: [outsiderId()], sourceTripId: booking.id, paymentRecord: undefined });
+    store.db.state.trips.push(foreign);
+    const result = await read(await startExpenseRoute.POST(request({}, { cookie: sipho.cookie }), params(booking.id)));
+    assert.equal(result.status, 200);
+    const claim = result.body.trip as Trip;
+    assert.notEqual(claim.id, "TRIP-foreign");
+    assert.equal(claim.ownerId, "USR-sipho");
+    assert.equal((await read(await tripRoute.GET(request(undefined, { cookie: sipho.cookie }), params(claim.id)))).status, 200, "the owner can open their claim");
+  });
+
+  it("a trip is charged only to its owner's cost centre", async () => {
+    const sipho = await login("USR-sipho");
+    const own = userOf("USR-sipho").costCentreId;
+    const other = store.db.state.costCentres.find((centre) => centre.id !== own)!.id;
+    const refused = await start(sipho.cookie, { tripSeed: { costCentreId: other } });
+    assert.equal(refused.status, 403);
+    assert.match(String(refused.body.error), /cost centre/);
+    assert.equal(((await start(sipho.cookie, { tripSeed: { costCentreId: own } })).body.trip as Trip).costCentreId, own);
+    assert.equal(((await start(sipho.cookie, {})).body.trip as Trip).costCentreId, own);
+    // On behalf: the grantor's cost centre, not the delegate's.
+    userOf("USR-naledi").costCentreId = own;
+    const naledi = await login("USR-naledi");
+    const behalf = await start(naledi.cookie, { tripSeed: { ownerId: "USR-mandla" } });
+    assert.equal(behalf.status, 200);
+    assert.equal((behalf.body.trip as Trip).costCentreId, userOf("USR-mandla").costCentreId);
+    assert.deepEqual((behalf.body.trip as Trip).travellerIds, ["USR-mandla"], "the grantor travels, not the delegate");
+    assert.equal((await start(naledi.cookie, { tripSeed: { ownerId: "USR-mandla", costCentreId: own } })).status, 403);
+  });
+
+  it("travellers must be active members of the same organisation", async () => {
+    const sipho = await login("USR-sipho");
+    const colleague = outsiderId();
+    store.db.state.users.push({ ...structuredClone(userOf(colleague)), id: "USR-foreign", orgId: "ORG-elsewhere", email: "x@elsewhere.example" });
+    const retired = store.db.state.users.find((user) => /^USR-\d+$/.test(user.id) && user.id !== colleague && user.department === userOf("USR-sipho").department)!;
+    retired.deactivatedAt = new Date().toISOString();
+    for (const travellerIds of [["USR-sipho", "USR-foreign"], ["USR-sipho", retired.id], ["USR-nobody"], [], ["USR-sipho", "USR-sipho"], "USR-sipho"]) {
+      assert.equal((await start(sipho.cookie, { tripSeed: { travellerIds } })).status, 400, JSON.stringify(travellerIds));
+    }
+    const group = await start(sipho.cookie, { tripSeed: { travellerIds: ["USR-sipho", colleague] } });
+    assert.equal(group.status, 200);
+    const fellow = await login(colleague);
+    assert.equal((await read(await tripRoute.GET(request(undefined, { cookie: fellow.cookie }), params((group.body.trip as Trip).id)))).status, 200, "a fellow traveller sees the trip");
+    // paxCount picks only active colleagues.
+    const team = await start(sipho.cookie, { tripSeed: { paxCount: 5 } });
+    const ids = (team.body.trip as Trip).travellerIds;
+    assert.equal(ids.length, 5);
+    assert.equal(ids.includes(retired.id), false);
+    assert.equal((await start(sipho.cookie, { tripSeed: { paxCount: 500 } })).status, 400);
+  });
+
+  it("server-owned fields cannot be supplied and client legs are reduced to their price fields", async () => {
+    const sipho = await login("USR-sipho");
+    const result = await start(sipho.cookie, { tripSeed: {
+      status: "booked", stage: "distribute", totalZar: 1, approvedCapZar: 999_999, orgId: "ORG-elsewhere",
+      paymentRecord: { chargedZar: 1, cardLast4: "4242", settledAt: "2026-01-01", reference: "PAY-X" },
+      approvals: [{ stepId: "approve", approverId: "USR-tshabalala", decision: "approve", decidedAt: "2026-01-01" }],
+      approvalWorkflow: { kind: "single", steps: [{ key: "approve", actorId: "USR-sipho", actorName: "Me", roleLabel: "Manager" }] },
+      origin: "JNB", destination: "Durban", startDate: "2026-09-16", endDate: "2026-09-16",
+      bookings: [{ kind: "flight", vendor: "FlySafair", amountZar: 920, vatZar: 120, reference: "PNR-FAKE", status: "confirmed", heldUntil: "2099-01-01" }],
+    } });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    const trip = result.body.trip as Trip;
+    assert.equal(trip.paymentRecord, undefined);
+    assert.equal(trip.orgId, userOf("USR-sipho").orgId);
+    assert.deepEqual(trip.approvals.filter((item) => item.approverId === "USR-tshabalala"), []);
+    assert.notEqual(trip.approvalWorkflow?.steps.find((step) => step.key === "approve")?.actorId, "USR-sipho", "the route comes from policy");
+    assert.ok(trip.bookings.every((leg) => !leg.reference && leg.status !== "confirmed" && !leg.heldUntil));
+    assert.equal(trip.approvedCapZar ?? 0, 0);
+    for (const tripSeed of [
+      { bookings: [{ kind: "spaceship", vendor: "X", amountZar: 1 }] },
+      { bookings: [{ kind: "flight", vendor: "X", amountZar: -5 }] },
+      { startDate: "next tuesday" },
+      { approvalWorkflow: { kind: "none" } },
+      { seedReceipts: true },
+      { ownerId: "USR-mandla" },
+      { brief: "free text" },
+    ]) {
+      const refused = await start(sipho.cookie, { tripSeed });
+      assert.ok([400, 403].includes(refused.status), `${JSON.stringify(tripSeed)} → ${refused.status}`);
+    }
+  });
+
+  it("demo mode still passes scenario seeds through unchanged", async () => {
+    delete process.env.SAFIRI_AUTH_MODE;
+    const other = store.db.state.costCentres.find((centre) => centre.id !== userOf("USR-sipho").costCentreId)!.id;
+    const trip = (await start(undefined, { actorId: "USR-sipho", tripSeed: { costCentreId: other } })).body.trip as Trip;
+    assert.equal(trip.costCentreId, other, "demo keeps the presentation's existing behaviour");
   });
 });

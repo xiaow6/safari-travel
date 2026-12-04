@@ -484,12 +484,12 @@ describe("people", () => {
     const sipho = await cookieFor("USR-sipho");
     const trip = (await startScenario("03", sipho)).body.trip as Trip;
     const auditBefore = store.db.state.auditLog.filter((entry) => entry.actorId === "USR-sipho").length;
-    assert.equal((await read(await meRoute.GET(request(undefined, { cookie: sipho })))).status, 200);
+    assert.equal((await read(await meRoute.GET(request(undefined, { cookie: sipho })))).body.user !== null, true, "signed in before deactivation");
 
     const result = await api.deactivate("USR-sipho", admin);
     assert.equal(result.status, 200);
     assert.equal(result.body.user.status, "deactivated");
-    assert.equal((await read(await meRoute.GET(request(undefined, { cookie: sipho })))).status, 401, "existing session is gone");
+    assert.equal((await read(await meRoute.GET(request(undefined, { cookie: sipho })))).body.user, null, "existing session is gone");
     assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie: sipho })))).status, 401);
     assert.equal((await login("USR-sipho")).status, 401, "cannot sign in with the right password");
     assert.ok(store.db.state.trips.some((candidate) => candidate.id === trip.id), "trip kept");
@@ -502,7 +502,7 @@ describe("people", () => {
     assert.ok(lerato.body.warnings.pendingApprovals.includes(trip.id));
 
     assert.equal((await api.reactivate("USR-sipho", admin)).status, 200);
-    assert.equal((await read(await meRoute.GET(request(undefined, { cookie: sipho })))).status, 401, "old session stays revoked");
+    assert.equal((await read(await meRoute.GET(request(undefined, { cookie: sipho })))).body.user, null, "old session stays revoked");
     assert.equal((await login("USR-sipho")).status, 200);
     assert.equal((await api.reactivate("USR-sipho", admin)).status, 409);
     assert.deepEqual(store.db.state.auditLog.filter((entry) => entry.subjectId === "USR-sipho" && entry.action.startsWith("admin:")).map((entry) => entry.action),
@@ -577,7 +577,7 @@ describe("password setup links", () => {
     const naledi = await cookieFor("USR-naledi");
     const secret = newPassword();
     assert.equal((await api.setPassword({ token: newer, password: secret })).status, 200);
-    assert.equal((await read(await meRoute.GET(request(undefined, { cookie: naledi })))).status, 401);
+    assert.equal((await read(await meRoute.GET(request(undefined, { cookie: naledi })))).body.user, null);
     assert.equal((await login("USR-naledi")).status, 401, "old password no longer works");
     assert.equal((await login("USR-naledi", secret)).status, 200);
 

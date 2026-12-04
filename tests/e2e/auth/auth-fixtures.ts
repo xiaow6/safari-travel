@@ -10,8 +10,7 @@ import { accounts, passwordFor, type Account, type AccountKey } from "./accounts
  * without sharing cookies. Every page — the default `page` and each signed-in
  * one — is watched, and the test fails if any browser console error remains
  * after removing:
- *  - known defects: the favicon 404 (as in the demo suite) and the 401 that
- *    the sign-in page's session probe logs (pinned in known-defects.spec.ts);
+ *  - known defects shared with the demo suite (the favicon 404);
  *  - HTTP errors the test itself declared with `allowResourceError`, for
  *    tests whose point is a refused request (wrong password, 403, 404).
  *
@@ -21,13 +20,6 @@ import { accounts, passwordFor, type Account, type AccountKey } from "./accounts
 
 type ConsoleProblem = ReturnType<typeof watchConsole>[number];
 type Allowance = { path: RegExp; status: number };
-
-/**
- * Known defect (required mode): with nobody signed in, GET /api/auth/me
- * answers 401, so Chrome logs "Failed to load resource: 401" on every visit to
- * /login (and on / before the redirect).
- */
-export const SESSION_PROBE_401: Allowance = { path: /^\/api\/auth\/me$/, status: 401 };
 
 export function resourceStatus(problem: ConsoleProblem): number | undefined {
   const match = /status of (\d{3})/.exec(problem.text);
@@ -123,7 +115,7 @@ export const test = base.extend<{
   _consoleGuard: { problems: ConsoleProblem[][]; allowances: Allowance[]; contexts: BrowserContext[] };
 }>({
   _consoleGuard: [async ({ page }, use) => {
-    const guard = { problems: [watchConsole(page)], allowances: [SESSION_PROBE_401], contexts: [] as BrowserContext[] };
+    const guard = { problems: [watchConsole(page)], allowances: [] as Allowance[], contexts: [] as BrowserContext[] };
     await use(guard);
     for (const context of guard.contexts) await context.close();
     const unexpected = guard.problems.flat().filter((problem) =>

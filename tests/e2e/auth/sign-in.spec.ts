@@ -65,7 +65,7 @@ test.describe("sign-in gate", () => {
 
     // Replaying the old cookie value from a separate client is refused.
     const replay = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { cookie: `safiri_session=${cookie!.value}` } });
-    expect((await replay.get("/api/auth/me")).status()).toBe(401);
+    expect(await (await replay.get("/api/auth/me")).json()).toMatchObject({ user: null });
     expect((await replay.get("/api/trips")).status()).toBe(401);
     await replay.dispose();
 
