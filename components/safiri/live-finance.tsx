@@ -10,6 +10,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Receipt, Trip, VatInvoice } from "@/lib/db/schema";
 import { Chip, Icon, Rand } from "./atoms";
+import { useLiveTick } from "./live-refresh";
 import { apiJson } from "./demo-context";
 import { stageLabel } from "@/lib/travel/workflow-display";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
@@ -24,12 +25,11 @@ export const LiveFinanceDashboard = ({ onOpenTrip, onNavigate }: { onOpenTrip: (
   const [expenses, setExpenses] = useState<ExpensesPayload | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
+  const live = useLiveTick();
 
   useEffect(() => {
     let dead = false;
     setError(null);
-    setTrips(null);
-    setExpenses(null);
     Promise.all([
       apiJson<{ trips?: Trip[] }>("/api/trips"),
       apiJson<ExpensesPayload>("/api/expenses"),
@@ -39,7 +39,7 @@ export const LiveFinanceDashboard = ({ onOpenTrip, onNavigate }: { onOpenTrip: (
       setExpenses(ej ?? {});
     }).catch((e) => { if (!dead) setError(e); });
     return () => { dead = true; };
-  }, [reload]);
+  }, [reload, live]);
 
   const header = (
     <PageHeader section="Finance" title="Expenses & VAT">
@@ -68,8 +68,8 @@ export const LiveFinanceDashboard = ({ onOpenTrip, onNavigate }: { onOpenTrip: (
   const flaggedCount = (expenses.receipts ?? []).filter((r) => r.status === "flag").length;
 
   const groups = [
-    { title: "Reconciliation queue", rows: queuedTrips, done: false, empty: "Nothing to reconcile right now. Finish a booking and select Reconcile expenses to start one." },
-    { title: "Completed reconciliations", rows: completedTrips, done: true, empty: "No completed reconciliations yet. Finished ones move here from the queue." },
+    { title: "Reconciliation queue", rows: queuedTrips, done: false, empty: "Nothing to reconcile; a reconciliation starts when a booked trip's traveller selects Reconcile expenses." },
+    { title: "Completed reconciliations", rows: completedTrips, done: true, empty: "No reconciliation is finished yet; finished ones move here from the queue." },
   ];
 
   return (
@@ -93,7 +93,9 @@ export const LiveFinanceDashboard = ({ onOpenTrip, onNavigate }: { onOpenTrip: (
             {group.rows.length === 0 && (
               <div className="finance-empty-row">
                 <p className="finance-empty">{group.empty}</p>
-                {!group.done && onNavigate && <button type="button" className="btn btn--secondary" onClick={() => onNavigate("trips")}>Find a booked trip</button>}
+                {onNavigate && (group.done
+                  ? <button type="button" className="btn btn--secondary" onClick={() => onNavigate("expense-review")}>Open Expense review</button>
+                  : <button type="button" className="btn btn--secondary" onClick={() => onNavigate("trips")}>Find a booked trip</button>)}
               </div>
             )}
             {group.rows.length > 0 && <div className="list-card">

@@ -104,7 +104,9 @@ export const AdminNotificationsPage = ({ onOpenTrip }: { onOpenTrip: (id: string
               <p>{status === "all"
                 ? "No e-mails yet. One is queued when a trip needs a decision, a decision is made, or a booking is confirmed."
                 : `No ${STATUS[status].label.toLowerCase()} e-mails.`}</p>
-              {status !== "all" && <button type="button" className="btn btn--secondary" onClick={() => { setStatus("all"); setPage(1); }}>Show all</button>}
+              {status !== "all"
+                ? <button type="button" className="btn btn--secondary" onClick={() => { setStatus("all"); setPage(1); }}>Show all</button>
+                : <a className="btn btn--secondary" href="#admin-users">Open Users</a>}
             </div>
           )}
           {data && data.notifications.length > 0 && (

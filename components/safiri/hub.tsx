@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { Trip } from "@/lib/db/schema";
 import type { ScenarioFixture } from "@/lib/pipeline/scenarios";
 import { Chip, Icon, Rand, RunDot } from "./atoms";
+import { useLiveTick } from "./live-refresh";
 import { apiJson, useDemoConfig } from "./demo-context";
 import { useAuth } from "./auth-context";
 import { awaitingReviewer, stageLabel, workflowLabel } from "@/lib/travel/workflow-display";
@@ -26,9 +27,10 @@ export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?
   const [reload, setReload] = useState(0);
   const guidedScenario = scenarios.find((scenario) => scenario.id === "03");
 
+  const live = useLiveTick();
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
+    if (live === 0) setLoading(true);
     setError(null);
     Promise.all([
       apiJson<{ scenarios: ScenarioFixture[] }>("/api/scenarios", { signal: controller.signal }),
@@ -39,7 +41,7 @@ export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?
     }).catch((e) => { if (!controller.signal.aborted) setError(e.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [reload]);
+  }, [reload, live]);
 
   const startTrip = async (scenario?: ScenarioFixture) => {
     if (planning || (!scenario && !prompt.trim())) return;
@@ -143,7 +145,7 @@ export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?
 
           <div className="hub-section-heading"><h2>Your workspace</h2><span>{active.length} active · {waiting} awaiting approval</span></div>
           <div className="card trip-list" data-testid="active-tasks">
-            {!loading && active.length === 0 && <div className="hub-empty"><Icon name="plane" size={22}/><div><strong>Your next trip starts here.</strong><p>Describe a trip or choose a scenario above. Its progress will appear here.</p></div></div>}
+            {!loading && active.length === 0 && <div className="hub-empty" data-testid="empty-state"><Icon name="plane" size={22}/><p>No trips are in progress; describe one above or start a ready-made scenario.</p><button type="button" className="btn btn--secondary" onClick={() => { const box = document.getElementById("trip-request"); box?.scrollIntoView({ block: "center" }); box?.focus(); }}>Describe a trip</button></div>}
             {active.slice(0, 6).map((trip) => <TripRow key={trip.id} trip={trip} onOpenTrip={onOpenTrip}/>)}
             {active.length > 6 && <a className="hub-all-trips" href="#trips">View all {active.length} active trips →</a>}
           </div>

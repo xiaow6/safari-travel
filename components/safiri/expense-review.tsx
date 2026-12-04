@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Chip, Icon, Rand } from "./atoms";
+import { useLiveTick } from "./live-refresh";
 import { apiJson } from "./demo-context";
 import { useAuth } from "./auth-context";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
@@ -24,8 +25,9 @@ export type QueueItem = {
   receiptId: string; tripId: string; ownerId: string | null; vendor: string; amountZar: number; vatZar: number; currency: string;
   date: string; category: string; state: "pending" | "awaiting-employee" | "auto-approved" | "approved" | "rejected";
   suggestedAction: Suggested | null; hits: Hit[]; basis: string | null;
-  infoRequest: { message: string; requestedBy: string; at: string; response?: { message: string; by: string; at: string } } | null;
-  decision: { action: "approve" | "reject"; by: string; note?: string; decidedAt: string; vatClaimed: boolean } | null;
+  infoRequest: { message: string; requestedBy: string; requestedByName?: string | null; at: string; response?: { message: string; by: string; byName?: string | null; at: string } } | null;
+  ownerName?: string | null; source?: "manual" | null; hasFile?: boolean;
+  decision: { action: "approve" | "reject"; by: string; byName?: string | null; note?: string; decidedAt: string; vatClaimed: boolean } | null;
 };
 type GroupKey = "pending" | "awaitingEmployee" | "autoApproved" | "handled";
 export type QueuePayload = { queue?: { groups: Record<GroupKey, QueueItem[]>; counts: Record<GroupKey, number> } };
@@ -49,8 +51,8 @@ export const ExpenseReviewPage = ({ onOpenTrip }: { onOpenTrip: (id: string) => 
   const [data, setData] = useState<QueuePayload["queue"] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [tab, setTab] = useState<GroupKey | null>(null);
-  const [owners, setOwners] = useState<Record<string, string>>({});
   const [reload, setReload] = useState(0);
+  const live = useLiveTick();
 
   useEffect(() => {
     let dead = false;
@@ -64,20 +66,8 @@ export const ExpenseReviewPage = ({ onOpenTrip }: { onOpenTrip: (id: string) => 
       setTab((current) => current ?? (order.find((t) => queue.counts[t.key] > 0)?.key ?? order[0].key));
     }).catch((e) => { if (!dead) setError(e); });
     return () => { dead = true; };
-  }, [reload, reviewer]);
+  }, [reload, reviewer, live]);
 
-  // Claimant names come from each trip (the queue carries the owner id only).
-  useEffect(() => {
-    if (!data) return;
-    const trips = [...new Set(Object.values(data.groups).flat().map((item) => item.tripId))].filter((id) => !(id in owners));
-    if (!trips.length) return;
-    let dead = false;
-    Promise.all(trips.map((id) => apiJson<{ trip?: { ownerId?: string; travellers?: Array<{ id: string; firstName: string; lastName: string }> } }>(`/api/trips/${id}`)
-      .then((j) => [id, (() => { const o = j.trip?.travellers?.find((t) => t.id === j.trip?.ownerId); return o ? `${o.firstName} ${o.lastName}` : ""; })()] as const)
-      .catch(() => [id, ""] as const)))
-      .then((pairs) => { if (!dead) setOwners((current) => ({ ...current, ...Object.fromEntries(pairs) })); });
-    return () => { dead = true; };
-  }, [data, owners]);
 
   const refresh = useCallback(() => setReload((n) => n + 1), []);
 
@@ -117,18 +107,18 @@ export const ExpenseReviewPage = ({ onOpenTrip }: { onOpenTrip: (id: string) => 
 
           {items.length === 0 && <EmptyGroup tab={tab} reviewer={reviewer} counts={data.counts} onTab={setTab}/>}
 
-          {tab === "pending" && items.length > 0 && <PendingByRule items={items} owners={owners} reviewer={reviewer} isMine={(item) => sessionRequired && Boolean(item.ownerId && isCurrentUser(item.ownerId))} onOpenTrip={onOpenTrip} onDone={refresh}/>}
+          {tab === "pending" && items.length > 0 && <PendingByRule items={items} reviewer={reviewer} isMine={(item) => sessionRequired && Boolean(item.ownerId && isCurrentUser(item.ownerId))} onOpenTrip={onOpenTrip} onDone={refresh}/>}
 
           {tab !== "pending" && items.length > 0 && (
             <div className="review-list">
               {items.map((item) => (
-                <ReceiptCard key={item.receiptId} item={item} owner={owners[item.tripId]} onOpenTrip={onOpenTrip}>
+                <ReceiptCard key={item.receiptId} item={item} onOpenTrip={onOpenTrip}>
                   {tab === "awaitingEmployee" && <EmployeeReply item={item} canReply={!sessionRequired || Boolean(item.ownerId && isCurrentUser(item.ownerId))} onDone={refresh}/>}
                   {tab === "autoApproved" && <p className="review-basis">{item.basis ?? "Passed automatically."}</p>}
                   {tab === "handled" && item.decision && (
                     <p className="review-basis">
                       <Chip tone={item.decision.action === "approve" ? "savanna" : "rose"}>{item.decision.action === "approve" ? "Approved" : "Rejected"}</Chip>
-                      <span>{dateTime(item.decision.decidedAt)}{item.decision.by && isCurrentUser(item.decision.by) ? " by you" : ""}</span>
+                      <span>{dateTime(item.decision.decidedAt)}{item.decision.by && sessionRequired && isCurrentUser(item.decision.by) ? " by you" : item.decision.byName ? ` by ${item.decision.byName}` : ""}</span>
                       {item.decision.action === "approve" && <span>{item.decision.vatClaimed ? "VAT included in the claim" : "No VAT claimed"}</span>}
                       {item.decision.note && <span>&ldquo;{item.decision.note}&rdquo;</span>}
                     </p>
@@ -152,15 +142,17 @@ function EmptyGroup({ tab, reviewer, counts, onTab }: { tab: GroupKey; reviewer:
   };
   const next = TABS.find((t) => t.key !== tab && counts[t.key] > 0);
   return (
-    <div className="card review-empty">
+    <div className="card review-empty" data-testid="empty-state">
       <p>{text[tab]}</p>
-      {next && <button type="button" className="btn btn--secondary" onClick={() => onTab(next.key)}>Show {next.label.toLowerCase()} ({counts[next.key]})</button>}
+      {next
+        ? <button type="button" className="btn btn--secondary" onClick={() => onTab(next.key)}>Show {next.label.toLowerCase()} ({counts[next.key]})</button>
+        : <a className="btn btn--secondary" href={reviewer ? "#expenses" : "#trips"}>{reviewer ? "Open Expenses" : "Open My Trips"}</a>}
     </div>
   );
 }
 
-function PendingByRule({ items, owners, reviewer, isMine, onOpenTrip, onDone }: {
-  items: QueueItem[]; owners: Record<string, string>; reviewer: boolean; isMine: (item: QueueItem) => boolean; onOpenTrip: (id: string) => void; onDone: () => void;
+function PendingByRule({ items, reviewer, isMine, onOpenTrip, onDone }: {
+  items: QueueItem[]; reviewer: boolean; isMine: (item: QueueItem) => boolean; onOpenTrip: (id: string) => void; onDone: () => void;
 }) {
   const groups = useMemo(() => {
     const map = new Map<string, { hit: Hit; items: QueueItem[] }>();
@@ -183,7 +175,7 @@ function PendingByRule({ items, owners, reviewer, isMine, onOpenTrip, onDone }: 
           </div>
           <div className="review-list">
             {rows.map((item) => (
-              <ReceiptCard key={item.receiptId} item={item} owner={owners[item.tripId]} onOpenTrip={onOpenTrip}>
+              <ReceiptCard key={item.receiptId} item={item} onOpenTrip={onOpenTrip}>
                 {reviewer && !isMine(item) ? <Decision item={item} onDone={onDone}/> : (
                   <p className="review-basis">{reviewer ? "This is your own claim; another member of finance decides it." : "Waiting for finance to decide."}</p>
                 )}
@@ -196,13 +188,19 @@ function PendingByRule({ items, owners, reviewer, isMine, onOpenTrip, onDone }: 
   );
 }
 
-function ReceiptCard({ item, owner, onOpenTrip, children }: { item: QueueItem; owner?: string; onOpenTrip: (id: string) => void; children?: React.ReactNode }) {
+function ReceiptCard({ item, onOpenTrip, children }: { item: QueueItem; onOpenTrip: (id: string) => void; children?: React.ReactNode }) {
   return (
     <article className="review-item" aria-label={`${item.vendor}, ${date(item.date)}`}>
       <div className="review-item-head">
         <div className="review-item-title">
           <strong>{item.vendor}</strong>
-          <span>{date(item.date)} · {item.category}{owner ? ` · ${owner}` : ""}</span>
+          <span>{date(item.date)} · {item.category}{item.ownerName ? ` · ${item.ownerName}` : ""}</span>
+          {(item.source === "manual" || item.hasFile === false) && (
+            <span className="review-item-tags">
+              {item.source === "manual" && <span className="entry-tag">Typed in</span>}
+              {item.hasFile === false && <span className="entry-tag">No document attached</span>}
+            </span>
+          )}
         </div>
         <button type="button" className="btn btn--ghost review-trip" onClick={() => onOpenTrip(item.tripId)} aria-label={`Open claim ${item.tripId}`}>
           <span className="mono">{item.tripId}</span> <Icon name="chevron" size={12}/>
@@ -223,8 +221,8 @@ function ReceiptCard({ item, owner, onOpenTrip, children }: { item: QueueItem; o
       {item.state === "pending" && item.suggestedAction && <div className="review-suggestion"><Icon name="sparkle" size={12}/> {SUGGESTION[item.suggestedAction]} <span>· from the rules above</span></div>}
       {item.infoRequest && (
         <div className="review-thread">
-          <div><span className="review-thread-who">Finance asked</span> <span className="review-thread-when">{dateTime(item.infoRequest.at)}</span><p>{item.infoRequest.message}</p></div>
-          {item.infoRequest.response && <div><span className="review-thread-who">Employee answered</span> <span className="review-thread-when">{dateTime(item.infoRequest.response.at)}</span><p>{item.infoRequest.response.message}</p></div>}
+          <div><span className="review-thread-who">Finance asked{item.infoRequest.requestedByName ? ` · ${item.infoRequest.requestedByName}` : ""}</span> <span className="review-thread-when">{dateTime(item.infoRequest.at)}</span><p>{item.infoRequest.message}</p></div>
+          {item.infoRequest.response && <div><span className="review-thread-who">Employee answered{item.infoRequest.response.byName ? ` · ${item.infoRequest.response.byName}` : ""}</span> <span className="review-thread-when">{dateTime(item.infoRequest.response.at)}</span><p>{item.infoRequest.response.message}</p></div>}
         </div>
       )}
       {children}

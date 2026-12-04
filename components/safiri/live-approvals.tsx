@@ -9,6 +9,7 @@
 import { useEffect, useState } from "react";
 import type { Trip } from "@/lib/db/schema";
 import { Avatar, Chip, Icon, Rand, RunDot } from "./atoms";
+import { useLiveTick } from "./live-refresh";
 import { apiJson } from "./demo-context";
 import { currentReviewer, stageLabel, workflowLabel } from "@/lib/travel/workflow-display";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
@@ -25,16 +26,16 @@ export const LiveApprovalsQueue = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const { sessionRequired, isCurrentUser } = useAuth();
+  const live = useLiveTick();
 
   useEffect(() => {
     let dead = false;
     setError(null);
-    setTrips(null);
     apiJson<{ trips?: Trip[] }>("/api/trips")
       .then((j) => { if (!dead) setTrips((j.trips ?? []).filter(isAwaitingDecision)); })
       .catch((e) => { if (!dead) setError(e); });
     return () => { dead = true; };
-  }, [reload]);
+  }, [reload, live]);
 
   return (
     <div className="page">
@@ -51,8 +52,7 @@ export const LiveApprovalsQueue = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id
           {trips && trips.length === 0 && (
             <div className="page-empty">
               <Icon name="check" size={26} color="var(--savanna)"/>
-              <strong>Inbox zero. No trips awaiting approval.</strong>
-              <p>New requests that need a manager or finance decision will appear here.</p>
+              <p data-testid="empty-state">Nothing is waiting for a decision; new requests that need a manager or finance decision appear here.</p>
               {onNavigate && <button type="button" className="btn btn--secondary" onClick={() => onNavigate("trips")}>Open My Trips</button>}
             </div>
           )}

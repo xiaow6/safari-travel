@@ -12,13 +12,19 @@ import { Chip, Icon, Rand } from "./atoms";
 import { useAuth } from "./auth-context";
 import { apiJson } from "./demo-context";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
-import { ruleName } from "./policy-display";
+import { ruleName, useBusinessCalendar } from "./policy-display";
+
+const addMonths = (month: string, delta: number) => {
+  const [y, m] = month.split("-").map(Number);
+  const i = y * 12 + (m - 1) + delta;
+  return `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}`;
+};
 
 type SplitRow = { key: string; label: string; amountZar: number; tripCount: number; legCount: number; share: number | null };
 export type SummaryReport = {
   generatedAt: string;
   dataBasis: { simulated: boolean; reason: string };
-  period: { from: string; to: string; months: string[]; timeZone: string };
+  period: { from: string; to: string; months: string[]; timeZone: string; utcOffset?: string };
   spend: {
     totalZar: number; tripCount: number; legCount: number;
     byMonth: Array<{ month: string; amountZar: number; tripCount: number; legCount: number }>;
@@ -30,14 +36,16 @@ export type SummaryReport = {
     withJustification: { count: number; share: number | null };
     byOutcome: { within: number; "approval-required": number; over: number; notRecorded: number };
     exceptionsByRule: Array<{ ruleId: string; trips: number }>;
+    recordSource?: { policyAtSubmission: number; justificationOnly: number; none: number };
   };
   savings: {
     vsTripCap: { savedZar: number; tripsUnderCap: number; overCapZar: number; tripsOverCap: number; tripsWithoutCap: number };
     vsApprovedAmount: { savedZar: number; tripsUnderApproved: number; exceededZar: number; tripsOverApproved: number; tripsWithoutApprovedAmount: number };
+    vsHotelCap?: { savedZar: number; legsUnderCap: number; overCapZar: number; legsOverCap: number; legsWithoutCap: number; legsWithoutRecord: number };
   };
   bbee: {
     preferredMaxLevel: number; preferredSpendShare: number | null; reason: string | null; missingField: string | null;
-    preferredSpendZar: number; knownLevelSpendZar: number; unknownLevelSpendZar: number; knownLevelShare: number | null;
+    preferredSpendZar: number; knownLevelSpendZar: number; unknownLevelSpendZar: number; knownLevelShare: number | null; unknownLevelShare?: number | null;
     byLevel: Array<{ level: number; amountZar: number; legCount: number }>;
     suppliersWithoutLevel: Array<{ supplier: string; amountZar: number; legCount: number }>;
   };
@@ -201,12 +209,18 @@ export const ReportsPage = () => {
   const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(false);
 
+  // The demonstration runs on a fixed business date: its twelve months end
+  // there, so paid demo trips appear without changing the period.
+  const { businessMonth } = useBusinessCalendar();
+  const defaultPeriod = businessMonth ? { from: addMonths(businessMonth, -11), to: businessMonth } : null;
   const query = useMemo(() => {
     const q = new URLSearchParams();
-    if (period) { q.set("from", period.from); q.set("to", period.to); }
+    const chosen = period ?? defaultPeriod;
+    if (chosen) { q.set("from", chosen.from); q.set("to", chosen.to); }
     if (!sessionRequired) q.set("actorId", DEMO_FINANCE_ID);
     return q;
-  }, [period, sessionRequired]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [period, sessionRequired, businessMonth]);
 
   useEffect(() => {
     if (!allowed) return;
@@ -279,18 +293,18 @@ export const ReportsPage = () => {
             <div className={loading ? "report-body is-loading" : "report-body"}>
               <div className="report-basis" data-testid="report-data-basis">
                 <Icon name="info" size={13}/>
-                <span><strong>Based on simulated transactions.</strong> {r.dataBasis.reason} {monthLong(r.period.from)} to {monthLong(r.period.to)}.</span>
+                <span><strong>Based on simulated transactions.</strong> {r.dataBasis.reason} {monthLong(r.period.from)} to {monthLong(r.period.to)}{r.period.utcOffset ? `, months cut at midnight South African time (UTC${r.period.utcOffset})` : ""}.</span>
               </div>
 
               <div className="report-tiles">
                 <Tile label={`Spend with B-BBEE Level 1–${b.preferredMaxLevel} suppliers`} testId="report-bbee"
                   foot={b.preferredSpendShare !== null
-                    ? <><Rand amount={b.preferredSpendZar}/> of <Rand amount={r.spend.totalZar}/></>
+                    ? <><Rand amount={b.preferredSpendZar}/> of <Rand amount={r.spend.totalZar}/>{b.unknownLevelSpendZar > 0 && <> · <strong>{pct(b.unknownLevelShare ?? null)} of spend has no recorded level</strong>, counted as not preferred{b.reason ? <span className="report-tile-reason">{b.reason}</span> : null}</>}</>
                     : b.suppliersWithoutLevel.length > 0
                       ? <>No level recorded for: {b.suppliersWithoutLevel.slice(0, 3).map((s) => s.supplier).join(", ")}{b.suppliersWithoutLevel.length > 3 ? ` and ${b.suppliersWithoutLevel.length - 3} more` : ""}.</>
                       : null}>
                   {b.preferredSpendShare !== null
-                    ? <span className="report-hero">{pct(b.preferredSpendShare)}</span>
+                    ? <span className="report-hero">{b.unknownLevelSpendZar > 0 && <span className="report-hero-qualifier">at least </span>}{pct(b.preferredSpendShare)}</span>
                     : <span className="report-na">Not available<small>{b.reason}</small></span>}
                 </Tile>
                 <Tile label="Total spend" testId="report-total" foot={<>{plural(r.spend.tripCount, "trip")} · {plural(r.spend.legCount, "booking")}</>}>
@@ -310,7 +324,13 @@ export const ReportsPage = () => {
                 </Tile>
               </div>
 
-              {r.spend.byMonth.length > 0 && <MonthlySpendChart rows={r.spend.byMonth}/>}
+              {r.spend.totalZar === 0 && (
+                <div className="card review-empty" data-testid="empty-state">
+                  <p>No trip was paid in this period, so there is no spend to report yet; paid trips appear here by the month they settled.</p>
+                  <a className="btn btn--secondary" href="#approvals">Open Approvals</a>
+                </div>
+              )}
+              {r.spend.byMonth.length > 0 && r.spend.totalZar > 0 && <MonthlySpendChart rows={r.spend.byMonth}/>}
 
               <div className="report-grid-2">
                 <SplitTable title="By cost centre" rows={r.spend.byCostCentre} countLabel="Trips" empty="No spend in this period."/>
@@ -325,6 +345,11 @@ export const ReportsPage = () => {
                     <tbody>
                       {OUTCOME_LABELS.map(([key, label]) => <tr key={key}><th scope="row">{label}</th><td className="num">{c.byOutcome[key]}</td></tr>)}
                       <tr><th scope="row">Submitted with a reason for an exception</th><td className="num">{c.withJustification.count} ({pct(c.withJustification.share)})</td></tr>
+                      {c.recordSource && <>
+                        <tr><th scope="row">Judged by the policy result stored at submission</th><td className="num">{c.recordSource.policyAtSubmission}</td></tr>
+                        <tr><th scope="row">Judged by the stored reason only (older trips)</th><td className="num">{c.recordSource.justificationOnly}</td></tr>
+                        <tr><th scope="row">Nothing stored, so not judged</th><td className="num">{c.recordSource.none}</td></tr>
+                      </>}
                     </tbody>
                   </table>
                   {c.exceptionsByRule.length > 0 && (
@@ -345,6 +370,11 @@ export const ReportsPage = () => {
                     <tr><th scope="row">Saved against approved amounts</th><td className="num"><Rand amount={r.savings.vsApprovedAmount.savedZar}/></td></tr>
                     <tr><th scope="row">Above approved amounts</th><td className="num"><Rand amount={r.savings.vsApprovedAmount.exceededZar}/> · {plural(r.savings.vsApprovedAmount.tripsOverApproved, "trip")}</td></tr>
                     <tr><th scope="row">Trips without an approved amount</th><td className="num">{r.savings.vsApprovedAmount.tripsWithoutApprovedAmount}</td></tr>
+                    {r.savings.vsHotelCap && <>
+                      <tr><th scope="row">Saved against hotel caps at submission</th><td className="num"><Rand amount={r.savings.vsHotelCap.savedZar}/> · {plural(r.savings.vsHotelCap.legsUnderCap, "stay")}</td></tr>
+                      <tr><th scope="row">Over hotel caps</th><td className="num"><Rand amount={r.savings.vsHotelCap.overCapZar}/> · {plural(r.savings.vsHotelCap.legsOverCap, "stay")}</td></tr>
+                      <tr><th scope="row">Stays without a cap · submitted before caps were recorded</th><td className="num">{r.savings.vsHotelCap.legsWithoutCap} · {r.savings.vsHotelCap.legsWithoutRecord}</td></tr>
+                    </>}
                   </tbody></table>
                 </section>
               </div>

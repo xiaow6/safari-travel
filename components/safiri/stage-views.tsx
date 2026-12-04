@@ -25,7 +25,7 @@ import { useAuth } from "./auth-context";
 import { PlanOffers } from "./plan-offers";
 import { CATEGORY_LABELS, ReceiptEntryPanel, ReceiptRowExtras } from "./receipt-entry";
 import {
-  MIN_REASON_CHARS, PolicyChip, PolicyResults, QuoteNote, durationText, earliestQuoteExpiry, latestCartPolicy,
+  MIN_REASON_CHARS, PolicyChip, useBusinessCalendar, DestinationNotice, destinationPlace, PolicyResults, QuoteNote, durationText, earliestQuoteExpiry, latestCartPolicy,
   offerPolicies, quoteClock, quoteState, useBusinessNow, type PolicyEvaluation, type PolicyJustification,
 } from "./policy-display";
 
@@ -48,6 +48,8 @@ interface ViewProps {
   policyGate?: { message: string; policy?: PolicyEvaluation | null } | null;
   /** False when the current decision belongs to another signed-in user. */
   canAct?: boolean;
+  /** The owner may refresh lapsed quotes on this stage (opKey "requote"). */
+  canRequote?: boolean;
 }
 
 const OpButton = ({ op, onAdvance, pending }: { op: Operation; onAdvance: ViewProps["onAdvance"]; pending?: boolean }) => (
@@ -98,7 +100,20 @@ const ownerName = (trip: any) => {
 
 const legKey = (leg: any) => `${leg.kind}|${leg.vendor}|${leg.amountZar}`;
 
-const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: ViewProps) => {
+/** "Refresh prices" for the owner when a quote on the trip has lapsed. */
+const RequoteBar = ({ trip, onAdvance, pending, now }: { trip: any; onAdvance: ViewProps["onAdvance"]; pending?: boolean; now: number }) => {
+  const q = quoteState(earliestQuoteExpiry(trip.bookings ?? []), now);
+  if (q.kind !== "expired") return null;
+  return (
+    <div className="requote-bar" data-testid="requote-bar">
+      <Icon name="clock" size={14} color="var(--rose)"/>
+      <span><strong>Some prices have expired.</strong> Refresh them to get the same suppliers&apos; current prices; you see what changed before anything is submitted or approved.</span>
+      <button type="button" className="btn btn--primary" disabled={pending} onClick={() => onAdvance("requote")}><Icon name="refresh" size={12}/> Refresh prices</button>
+    </div>
+  );
+};
+
+const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRequote }: ViewProps) => {
   const [reply, setReply] = useState("");
   const [reason, setReason] = useState("");
   const [reasonError, setReasonError] = useState<string | null>(null);
@@ -116,7 +131,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: Vie
     (leg.offerId && (chosen.get(leg.offerId) ?? searched.get(leg.offerId))) || chosen.get(legKey(leg));
   // Results the server stored with a hold name the cart item they concern.
   const heldFor = (i: number): PolicyEvaluation | undefined => {
-    const own = (trip.submissionHold?.results ?? []).filter((r) => r.itemIndex === i && r.outcome !== "within");
+    const own = (trip.policy?.results ?? trip.submissionHold?.results ?? []).filter((r) => r.itemIndex === i && r.outcome !== "within");
     if (!own.length) return undefined;
     return { outcome: own.some((r) => r.outcome === "over") ? "over" : "approval-required", results: own };
   };
@@ -124,10 +139,12 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: Vie
   const knownExceptions = legPolicies.flatMap((p) => p?.results.filter((r) => r.outcome !== "within") ?? []);
   // The server holds an over-policy cart at plan until a reason is given.
   const hold = trip.submissionHold?.code === "policy_justification_required" ? trip.submissionHold : null;
+  const blocked = trip.submissionHold?.code === "destination_blocked" || trip.policy?.destination?.level === "blocked";
+  const destination = trip.policy?.destination ?? trip.submissionHold?.destination ?? null;
   const minChars = typeof hold?.minChars === "number" && hold.minChars > 0 ? hold.minChars : MIN_REASON_CHARS;
   const gateResults = (policyGate?.policy?.results ?? hold?.results ?? []).filter((r) => r.outcome !== "within");
   // A reason is needed when the server holds the trip or refused it, or an option in the cart is outside policy.
-  const needsReason = Boolean(policyGate) || Boolean(hold) || legPolicies.some((p) => p && p.outcome !== "within");
+  const needsReason = !blocked && (Boolean(policyGate) || Boolean(hold) || legPolicies.some((p) => p && p.outcome !== "within"));
   useEffect(() => { if (policyGate) reasonRef.current?.focus(); }, [policyGate]);
 
   const submit = (opKey: string, note?: string) => {
@@ -250,6 +267,19 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: Vie
         </div>
       )}
 
+      {!needsClarification && blocked && (
+        <div className="dest-stop card" role="alert" data-testid="destination-blocked">
+          <Icon name="lock" size={16} color="var(--rose)"/>
+          <div>
+            <strong>This trip cannot be submitted: your organisation has blocked travel to {destination ? destinationPlace(destination) : trip.destination}.</strong>
+            {destination?.note && <p>{destination.note}</p>}
+            <p>Change the destination with Edit brief, or ask your administrator if the trip must go ahead.</p>
+          </div>
+        </div>
+      )}
+      {!needsClarification && !blocked && destination && (
+        <DestinationNotice notice={destination} routeNote={destination.level === "extra-approval" ? "Because of this destination the request goes to a two-step approval (department, then finance), whatever the amount." : null}/>
+      )}
       <div className="card card-shadow" style={{padding: 20, opacity: needsClarification ? 0.6 : 1}}>
         <div className="section-label" style={{marginBottom: 14}}>Trip brief — Plan stage</div>
 
@@ -313,7 +343,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: Vie
           </>
         )}
 
-        <div style={{
+        {!blocked && <div style={{
           marginTop: 16, padding: 12,
           background: "var(--brand-tint)", border: "1px solid var(--brand-border)",
           borderRadius: 10, display: "flex", gap: 10, alignItems: "flex-start",
@@ -325,7 +355,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: Vie
               ? "Once you've answered Safiri's question above, the brief and the cart estimate will fill in."
               : "The prepared request follows its selected approval route. Review the next decision before any simulated booking is made."}
           </div>
-        </div>
+        </div>}
       </div>
       {!needsClarification && trip.bookings?.length > 0 && (
         <PlanOffers
@@ -351,6 +381,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: Vie
           }}
         />
       )}
+      {!needsClarification && canRequote && <RequoteBar trip={trip} onAdvance={onAdvance} pending={pending} now={now}/>}
       {!needsClarification && needsReason && (
         <div className="policy-reason card" data-testid="policy-reason">
           <label htmlFor="policy-reason-input" className="policy-reason-label">Reason for going outside travel policy</label>
@@ -413,7 +444,8 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: Vie
             Re-opens the chat so you can change destination, dates, or who&apos;s travelling.
           </span>
           <div style={{flex: 1}}/>
-          <OperationsFooter trip={trip} operations={operations} onAdvance={submit} pending={pending}/>
+          <OperationsFooter trip={trip} operations={blocked ? operations.filter((op) => op.key !== "confirm-plan") : operations} onAdvance={submit} pending={pending}
+            hint={blocked ? "Submitting is not possible for a blocked destination." : undefined}/>
         </div>
       )}
     </div>
@@ -424,7 +456,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: Vie
 /* APPROVE — Approval decision card                              */
 /* ============================================================ */
 
-const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true }: ViewProps) => {
+const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true, canRequote: ownerMayRequote }: ViewProps) => {
   const [note, setNote] = useState("");
   const [noteError, setNoteError] = useState<string | null>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
@@ -436,6 +468,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true 
   const reviewer = currentReviewer(trip);
   const title = self ? "Confirm your trip" : finance ? "Finance review · 2 of 2" : dual ? "Department review · 1 of 2" : "Manager approval";
   const overCap = trip.dynamicReapprovalDeltaZar && trip.dynamicReapprovalDeltaZar > 0;
+  const { eventDay } = useBusinessCalendar();
   const fmtDate = (iso?: string) =>
     iso ? new Date(iso).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "—";
   const nights = trip.startDate && trip.endDate ? Math.round((Date.parse(trip.endDate.slice(0, 10)) - Date.parse(trip.startDate.slice(0, 10))) / 86_400_000) : null;
@@ -461,11 +494,13 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true 
   // Prefer the policy result stored when the trip was submitted; older trips
   // fall back to the latest evaluate_policy tool result.
   const atSubmission = trip.policyAtSubmission && Array.isArray(trip.policyAtSubmission.results) ? trip.policyAtSubmission : null;
-  const policy = atSubmission ? { outcome: atSubmission.outcome, results: atSubmission.results } : latestCartPolicy(trip);
+  const policy = atSubmission ? { outcome: atSubmission.outcome, results: atSubmission.results }
+    : trip.policy?.results ? { outcome: trip.policy.outcome, results: trip.policy.results } : latestCartPolicy(trip);
   const submittedCaps = atSubmission?.hotelCaps ?? null;
   const exceptions = policy?.results.filter((r) => r.outcome !== "within") ?? [];
   const reason: PolicyJustification | undefined = trip.policyJustification;
-  const canRequote = quoteExpired && (!sessionRequired || isCurrentUser(trip.ownerId));
+  const canRequote = quoteExpired && (ownerMayRequote ?? (!sessionRequired || isCurrentUser(trip.ownerId)));
+  const destination = atSubmission?.destination ?? trip.policy?.destination ?? null;
 
   const decide = (opKey: string) => {
     const declining = opKey === "decline" || opKey === "finance-decline";
@@ -516,6 +551,12 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true 
           <div><dt>Requested by</dt><dd>{ownerName(trip)}</dd></div>
         </dl>
 
+        {destination && (
+          <DestinationNotice notice={destination} routeNote={destination.level === "extra-approval"
+            ? (dual ? "This request needs two approvals (department, then finance) because of its destination." : "This destination needs an extra approval.")
+            : null}/>
+        )}
+
         {overCap && (
           <div className="approval-alert" role="note">
             <Icon name="alert" size={14} color="var(--rose)"/>
@@ -527,7 +568,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true 
           <div className={`approval-reason${reason ? "" : " is-missing"}`} data-testid="policy-justification">
             <div className="approval-block-label">Traveller&apos;s reason for the policy exception</div>
             {reason
-              ? <><p>&ldquo;{reason.text}&rdquo;</p><small>Given {fmtDate(reason.at ?? reason.submittedAt)} when the request was submitted.</small></>
+              ? <><p>&ldquo;{reason.text}&rdquo;</p><small>Given {fmtDate(eventDay(reason.at ?? reason.submittedAt))} when the request was submitted.</small></>
               : <p>No reason was recorded for this request.</p>}
           </div>
         )}
@@ -540,7 +581,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true 
           {policy ? <PolicyResults results={policy.results} label="Policy results for this trip"/> : <p className="approval-muted">No per-rule policy result was recorded for this request.</p>}
           {atSubmission && (
             <p className="approval-muted" data-testid="policy-at-submission">
-              Checked when the request was submitted, {fmtDate(atSubmission.at)}{(atSubmission.round ?? 1) > 1 ? ` (round ${atSubmission.round})` : ""}.
+              Checked when the request was submitted, {fmtDate(eventDay(atSubmission.at))}{(atSubmission.round ?? 1) > 1 ? ` (round ${atSubmission.round})` : ""}.
               {submittedCaps
                 ? submittedCaps.defaultNightlyCapZar != null
                   ? <> Hotel caps then in force: default <Rand amount={submittedCaps.defaultNightlyCapZar}/> a night{submittedCaps.cities?.length ? `, plus ${submittedCaps.cities.length} cit${submittedCaps.cities.length === 1 ? "y" : "ies"} with their own cap` : ""}.</>
@@ -553,10 +594,12 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true 
         {quoteExpired && (
           <div className="approval-alert" role="alert">
             <Icon name="clock" size={14} color="var(--rose)"/>
-            <span><strong>The quoted prices have expired.</strong> A decision needs current prices. {canRequote ? "Choose the options again below to get new quotes." : `Ask ${ownerName(trip)} to get new quotes for this trip; the decision buttons return once the prices are current.`}</span>
+            <span><strong>The quoted prices have expired.</strong> A decision needs current prices. {canRequote
+              ? "Refresh the prices; your approver then sees the new amounts."
+              : `${ownerName(trip)} is asked on their trip page to refresh the prices. The decision buttons return once the prices are current.`}</span>
+            {canRequote && <button type="button" className="btn btn--primary" disabled={pending} onClick={() => onAdvance("requote")}><Icon name="refresh" size={12}/> Refresh prices</button>}
           </div>
         )}
-
         {!canAct && reviewer && (
           <div className="waiting-note" id="trip-decision" data-testid="waiting-on">
             <Icon name="clock" size={14} color="var(--amber)"/>
@@ -1294,6 +1337,7 @@ const PaymentCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =>
   const delta = grandTotal - approved;
   const overTolerance = approved > 0 && delta / approved > 0.05;
   const settled = trip.paymentRecord;
+  const { demoDay } = useBusinessCalendar();
   const fmtDate = (iso?: string) =>
     iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 
@@ -1327,7 +1371,7 @@ const PaymentCardView = ({ trip, operations, onAdvance, pending }: ViewProps) =>
                 Charged <Rand amount={settled.chargedZar}/> to •••• {settled.cardLast4}
               </div>
               <div style={{fontSize: 11, color: "var(--text-3)", marginTop: 2}}>
-                Reference <span className="mono">{settled.reference}</span> · settled {fmtDate(settled.settledAt)}
+                Reference <span className="mono">{settled.reference}</span> · settled {demoDay ? new Date(`${demoDay}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : fmtDate(settled.settledAt)}
               </div>
             </div>
           </div>

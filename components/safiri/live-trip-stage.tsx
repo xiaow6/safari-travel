@@ -22,7 +22,8 @@
  * The human pane never waits for AI; the AI never blocks the human.
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLiveRefresh } from "./live-refresh";
 import { Chip, Icon, Rand, RunDot } from "./atoms";
 import { SafiriDSLRenderer } from "./dsl-renderer";
 import { STAGE_VIEWS } from "./stage-views";
@@ -45,6 +46,54 @@ type LiveTrip = Trip & { travellers?: { id: string; firstName: string; lastName:
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 
+type PriceChange = { legs: Array<{ kind: string; vendor: string; from: number; to: number }>; fromTotal: number; toTotal: number };
+
+/** Legs whose price or offer a re-quote replaced, and the totals before and after. */
+function priceChangeOf(before: LiveTrip, after: LiveTrip): PriceChange {
+  const legs = (after.bookings ?? []).flatMap((leg, i) => {
+    const old = before.bookings?.[i];
+    if (!old || (old.amountZar === leg.amountZar && old.offerId === leg.offerId && old.quoteExpiresAt === leg.quoteExpiresAt)) return [];
+    return [{ kind: leg.kind, vendor: leg.vendor, from: old.amountZar, to: leg.amountZar }];
+  });
+  const total = (t: LiveTrip) => (t.bookings ?? []).reduce((sum, leg) => sum + (leg.amountZar ?? 0), 0);
+  return { legs, fromTotal: total(before), toTotal: total(after) };
+}
+
+function PriceChangeNote({ change, onClose }: { change: PriceChange; onClose: () => void }) {
+  const delta = change.toTotal - change.fromTotal;
+  return (
+    <div className="requote-result" role="status" data-testid="requote-result">
+      <Icon name="refresh" size={14}/>
+      <div>
+        <strong>Prices refreshed.</strong>{" "}
+        {delta === 0 ? <>The total is unchanged at <Rand amount={change.toTotal}/>.</> : <>The total went {delta > 0 ? "up" : "down"} by <Rand amount={Math.abs(delta)}/>: <Rand amount={change.fromTotal}/> → <Rand amount={change.toTotal}/>.</>}
+        {change.legs.length > 0 && (
+          <ul aria-label="Price changes">
+            {change.legs.map((leg, i) => (
+              <li key={i}>{leg.vendor} ({leg.kind}): <Rand amount={leg.from}/> → <Rand amount={leg.to}/>{leg.to === leg.from ? " · new quote, same price" : ""}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <button type="button" className="btn btn--ghost btn--icon" aria-label="Dismiss price changes" onClick={onClose}><Icon name="x" size={12}/></button>
+    </div>
+  );
+}
+
+/** Plain words for a trip that changed while this page showed an older state. */
+function whatHappened(fresh: LiveTrip, body: { error?: string; current?: { decision?: string; byName?: string } }): string {
+  const nameOf = (id?: string) => fresh.approvalWorkflow?.steps?.find((step) => step.actorId === id)?.actorName;
+  const last = [...(fresh.approvals ?? [])].reverse()[0];
+  const by = body.current?.byName ?? nameOf(last?.approverId);
+  if (fresh.stage === "cancelled" || fresh.status === "cancelled") {
+    return last?.decision === "decline" ? `Already declined${by ? ` by ${by}` : ""}. The trip is cancelled; nothing was changed by this click.` : "This trip was cancelled in the meantime; nothing was changed by this click.";
+  }
+  if (last && (last.decision === "approve" || last.decision === "approve-with-note")) {
+    return `Already approved${by ? ` by ${by}` : ""}. The page now shows where the trip is.`;
+  }
+  return "This trip changed in the meantime (another tab or another person). The page now shows its current state; check it before acting again.";
+}
+
 export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; onBack: () => void; onOpenTrip?: (id: string) => void }) => {
   const [trip, setTrip] = useState<LiveTrip | null>(null);
   const [stages, setStages] = useState<StageMap | null>(null);
@@ -57,6 +106,8 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   const [pending, setPending] = useState(false);
   const [pendingOpKey, setPendingOpKey] = useState<string | null>(null);
   const [policyGate, setPolicyGate] = useState<{ message: string; policy?: PolicyEvaluation | null } | null>(null);
+  // What a re-quote changed, shown until the next action.
+  const [priceChange, setPriceChange] = useState<PriceChange | null>(null);
   const [agentCollapsed, setAgentCollapsed] = useState(false);
   const [userToggledAgent, setUserToggledAgent] = useState(false);
   const { sessionRequired, isCurrentUser } = useAuth();
@@ -87,6 +138,27 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
     return () => { dead = true; };
   }, [tripId]);
 
+  // Keep the page current while someone else acts on the trip (an approver,
+  // a second tab). Skipped while this page has a request in flight.
+  const pendingRef = useRef(false);
+  pendingRef.current = pending;
+  const tripRef = useRef<LiveTrip | null>(null);
+  tripRef.current = trip;
+  const reloadTrip = useCallback(async (): Promise<LiveTrip | null> => {
+    const r = await fetch(`/api/trips/${tripId}`);
+    if (!r.ok) return null;
+    const body = await r.json().catch(() => null);
+    return body?.trip ?? null;
+  }, [tripId]);
+  useLiveRefresh(() => {
+    if (pendingRef.current || !tripRef.current) return;
+    reloadTrip().then((fresh) => {
+      if (!fresh || pendingRef.current) return;
+      const current = tripRef.current;
+      if (!current || current.id !== fresh.id || current.updatedAt !== fresh.updatedAt || current.stage !== fresh.stage) setTrip(fresh);
+    }).catch(() => {});
+  });
+
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent<LiveTrip>).detail;
@@ -107,6 +179,8 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
     setPending(true);
     setPendingOpKey(opKey);
     setError(null);
+    setPriceChange(null);
+    const before = trip;
     try {
       const r = await fetch(`/api/trips/${trip.id}/advance`, {
         method: "POST",
@@ -120,9 +194,25 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
         }),
       });
       const j = await r.json().catch(() => ({}));
-      if (r.status === 403) {
+      // A refusal may mean the trip moved on elsewhere (another tab, another
+      // person): reload it and say what happened before blaming access.
+      const moved = (r.status === 403 || (r.status === 409 && !["destination_blocked", "no_expired_quotes", "requote_unavailable", "approval_routing_unresolved", "last_admin"].includes(j.code)))
+        ? await reloadTrip().catch(() => null) : null;
+      if (moved && (moved.stage !== trip.stage || (moved.approvalWorkflow?.round ?? 1) !== (trip.approvalWorkflow?.round ?? 1) || moved.status !== trip.status)) {
+        setTrip(moved);
+        setPolicyGate(null);
+        setError(whatHappened(moved, j));
+      } else if (r.status === 403) {
         const reviewer = currentReviewer(trip);
         setError(/actor not allowed/i.test(j.error ?? "") && reviewer ? `Only ${reviewer.actorName} (${reviewer.roleLabel}) can make this decision.` : NO_ACCESS_MESSAGE);
+      } else if (r.status === 409 && (j.code === "no_expired_quotes" || j.code === "requote_unavailable")) {
+        if (moved) setTrip(moved);
+        setError(j.code === "no_expired_quotes"
+          ? "No price on this trip has expired, so there is nothing to refresh."
+          : `${j.error ?? "A supplier no longer offers this option."} Prices were not changed.`);
+      } else if (r.status === 409 && j.code === "destination_blocked") {
+        if (moved) setTrip(moved);
+        setError(j.destination?.note ? `This destination is blocked by your organisation: ${j.destination.note}` : (j.error || "This destination is blocked by your organisation."));
       } else if (r.status === 422 && j.code === "policy_justification_required") {
         // The plan view asks for the reason next to the policy results.
         setPolicyGate({ message: j.error, policy: j.policy ?? null });
@@ -131,6 +221,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
         setPolicyGate(null);
         const fresh = await apiJson(`/api/trips/${trip.id}`);
         setTrip(fresh.trip);
+        if (opKey === "requote") setPriceChange(priceChangeOf(before, fresh.trip));
       }
     } catch (e) {
       setError(errorText(e));
@@ -240,6 +331,9 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   const waitingOn = !isTerminal ? currentReviewer(trip) : undefined;
   // Demo mode: the presenter acts at every step. With sign-in: only the recorded reviewer.
   const canAct = !waitingOn || isCurrentUser(waitingOn.actorId);
+  // A blocked destination cannot be submitted: the assistant panel offers no submit either.
+  const tripAny = trip as unknown as { submissionHold?: { code?: string } | null; policy?: { destination?: { level?: string } | null } | null };
+  const destinationBlocked = currentStageKey === "plan" && (tripAny.submissionHold?.code === "destination_blocked" || tripAny.policy?.destination?.level === "blocked");
   const myDecision = sessionRequired && Boolean(waitingOn) && canAct;
   const decisionPage = !isTerminal && currentSpec?.humanView === "approval-card";
 
@@ -332,6 +426,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
           <div style={{maxWidth: wide ? "none" : 900, margin: "0 auto"}}>
             {/* The decision page; the timeline below is a separate read-only view. */}
             <div data-testid="human-pane">
+            {priceChange && <PriceChangeNote change={priceChange} onClose={() => setPriceChange(null)}/>}
             {error && (
               <div role="alert" ref={errorRef} style={{
                 padding: 12, marginBottom: 16,
@@ -404,7 +499,8 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
                 <View
                   key={`${trip.id}:${currentStageKey}:${trip.approvalWorkflow?.round ?? 1}`}
                   trip={trip}
-                  operations={currentSpec?.operations ?? []}
+                  operations={(currentSpec?.operations ?? []).filter((op) => op.key !== "requote")}
+                  canRequote={(currentSpec?.operations ?? []).some((op) => op.key === "requote") && (!sessionRequired || isCurrentUser(trip.ownerId))}
                   onAdvance={(opKey: string, note?: string, extra?: { justification?: string }) => { void advance(opKey, note, extra); }}
                   policyGate={currentStageKey === "plan" ? policyGate : null}
                   pending={pending}
@@ -429,7 +525,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
             stages={stages}
             currentStageKey={currentStageKey}
             pending={pending}
-            canAct={canAct}
+            canAct={canAct && !destinationBlocked}
             onAction={(call) => { void advance(call); }}
             onChoose={(_, value) => { void advance(value); }}
             onCollapse={() => setAgentCollapsed(true)}

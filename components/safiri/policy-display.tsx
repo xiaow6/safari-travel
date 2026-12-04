@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import type { BookingLeg } from "@/lib/db/schema";
 import { Chip, Icon, Rand } from "./atoms";
 import { useDemoConfig } from "./demo-context";
+import { CITIES } from "@/lib/agents/inventory-gen";
 
 export type PolicyOutcome = "within" | "over" | "approval-required";
 export type PolicyRuleResult = { ruleId: string; outcome: PolicyOutcome; overByZar: number | null; message: string; itemIndex?: number };
@@ -160,4 +161,61 @@ export function offerPolicies(trip: { stageOutputs?: Array<{ toolCalls?: Array<{
     }
   }
   return map;
+}
+
+/**
+ * The business calendar the server reports (/api/demo). In the demonstration
+ * the business date is fixed, so an event recorded while it runs (a reason
+ * given, a policy check, a payment) is shown on that business day rather
+ * than on the browser's or server's real date. Outside the demonstration the
+ * recorded timestamp is used as it is.
+ */
+export function useBusinessCalendar() {
+  const { mode, baseDate } = useDemoConfig();
+  const demoDay = mode === "demo" && baseDate && /^\d{4}-\d{2}-\d{2}$/.test(baseDate) ? baseDate : null;
+  /** YYYY-MM-DD of a recorded event on the business calendar. */
+  const eventDay = (iso?: string | null): string | undefined => (demoDay ?? (iso ? iso.slice(0, 10) : undefined));
+  /** The current business month as YYYY-MM, or null when it follows the real clock. */
+  const businessMonth = demoDay ? demoDay.slice(0, 7) : null;
+  return { demoDay, eventDay, businessMonth };
+}
+
+/** The organisation's restricted-destination row that applies to a trip (lib/policy/destinations.ts). */
+export type DestinationNoticeInfo = {
+  code: string; scope: "city" | "country"; level: "blocked" | "extra-approval" | "advisory";
+  note: string; advisory: string | null; city: string | null; country: string | null;
+};
+
+const DEST_HEAD: Record<DestinationNoticeInfo["level"], string> = {
+  blocked: "Blocked destination",
+  "extra-approval": "Destination needs an extra approval",
+  advisory: "Travel advisory",
+};
+
+/** Notice for a restricted destination; `routeNote` adds what it did to the approval route. */
+/** "Cape Town" for CPT, "Nigeria" for NG; the code itself when the page cannot name it. */
+export function destinationPlace(notice: Pick<DestinationNoticeInfo, "code" | "scope" | "city" | "country">): string {
+  const code = String(notice.code ?? "").toUpperCase();
+  if (notice.scope === "country") {
+    try { const name = new Intl.DisplayNames(["en"], { type: "region" }).of(code); if (name && name !== code) return name; } catch { /* fall through */ }
+    return code;
+  }
+  const city = CITIES.find((c) => c.iata === code || c.iata === notice.city);
+  return city?.name ?? notice.city ?? code;
+}
+
+export function DestinationNotice({ notice, routeNote }: { notice: DestinationNoticeInfo | null | undefined; routeNote?: string | null }) {
+  if (!notice) return null;
+  const place = destinationPlace(notice);
+  return (
+    <div className={`dest-notice is-${notice.level}`} role="note" data-testid="destination-notice" aria-label={DEST_HEAD[notice.level]}>
+      <Icon name={notice.level === "advisory" ? "info" : "alert"} size={14}/>
+      <div>
+        <strong>{DEST_HEAD[notice.level]}: {place}{notice.scope === "country" ? ` (${notice.code}, whole country)` : ""}</strong>
+        <p>{notice.note}</p>
+        {notice.advisory && <p className="dest-advice"><span>Advice:</span> {notice.advisory}</p>}
+        {routeNote && <p className="dest-route">{routeNote}</p>}
+      </div>
+    </div>
+  );
 }
