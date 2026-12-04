@@ -68,7 +68,9 @@ Postgres 加载是异步的，所以在服务启动时完成：`instrumentation.
 4. 读取全部行，恢复 `db.state` 和 `nextId`。
 5. 所有集合都为空时写入演示种子（与原来一致），一次事务提交。
 
-任何一步失败，进程打印 `[safiri] Refusing to start: …` 后退出。脚本（`set-password` 等）调用 `await bootStore()` 走同一流程，结束时 `shutdownStore()` 释放连接和锁。
+任何一步失败，进程打印 `[safiri] Refusing to start: …` 后退出。脚本（`create-admin`、`set-password`）调用 `await bootStore()` 走同一流程，结束时 `shutdownStore()` 释放连接和锁；应用运行时执行脚本会被咨询锁拒绝，所以先停应用（`create-admin` 已在真实 Postgres 上验证，见 `docs/DEPLOY.zh-CN.md` 第 2 节）。
+
+不用容器启动时用 `npm run build && npm start`（standalone 服务，见 `docs/DEPLOY.zh-CN.md` 第 1 节）。设置了 `DATABASE_URL` 时启动器不会再补默认的 JSON 文件路径。
 
 运行中连接断开时：之后所有写事务失败（内存回滚），读取继续用内存数据；需要重启应用重新加载。之所以不自动重连，是因为断线时刚发出的 `COMMIT` 结果未知，重启从数据库重新加载是唯一可靠的状态。
 

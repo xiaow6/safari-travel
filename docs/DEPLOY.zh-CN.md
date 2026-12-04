@@ -19,11 +19,28 @@ docker build -t safiri-ai .
 docker compose up --build -d
 ```
 
-不用容器时，`npm run demo` 会先 `next build`，再运行 standalone 产物
-`.next/standalone/server.js`（而不是 `next start`）。启动器会把 `.next/static`
-（以及存在时的 `public/`）复制到 standalone 目录，按 `next start` 的规则读取项目根目录的
-`.env*` 文件，并把相对的 `SAFIRI_DATA_FILE` 解析到项目根目录，因此数据仍在
-`.local/safiri-demo.json`。仓库里的 `npm start`（`next start`）在 standalone 模式下会告警，不再用于生产启动。
+不用容器时：
+
+```bash
+npm run build
+npm start                                      # http://127.0.0.1:3000
+npm start -- --port 3100 --hostname 0.0.0.0    # 监听所有网卡（必须配合 SAFIRI_AUTH_MODE=required）
+```
+
+`npm start`（`scripts/start.mjs`）运行 standalone 产物 `.next/standalone/server.js`，
+不再是 `next start`（后者在 `output: "standalone"` 下会告警且不该用于生产）。启动器（与
+`npm run demo` 共用 `scripts/standalone.mjs`）会：
+
+- 每次启动前把 `.next/static`（以及存在时的 `public/`）复制到 standalone 目录，字体、样式和脚本才能被访问；
+- 按 `next start` 的规则读取项目根目录的 `.env*` 文件（已在进程环境里的变量优先）；
+- 把相对的 `SAFIRI_DATA_FILE` 解析到项目根目录；未设置时默认 `.local/safiri-demo.json`，
+  但设置了 `DATABASE_URL` 时不再补默认文件（两者同时设置会被拒绝启动）；
+- 端口取 `--port`、其次 `PORT`，默认 3000；地址只取 `--hostname`，默认 `127.0.0.1`。
+  与 `next start` 不同，不读取 shell 里常见的 `HOSTNAME`（通常是机器名），监听所有网卡必须显式写出；
+- 不修改 `SAFIRI_AI_MODE`、`SAFIRI_AUTH_MODE`：两者按环境变量（默认 demo）生效。
+
+还没有 `npm run build` 的产物时，`npm start` 直接报错退出并提示先构建。
+`npm run demo` 等于“`next build` + 以 `SAFIRI_AI_MODE=demo`、`127.0.0.1` 运行同一个 standalone 服务”。
 
 - 镜像使用 Next.js 的 standalone 输出（`next.config.ts` 中 `output: "standalone"`），
   运行时只包含 `server.js`、追踪出的 `node_modules` 子集和 `.next/static`。
@@ -31,6 +48,10 @@ docker compose up --build -d
 - 不包含 `.env*`、`.local/`、`tests/`、`docs/`（见 `.dockerignore`）。
 - 构建过程不访问字体或样式 CDN：字体在 `app/fonts/` 与 `geist` 包内。
   构建阶段只需要访问 npm registry 和基础镜像仓库。
+- 拉取基础镜像卡住并报 `error getting credentials … signal: terminated` 时，是本机 Docker 凭据助手
+  （Docker Desktop 的 `credsStore`）挂起，而不是 Docker Hub 不可达；公共镜像不需要凭据，可临时用一个
+  不含 `credsStore` 的 `DOCKER_CONFIG` 目录构建。2026-12-04 用这种方式完成了 `docker compose --profile postgres`
+  构建，并跑通 app-postgres + Postgres 17 + Mailpit（场景 03 共 7 封邮件、报表接口、容器内 `ops/create-admin.mjs`、重启后数据与发件状态保留）。
 - 请保留 `--init`（compose 中为 `init: true`），让 `docker stop` 的 SIGTERM 被正确转发和回收。
 - 镜像在 `/app/ops/` 带有两个运维命令 `create-admin.mjs` 和 `set-password.mjs`：
   构建时用 esbuild 把 `scripts/*.ts` 打成独立的 ESM 文件（合计约 50 KB），
@@ -84,7 +105,15 @@ docker compose up --build -d
    - 生产模式下登录 Cookie 带 `Secure`：除 `localhost`/`127.0.0.1` 外，必须经 HTTPS 访问才能登录。
 
 不用容器时等价的命令是 `npx tsx scripts/create-admin.ts …` 和 `npx tsx scripts/set-password.ts …`，
-同样要先停掉 `npm run demo`。
+同样要先停掉 `npm run demo` / `npm start`。
+
+使用 Postgres（`DATABASE_URL`，见 `docs/DATABASE.zh-CN.md`）时步骤相同：先 `npm run db:migrate`，
+再在应用停止时运行 `create-admin`（同一个 `DATABASE_URL`，`SAFIRI_DATA_FILE` 不设或为空）。
+空库会先写种子；应用运行中执行会因咨询锁被拒绝（“Another Safiri process already holds this
+database”），退出码 1。容器内用 `docker compose --profile postgres run --rm app-postgres node ops/create-admin.mjs …`。
+2026-12-04 已在真实 Postgres 17 上验证：新建、重复执行被拒（退出码 2）、`--force` 重发（旧链接作废）、
+提升已有用户、组织不存在、应用占用时被锁拒绝、密码错误与未迁移的库给出不含连接串的提示；
+esbuild 打包后的 `ops/create-admin.mjs` 同样可用；链接设置密码后能登录并调用接口。
 
 ## 3. 环境变量
 
