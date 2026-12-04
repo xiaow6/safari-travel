@@ -4,9 +4,11 @@
  *         tripSeed?: Partial<Trip>, justification?: string }
  *
  * Required sign-in mode: cart legs in tripSeed.bookings are validated and then
- * discarded; the plan stage builds the cart from server-issued offers, so no
- * price the browser sent reaches the approver. Demo mode (DEMO ONLY) keeps
- * scenario seed bookings as they are.
+ * discarded, unless they are exactly the legs of one of the server's own
+ * scenario fixtures (lib/pipeline/scenarios.ts: server-defined prices, used by
+ * the guided tiles). Otherwise the plan stage builds the cart from
+ * server-issued offers, so no price the browser chose reaches the approver.
+ * Demo mode (DEMO ONLY) keeps seed bookings as they are.
  *
  * `justification`: the traveller's reason when the cart is outside policy
  * (lib/policy/justification.ts); stored on the trip and in the audit log.
@@ -24,6 +26,7 @@ import { actorIdFor, requireActor } from "@/lib/auth/access";
 import { sanitiseTripSeed } from "@/lib/auth/trip-seed";
 import { db } from "@/lib/db/store";
 import { startTrip } from "@/lib/pipeline/runner";
+import { SCENARIOS } from "@/lib/pipeline/scenarios";
 import type { Trip } from "@/lib/db/schema";
 import { ContractViolationError } from "@/lib/pipeline/contract-check";
 import { ApprovalRoutingError } from "@/lib/org/approval-policy";
@@ -63,7 +66,7 @@ export async function POST(req: Request) {
         : body.tripSeed;
       if (tripSeed instanceof Response) return tripSeed;
       // Required mode: prices come only from the server's own quotes.
-      if (actor.required && tripSeed) delete (tripSeed as { bookings?: unknown }).bookings;
+      if (actor.required && tripSeed && !isScenarioCart(body.tripSeed?.bookings)) delete (tripSeed as { bookings?: unknown }).bookings;
       const trip = await startTrip(body.prompt!.trim(), {
         initiatorId: actorIdFor(actor, body.actorId),
         pipeline: body.pipeline,
@@ -86,6 +89,22 @@ export async function POST(req: Request) {
     if (actor.required && /no valid on-behalf grant/.test(message)) return json({ error: message }, 403);
     return json({ error: message }, 500);
   }
+}
+
+/** Exactly the cart of a server scenario fixture (same legs, same order). */
+function isScenarioCart(bookings: unknown): boolean {
+  if (!Array.isArray(bookings) || bookings.length === 0) return false;
+  const sent = canonical(bookings);
+  return SCENARIOS.some((scenario) => {
+    const legs = (scenario.seedTrip as { bookings?: unknown } | undefined)?.bookings;
+    return Array.isArray(legs) && canonical(legs) === sent;
+  });
+}
+
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, v) => v && typeof v === "object" && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, (v as Record<string, unknown>)[k]]))
+    : v);
 }
 
 function json(body: unknown, status = 200) {

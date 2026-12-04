@@ -327,6 +327,16 @@ describe("server-issued offers in the cart (required sign-in)", () => {
     assert.ok(trip.bookings.filter((leg) => leg.kind === "flight" || leg.kind === "hotel").every((leg) => leg.offerId), "every quotable leg names a server offer");
   });
 
+  it("a guided tile's server-defined scenario cart keeps its fixed total in required mode", async () => {
+    const cookie = await login("USR-sipho");
+    assert.equal((await startScenario("03", cookie)).totalZar, 29_860);
+    const fixture = scenarios.find((s) => s.id === "03")!;
+    const altered = structuredClone(fixture.seedTrip) as { bookings: Array<{ amountZar: number }> };
+    altered.bookings[1].amountZar -= 1;
+    const { body } = await read(await startRoute.POST(request({ prompt: fixture.seedPrompt, pipeline: "booking", tripSeed: altered }, { cookie })));
+    assert.ok(tripOf((body.trip as Trip).id).bookings.every((leg) => leg.amountZar !== 16_079), "one changed price makes it a client cart");
+  });
+
   it("demo mode keeps the client-described leg (simulated price rise)", async () => {
     delete process.env.SAFIRI_AUTH_MODE;
     const trip = await startScenario("03");
