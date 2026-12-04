@@ -10,7 +10,6 @@ import { actorIdFor, canViewReceipt, forbidden, requireActor } from "@/lib/auth/
 import { db } from "@/lib/db/store";
 import { canDecideClaim } from "@/lib/expenses/access";
 import { decideReceipt, QueueError, queueItem, requestInfo } from "@/lib/expenses/queue";
-import type { ExpenseReceipt } from "@/lib/expenses/types";
 
 export const runtime = "nodejs";
 
@@ -33,7 +32,7 @@ export async function POST(req: Request) {
   if (body.action !== "request-info" && body.message !== undefined) return json({ error: "message is only for request-info; use note.", field: "message" }, 400);
   if (body.note !== undefined && !text(body.note, 1000)) return json({ error: "note must be 1–1000 characters.", field: "note" }, 400);
 
-  const receipt = db.state.receipts.find((candidate) => candidate.id === body.receiptId) as ExpenseReceipt | undefined;
+  const receipt = db.state.receipts.find((candidate) => candidate.id === body.receiptId);
   if (!receipt || (ctx.required && !canViewReceipt(ctx.user, receipt))) return json({ error: "receipt not found" }, 404);
   const trip = db.state.trips.find((candidate) => candidate.id === receipt.tripId);
   if (!trip) return json({ error: "receipt not found" }, 404);

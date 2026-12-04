@@ -10,7 +10,6 @@ import { canViewReceipt, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import { publicReceipt } from "@/lib/expenses/entry";
 import { groupQueue } from "@/lib/expenses/queue";
-import type { ExpenseReceipt } from "@/lib/expenses/types";
 
 export const runtime = "nodejs";
 
@@ -22,7 +21,7 @@ export async function GET(req: Request) {
   if (tripId !== null && (!tripId || tripId.length > 100)) return Response.json({ error: "tripId must be a trip id." }, { status: 400 });
   const receipts = (ctx.required
     ? db.state.receipts.filter((receipt) => canViewReceipt(ctx.user, receipt))
-    : db.state.receipts).filter((receipt) => !tripId || receipt.tripId === tripId) as ExpenseReceipt[];
+    : db.state.receipts).filter((receipt) => !tripId || receipt.tripId === tripId);
   const visible = new Set(receipts.map((receipt) => receipt.id));
   return Response.json({
     receipts: receipts.map(publicReceipt),

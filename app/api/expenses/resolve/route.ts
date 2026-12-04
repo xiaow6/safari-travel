@@ -10,7 +10,6 @@ import { actorIdFor, canViewReceipt, forbidden, requireActor } from "@/lib/auth/
 import { db } from "@/lib/db/store";
 import { canDecideClaim } from "@/lib/expenses/access";
 import { decideReceipt } from "@/lib/expenses/queue";
-import type { ExpenseReceipt } from "@/lib/expenses/types";
 
 export const runtime = "nodejs";
 
@@ -26,7 +25,7 @@ export async function POST(req: Request) {
   if (!body?.receiptId || !["business", "personal"].includes(body.decision ?? "")) {
     return Response.json({ error: "receiptId and a business/personal decision required" }, { status: 400 });
   }
-  const receipt = db.state.receipts.find((r) => r.id === body.receiptId) as ExpenseReceipt | undefined;
+  const receipt = db.state.receipts.find((r) => r.id === body.receiptId);
   if (!receipt || (ctx.required && !canViewReceipt(ctx.user, receipt))) {
     return Response.json({ error: "receipt not found" }, { status: 404 });
   }

@@ -13,7 +13,7 @@ import type { Receipt, Trip } from "../db/schema";
 import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
 import { effectiveRuleSettings } from "./config";
 import { EXPENSE_RULES, RULES_VERSION } from "./rules";
-import type { ExpenseReceipt, InvoiceDetails, ReceiptReview, RuleContext, RuleHit, RuleSetting, SuggestedAction } from "./types";
+import type { InvoiceDetails, ReceiptReview, RuleContext, RuleHit, RuleSetting, SuggestedAction } from "./types";
 
 /** Same as syncExpenseTotal in lib/pipeline/demo.ts: personal receipts are excluded. */
 export function syncExpenseTotal(trip: Trip) {
@@ -26,7 +26,7 @@ export const OPEN_STATES = new Set(["pending", "awaiting-employee"]);
 const now = () => new Date().toISOString();
 
 /** Pure: evaluate every enabled rule. */
-export function evaluateRules(receipt: ExpenseReceipt, ctx: RuleContext, settings: Record<string, RuleSetting>): { hits: RuleHit[]; evaluated: string[] } {
+export function evaluateRules(receipt: Receipt, ctx: RuleContext, settings: Record<string, RuleSetting>): { hits: RuleHit[]; evaluated: string[] } {
   const hits: RuleHit[] = [];
   const evaluated: string[] = [];
   for (const rule of EXPENSE_RULES) {
@@ -46,7 +46,7 @@ export function suggestionFor(hits: RuleHit[]): SuggestedAction {
   return "approve";
 }
 
-export const claimReceipts = (tripId: string) => db.state.receipts.filter((receipt) => receipt.tripId === tripId) as ExpenseReceipt[];
+export const claimReceipts = (tripId: string) => db.state.receipts.filter((receipt) => receipt.tripId === tripId);
 
 function claimContext(trip: Trip): RuleContext {
   const source = trip.sourceTripId ? db.state.trips.find((candidate) => candidate.id === trip.sourceTripId) : undefined;
@@ -127,12 +127,12 @@ const tripOf = (receipt: Receipt) => {
   return trip;
 };
 
-function stateOf(receipt: ExpenseReceipt) {
+function stateOf(receipt: Receipt) {
   // Receipts saved before review existed count as pending when flagged.
   return receipt.review?.state ?? (receipt.resolution ? (receipt.resolution === "business" ? "approved" : "rejected") : receipt.status === "flag" ? "pending" : "auto-approved");
 }
 
-function ensureReview(receipt: ExpenseReceipt): ReceiptReview {
+function ensureReview(receipt: Receipt): ReceiptReview {
   receipt.review ??= {
     state: stateOf(receipt), hits: [], suggestedAction: "approve", basis: "Saved before expense rules existed.",
     rulesEvaluated: [], matchStatus: receipt.status, history: [],
@@ -144,7 +144,7 @@ function ensureReview(receipt: ExpenseReceipt): ReceiptReview {
  * Finance decision. Must run inside db.tx. `override` lets the older
  * business/personal route change an item that is not open (as it always could).
  */
-export function decideReceipt(receipt: ExpenseReceipt, action: "approve" | "reject", by: string, opts: { note?: string; override?: boolean } = {}) {
+export function decideReceipt(receipt: Receipt, action: "approve" | "reject", by: string, opts: { note?: string; override?: boolean } = {}) {
   const trip = tripOf(receipt);
   const review = ensureReview(receipt);
   if (!opts.override && !OPEN_STATES.has(review.state)) {
@@ -167,7 +167,7 @@ export function decideReceipt(receipt: ExpenseReceipt, action: "approve" | "reje
 }
 
 /** Finance asks the employee for more. Must run inside db.tx. */
-export function requestInfo(receipt: ExpenseReceipt, message: string, by: string) {
+export function requestInfo(receipt: Receipt, message: string, by: string) {
   const trip = tripOf(receipt);
   const review = ensureReview(receipt);
   if (review.state !== "pending") throw new QueueError(`Only a pending receipt can be sent to the employee (it is ${review.state}).`, 409, "not_pending");
@@ -190,7 +190,7 @@ export interface EmployeeResponse {
 }
 
 /** The employee answers; the item returns to pending with the rules evaluated again. Must run inside db.tx. */
-export function respondToRequest(receipt: ExpenseReceipt, input: EmployeeResponse, by: string) {
+export function respondToRequest(receipt: Receipt, input: EmployeeResponse, by: string) {
   const trip = tripOf(receipt);
   const review = ensureReview(receipt);
   if (review.state !== "awaiting-employee" || !review.infoRequest) {
@@ -217,8 +217,19 @@ export function respondToRequest(receipt: ExpenseReceipt, input: EmployeeRespons
   });
 }
 
-/** Resolve stage may only continue when nothing is open. */
+/**
+ * A claim with no receipts has nothing to reconcile, VAT-batch or post.
+ * Thrown as "operation not allowed" so the advance route answers 409.
+ */
+export function assertClaimHasReceipts(trip: Trip) {
+  if (claimReceipts(trip.id).length === 0) {
+    throw new Error("operation not allowed: this claim has no receipts. Add at least one receipt before continuing.");
+  }
+}
+
+/** Resolve stage may only continue when the claim has receipts and nothing is open. */
 export function assertClaimReviewed(trip: Trip) {
+  assertClaimHasReceipts(trip);
   const receipts = claimReceipts(trip.id);
   const pending = receipts.filter((receipt) => stateOf(receipt) === "pending").length;
   const waiting = receipts.filter((receipt) => stateOf(receipt) === "awaiting-employee").length;
@@ -227,35 +238,92 @@ export function assertClaimReviewed(trip: Trip) {
   }
 }
 
+/**
+ * After a receipt leaves the claim, receipts flagged only as its duplicate
+ * may no longer be. Re-evaluates every undecided receipt with a duplicate
+ * hit: a pending one with no hits left passes automatically (with its VAT
+ * claim); one awaiting the employee keeps waiting with updated hits.
+ * Must run inside db.tx.
+ */
+export function recheckDuplicates(trip: Trip, actorId: string): string[] {
+  const ctx = claimContext(trip);
+  const settings = effectiveRuleSettings(trip.orgId);
+  const changed: string[] = [];
+  for (const receipt of ctx.claimReceipts) {
+    const review = receipt.review;
+    if (!review || !OPEN_STATES.has(review.state) || !review.hits.some((hit) => hit.ruleId === "duplicate")) continue;
+    const { hits, evaluated } = evaluateRules(receipt, ctx, settings);
+    if (hits.some((hit) => hit.ruleId === "duplicate")) continue;
+    review.hits = hits;
+    review.rulesEvaluated = evaluated;
+    review.suggestedAction = suggestionFor(hits);
+    if (review.state === "pending" && hits.length === 0) {
+      review.state = "auto-approved";
+      review.basis = `Passed automatically after its duplicate was removed: none of the ${evaluated.length} enabled rules (${RULES_VERSION}) match now.`;
+      receipt.status = review.matchStatus === "flag" ? "auto" : review.matchStatus;
+      addVatClaim(trip, receipt);
+    } else {
+      review.basis = `Its duplicate was removed; ${hits.length} rule${hits.length === 1 ? "" : "s"} still match${hits.length === 1 ? "es" : ""}: ${hits.map((hit) => hit.ruleId).join(", ") || "none"}.`;
+    }
+    review.history.push({ action: "rechecked:duplicate-removed", by: actorId, at: now() });
+    changed.push(receipt.id);
+  }
+  if (changed.length) {
+    appendAudit({
+      orgId: trip.orgId, actorId, actorKind: "ai", action: "expense:rechecked", subjectKind: "trip", subjectId: trip.id,
+      payload: { reason: "duplicate-removed", receipts: changed },
+    });
+  }
+  return changed;
+}
+
 export type QueueGroup = "pending" | "awaitingEmployee" | "autoApproved" | "handled";
 const GROUP_OF: Record<string, QueueGroup> = {
   pending: "pending", "awaiting-employee": "awaitingEmployee", "auto-approved": "autoApproved", approved: "handled", rejected: "handled",
 };
 
-/** API view of one queue item. */
-export function queueItem(receipt: ExpenseReceipt) {
+/** Display name of a person of the trip's organisation; null for system actors and strangers. */
+function nameOf(orgId: string | undefined, userId: string | null | undefined): string | null {
+  if (!userId || !orgId) return null;
+  const user = db.state.users.find((candidate) => candidate.id === userId && candidate.orgId === orgId);
+  return user ? `${user.firstName} ${user.lastName}` : null;
+}
+
+/** API view of one queue item. Names are given beside ids so lists need no further lookups. */
+export function queueItem(receipt: Receipt) {
   const trip = db.state.trips.find((candidate) => candidate.id === receipt.tripId);
+  const orgId = trip?.orgId;
   const review = receipt.review;
+  const infoRequest = review?.infoRequest
+    ? {
+      ...review.infoRequest,
+      requestedByName: nameOf(orgId, review.infoRequest.requestedBy),
+      response: review.infoRequest.response ? { ...review.infoRequest.response, byName: nameOf(orgId, review.infoRequest.response.by) } : undefined,
+    }
+    : null;
   return {
     receiptId: receipt.id,
     tripId: receipt.tripId,
     ownerId: trip?.ownerId ?? null,
+    ownerName: nameOf(orgId, trip?.ownerId),
     vendor: receipt.vendor,
     amountZar: receipt.amountZar,
     vatZar: receipt.vatZar,
     currency: receipt.currency ?? "ZAR",
     date: receipt.date,
     category: receipt.category,
+    source: receipt.source ?? null,
+    hasFile: !!receipt.file,
     state: stateOf(receipt),
     suggestedAction: review?.suggestedAction ?? null,
     hits: review?.hits ?? [],
     basis: review?.basis ?? null,
-    infoRequest: review?.infoRequest ?? null,
-    decision: review?.decision ?? null,
+    infoRequest,
+    decision: review?.decision ? { ...review.decision, byName: nameOf(orgId, review.decision.by) } : null,
   };
 }
 
-export function groupQueue(receipts: ExpenseReceipt[]) {
+export function groupQueue(receipts: Receipt[]) {
   const groups: Record<QueueGroup, ReturnType<typeof queueItem>[]> = { pending: [], awaitingEmployee: [], autoApproved: [], handled: [] };
   for (const receipt of receipts) groups[GROUP_OF[stateOf(receipt)]].push(queueItem(receipt));
   return {

@@ -7,7 +7,6 @@ import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { randomBytes } from "node:crypto";
 import type { Trip, User } from "../lib/db/schema";
-import type { ExpenseReceipt } from "../lib/expenses/types";
 
 let store: typeof import("../lib/db/store");
 let seed: typeof import("../lib/seed/seed").seed;
@@ -136,7 +135,7 @@ const advance = async (trip: Trip, opKey: string, userId: string) =>
   read(await advanceRoute.POST(request({ opKey, expectedStage: currentTrip(trip).stage }, { cookie: await as(userId) }), params(trip.id)));
 const currentTrip = (trip: Trip) => store.db.state.trips.find((candidate) => candidate.id === trip.id)!;
 const receiptOf = (trip: Trip, vendor: string) =>
-  store.db.state.receipts.find((r) => r.tripId === trip.id && r.vendor === vendor) as ExpenseReceipt;
+  store.db.state.receipts.find((r) => r.tripId === trip.id && r.vendor === vendor)!;
 
 const api = {
   queue: async (userId: string, tripId?: string) =>

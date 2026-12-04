@@ -4,8 +4,11 @@
  * After a booking trip closes (status=booked, stage=done), kick off the
  * expense reconciliation pipeline. We create a NEW trip in the expense
  * pipeline so the audit chain stays clean — the booking trip stays
- * immutable post-distribute. Seeds canonical receipts so MATCH has
- * something to chew on.
+ * immutable post-distribute. In the demonstration the claim is seeded with
+ * the 13 sample receipts so MATCH has something to show. With real sign-in
+ * (SAFIRI_AUTH_MODE=required) it starts empty: sample receipts would be
+ * fabricated expenses. Receipts are then added through
+ * POST /api/expenses/receipts.
  *
  * Returns the new trip's id; the client should navigate to it.
  */
@@ -56,7 +59,7 @@ export async function POST(
             endDate: source.endDate,
             travellerIds: source.travellerIds,
             costCentreId: source.costCentreId,
-            seedReceipts: true,
+            seedReceipts: !actor.required,
           } as never,
         },
       );

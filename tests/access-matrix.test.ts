@@ -492,9 +492,7 @@ describe("access matrix: what each caller sees", () => {
     assert.doesNotMatch(travellerText, /ZAR|total|R\s?\d/i);
   });
 
-  it("GAP: start-expense in required mode makes a claim without sample receipts", {
-    skip: "Handed over (app/api/trips/[id]/start-expense/route.ts:59, seedReceipts: true; outside this round's files): a real claim starts with 13 fabricated demo receipts that reach finance's queue. Fix: seedReceipts only when !actor.required.",
-  }, async () => {
+  it("start-expense in required mode makes a claim without sample receipts", async () => {
     const { status, text } = await run("owner", (c) => routes.startExpense.POST(post(`/api/trips/${ids.paidBooking}/start-expense`, {}, c), params(ids.paidBooking)));
     assert.equal(status, 200, text);
     const claim = (JSON.parse(text) as { trip: Trip }).trip;

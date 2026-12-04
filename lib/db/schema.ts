@@ -8,7 +8,7 @@
  */
 
 import type { PolicyOutcome, PolicyRuleId, PolicyRuleResult } from "../policy/rules";
-import type { ExpenseRulesConfig, InvoiceDetails, ReceiptReview } from "../expenses/types";
+import type { ExpenseRulesConfig, InvoiceDetails, ReceiptFileMeta, ReceiptReview } from "../expenses/types";
 
 export type Tier = 1 | 2 | 3 | 4 | 5;
 export type Role =
@@ -410,6 +410,16 @@ export interface Receipt {
   invoice?: InvoiceDetails;
   /** Expense rule review (lib/expenses/queue.ts). */
   review?: ReceiptReview;
+  /** "manual" for receipts typed in by a person (lib/expenses/entry.ts); absent for generated sample data. */
+  source?: "manual";
+  /** Amount on the document in its own currency; amountZar is what the claim pays. */
+  amountOriginal?: number;
+  /** Attached receipt document (lib/expenses/storage.ts). */
+  file?: ReceiptFileMeta;
+  createdBy?: string;
+  createdAt?: string;
+  updatedBy?: string;
+  updatedAt?: string;
 }
 
 /** Passport / travel-doc fields lifted off a photo by OCR (PRD §12 Q8). */

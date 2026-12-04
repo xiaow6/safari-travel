@@ -11,35 +11,10 @@ import { createHash } from "node:crypto";
 import { appendAudit, db, newId } from "../db/store";
 import type { Receipt, Trip } from "../db/schema";
 import { getDemoNow, getRuntimeMode } from "../server/config";
-import { dropVatClaim, QueueError, screenClaim, syncExpenseTotal } from "./queue";
-import type { ExpenseReceipt, InvoiceDetails } from "./types";
+import { dropVatClaim, QueueError, recheckDuplicates, screenClaim, syncExpenseTotal } from "./queue";
+import type { AllowedContentType, InvoiceDetails, ReceiptFileMeta } from "./types";
 
-/* ------------------------------------------------------------------ */
-/* Types (optional fields on the stored Receipt document)              */
-/* ------------------------------------------------------------------ */
-
-/** Stored document metadata. `key` is server-generated and never sent to clients. */
-export interface ReceiptFileMeta {
-  key: string;
-  name: string;
-  contentType: AllowedContentType;
-  size: number;
-  sha256: string;
-  uploadedAt: string;
-  uploadedBy: string;
-}
-
-export type EnteredReceipt = ExpenseReceipt & {
-  /** "manual" for receipts typed in by a person; absent for generated sample data. */
-  source?: "manual";
-  /** Amount on the document in its own currency (amountZar is what the claim pays). */
-  amountOriginal?: number;
-  file?: ReceiptFileMeta;
-  createdBy?: string;
-  createdAt?: string;
-  updatedBy?: string;
-  updatedAt?: string;
-};
+export type { ReceiptFileMeta };
 
 export const ENTRY_MODE = {
   mode: "manual",
@@ -56,8 +31,7 @@ export const CATEGORIES: Receipt["category"][] = ["flight", "hotel", "ground", "
 export const MAX_AMOUNT = 1_000_000;
 export const MAX_RECEIPT_AGE_DAYS = 365;
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
-export const ALLOWED_CONTENT_TYPES = ["application/pdf", "image/jpeg", "image/png"] as const;
-export type AllowedContentType = (typeof ALLOWED_CONTENT_TYPES)[number];
+export const ALLOWED_CONTENT_TYPES: readonly AllowedContentType[] = ["application/pdf", "image/jpeg", "image/png"];
 /** SA VAT is 15% of the VAT-exclusive price, i.e. 15/115 of a VAT-inclusive amount. */
 const VAT_FRACTION = 15 / 115;
 
@@ -208,7 +182,7 @@ export function assertClaimOpenForAdd(trip: Trip) {
   }
 }
 
-export function assertReceiptEditable(trip: Trip, receipt: EnteredReceipt) {
+export function assertReceiptEditable(trip: Trip, receipt: Receipt) {
   if (trip.pipeline !== "expense" || trip.stage !== "match" || trip.status === "cancelled") {
     throw new EntryError("Receipts can only be changed or removed while the claim is in the match stage.", 409, undefined, "claim_closed");
   }
@@ -224,11 +198,11 @@ const fileView = (file?: ReceiptFileMeta) => file
 
 /** Receipt as sent to clients: the storage key stays on the server. */
 export function publicReceipt(receipt: Receipt) {
-  const { file, ...rest } = receipt as EnteredReceipt;
+  const { file, ...rest } = receipt;
   return { ...rest, file: fileView(file), ...(file ? { fileUrl: `/api/expenses/receipts/${encodeURIComponent(receipt.id)}/file` } : {}) };
 }
 
-function auditSummary(receipt: EnteredReceipt) {
+function auditSummary(receipt: Receipt) {
   return {
     tripId: receipt.tripId, vendor: receipt.vendor, date: receipt.date, amountZar: receipt.amountZar,
     currency: receipt.currency ?? "ZAR", category: receipt.category, vatZar: receipt.vatZar,
@@ -236,7 +210,7 @@ function auditSummary(receipt: EnteredReceipt) {
   };
 }
 
-function apply(receipt: EnteredReceipt, fields: ReceiptFields) {
+function apply(receipt: Receipt, fields: ReceiptFields) {
   receipt.vendor = fields.vendor;
   receipt.date = fields.date;
   receipt.amountOriginal = fields.amount;
@@ -251,7 +225,7 @@ function apply(receipt: EnteredReceipt, fields: ReceiptFields) {
 }
 
 /** Screen again from scratch: earlier hits and suggestions no longer apply. */
-function rescreen(trip: Trip, receipt: EnteredReceipt, actorId: string) {
+function rescreen(trip: Trip, receipt: Receipt, actorId: string) {
   const history = receipt.review?.history ?? [];
   delete receipt.review;
   // Manual entries have no card feed to match against; "auto" = not matched, not flagged.
@@ -259,21 +233,22 @@ function rescreen(trip: Trip, receipt: EnteredReceipt, actorId: string) {
   delete receipt.resolution;
   dropVatClaim(receipt);
   screenClaim(trip, actorId);
-  // screenClaim set a fresh review (TypeScript still sees the delete above).
-  const screened = (receipt as EnteredReceipt).review;
+  // screenClaim set a fresh review (re-read: TypeScript narrowed it away above).
+  const screened = db.state.receipts.find((candidate) => candidate.id === receipt.id)?.review;
   if (history.length && screened) screened.history = [...history, ...screened.history];
   syncExpenseTotal(trip);
   trip.updatedAt = nowIso();
 }
 
-export function addReceipt(trip: Trip, fields: ReceiptFields, file: Omit<ReceiptFileMeta, "uploadedAt" | "uploadedBy"> | null, actorId: string): EnteredReceipt {
+export function addReceipt(trip: Trip, fields: ReceiptFields, file: Omit<ReceiptFileMeta, "uploadedAt" | "uploadedBy"> | null, actorId: string): Receipt {
   assertClaimOpenForAdd(trip);
   const at = nowIso();
-  const receipt = {
+  const receipt: Receipt = {
     id: newId("RCPT"), tripId: trip.id, source: "manual", status: "auto", receiptAttached: !!file,
+    vendor: fields.vendor, date: fields.date, amountZar: fields.amountZar, vatZar: fields.vatZar, category: fields.category,
     createdBy: actorId, createdAt: at, updatedBy: actorId, updatedAt: at,
     ...(file ? { file: { ...file, uploadedAt: at, uploadedBy: actorId } } : {}),
-  } as unknown as EnteredReceipt;
+  };
   apply(receipt, fields);
   db.state.receipts.push(receipt);
   rescreen(trip, receipt, actorId);
@@ -287,7 +262,7 @@ export function addReceipt(trip: Trip, fields: ReceiptFields, file: Omit<Receipt
 export interface FileChange { replace?: Omit<ReceiptFileMeta, "uploadedAt" | "uploadedBy">; remove?: boolean }
 
 /** Returns the storage key of a document that was replaced or removed, to delete after commit. */
-export function editReceipt(trip: Trip, receipt: EnteredReceipt, fields: ReceiptFields, change: FileChange, actorId: string): string | null {
+export function editReceipt(trip: Trip, receipt: Receipt, fields: ReceiptFields, change: FileChange, actorId: string): string | null {
   assertReceiptEditable(trip, receipt);
   const before = auditSummary(receipt);
   apply(receipt, fields);
@@ -308,6 +283,9 @@ export function editReceipt(trip: Trip, receipt: EnteredReceipt, fields: Receipt
     .map((key) => [key, { from: before[key as keyof typeof before], to: after[key as keyof typeof after] }]));
   rescreen(trip, receipt, actorId);
   receipt.review?.history.push({ action: "edited", by: actorId, at: nowIso() });
+  // An edit can also end another receipt's duplicate match.
+  recheckDuplicates(trip, actorId);
+  syncExpenseTotal(trip);
   appendAudit({
     orgId: trip.orgId, actorId, actorKind: "human", action: "expense:receipt:edit", subjectKind: "receipt", subjectId: receipt.id,
     payload: { tripId: trip.id, changes, queued: receipt.review?.state ?? null },
@@ -316,15 +294,17 @@ export function editReceipt(trip: Trip, receipt: EnteredReceipt, fields: Receipt
 }
 
 /** Returns the storage key of the receipt's document, to delete after commit. */
-export function removeReceipt(trip: Trip, receipt: EnteredReceipt, actorId: string): string | null {
+export function removeReceipt(trip: Trip, receipt: Receipt, actorId: string): string | null {
   assertReceiptEditable(trip, receipt);
   dropVatClaim(receipt);
   db.state.receipts = db.state.receipts.filter((candidate) => candidate.id !== receipt.id);
+  // A receipt flagged only as this one's duplicate may now pass.
+  const rechecked = recheckDuplicates(trip, actorId);
   syncExpenseTotal(trip);
   trip.updatedAt = nowIso();
   appendAudit({
     orgId: trip.orgId, actorId, actorKind: "human", action: "expense:receipt:remove", subjectKind: "receipt", subjectId: receipt.id,
-    payload: auditSummary(receipt),
+    payload: { ...auditSummary(receipt), rechecked },
   });
   return receipt.file?.key ?? null;
 }

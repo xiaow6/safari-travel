@@ -4,10 +4,10 @@
  * stored settings use their defaults.
  */
 import { db } from "../db/store";
-import type { ExpenseRule, ExpenseRulesConfig, OrgWithExpenseRules, ParamSpec, RuleSetting } from "./types";
+import type { ExpenseRule, ExpenseRulesConfig, ParamSpec, RuleSetting } from "./types";
 import { EXPENSE_RULES, ruleById } from "./rules";
 
-const organisation = (orgId: string) => db.state.organizations.find((org) => org.id === orgId) as OrgWithExpenseRules | undefined;
+const organisation = (orgId: string) => db.state.organizations.find((org) => org.id === orgId);
 
 /** Effective setting of every rule for an organisation. */
 export function effectiveRuleSettings(orgId: string): Record<string, RuleSetting> {
