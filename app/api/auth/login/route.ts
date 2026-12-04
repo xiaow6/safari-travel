@@ -8,16 +8,12 @@ import { appendAudit, db } from "@/lib/db/store";
 import { verifyAgainstDummy, verifyPassword, MAX_PASSWORD_LENGTH } from "@/lib/auth/password";
 import { createSession, publicUser, sessionCookie } from "@/lib/auth/session";
 import { crossSiteRejected } from "@/lib/auth/access";
-import { clearAccountFailures, loginBlockedFor, loginKeys, recordLoginFailure } from "@/lib/auth/rate-limit";
+import { clearAccountFailures, clientKeyFor, loginBlockedFor, loginKeys, recordLoginFailure } from "@/lib/auth/rate-limit";
 import { getAuthMode } from "@/lib/server/config";
 
 export const runtime = "nodejs";
 
 const INVALID = "Invalid email or password.";
-
-function clientKey(req: Request): string {
-  return req.headers.get("x-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip")?.trim() || "local";
-}
 
 export async function POST(req: Request) {
   ensureBooted();
@@ -29,7 +25,7 @@ export async function POST(req: Request) {
     return Response.json({ error: INVALID }, { status: 400 });
   }
 
-  const keys = loginKeys(email, clientKey(req));
+  const keys = loginKeys(email, clientKeyFor(req));
   const wait = loginBlockedFor(keys);
   if (wait > 0) {
     return Response.json({ error: "Too many sign-in attempts. Try again later." }, { status: 429, headers: { "Retry-After": String(wait) } });

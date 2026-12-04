@@ -66,8 +66,20 @@ export function readCookie(req: Request, name: string): string | undefined {
 
 export const sessionToken = (req: Request) => readCookie(req, SESSION_COOKIE);
 
+/**
+ * Secure in production builds and whenever the public address is https.
+ * Behind a TLS-terminating proxy the app itself sees plain http, so the
+ * request's own scheme is not consulted: SAFIRI_PUBLIC_URL is the operator's
+ * statement of how browsers reach the site. Read raw (not via getPublicUrl)
+ * so an invalid value cannot turn sign-in into an error; config validation
+ * reports it elsewhere.
+ */
+export function sessionCookieSecure(): boolean {
+  return process.env.NODE_ENV === "production" || /^\s*https:/i.test(process.env.SAFIRI_PUBLIC_URL ?? "");
+}
+
 function secureFlag(): string {
-  return process.env.NODE_ENV === "production" ? "; Secure" : "";
+  return sessionCookieSecure() ? "; Secure" : "";
 }
 
 export function sessionCookie(token: string, expiresAt: Date): string {

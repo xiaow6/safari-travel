@@ -1,0 +1,487 @@
+/**
+ * Access-control matrix for SAFIRI_AUTH_MODE=required: every route under
+ * app/api × every kind of caller → expected HTTP status, run against the real
+ * route handlers with an in-memory store, network and model access blocked.
+ *
+ * Callers (organisation A is the seeded one, B is made by create-org):
+ *   anon       no session
+ *   owner      USR-sipho, who booked the group trip and owns the expense claim
+ *   employee   an unrelated colleague in A (not on the trip)
+ *   traveller  a fellow traveller listed on the group trip
+ *   manager    the approver recorded for the group trip's approval gate
+ *   finance    USR-finance
+ *   admin      an administrator of A
+ *   bEmployee / bManager / bFinance / bAdmin   the same roles in B
+ *
+ * Expected value per cell: an exact status, or PASS = "gets past access
+ * control" (any status that is not 401, 403, 404 or 5xx — e.g. 200, or a
+ * business 400/409 because the request is valid for the caller but not for
+ * the trip's current stage). Every row runs on a fresh copy of the same
+ * fixture state, so mutating rows do not affect each other.
+ *
+ * Known gaps in handlers owned by other sessions are written as tests named
+ * "GAP: …" that fail today and are skipped with the hand-over reason.
+ */
+import { strict as assert } from "node:assert";
+import { after, before, describe, it } from "node:test";
+import type { Trip, User } from "../lib/db/schema";
+
+type DBState = typeof import("../lib/db/store").db.state;
+
+const PASS = "PASS" as const;
+type Expect = number | typeof PASS;
+
+const ACTORS = ["anon", "owner", "employee", "traveller", "manager", "finance", "admin", "bEmployee", "bManager", "bFinance", "bAdmin"] as const;
+type Actor = typeof ACTORS[number];
+type Row = Record<Actor, Expect>;
+
+let store: typeof import("../lib/db/store");
+let sessionLib: typeof import("../lib/auth/session");
+let limiter: typeof import("../lib/auth/rate-limit");
+let queue: typeof import("../lib/expenses/queue");
+const routes: Record<string, Record<string, (req: Request, ctx?: unknown) => Promise<Response> | Response>> = {};
+
+const originalFetch = globalThis.fetch;
+let networkCalls = 0;
+let snapshot: DBState;
+const ids = {} as Record<Actor, string> & { trip: string; claim: string; receipt: string; awaitingReceipt: string; paidBooking: string; collectToken: string; notification: string; orgA: string; orgB: string };
+const cookies = {} as Record<Actor, string | undefined>;
+const bodies: string[] = [];
+
+const ROUTE_FILES = {
+  health: "../app/api/health/route",
+  demo: "../app/api/demo/route",
+  me: "../app/api/auth/me/route",
+  login: "../app/api/auth/login/route",
+  logout: "../app/api/auth/logout/route",
+  setPassword: "../app/api/auth/set-password/route",
+  scenarios: "../app/api/scenarios/route",
+  stages: "../app/api/stages/route",
+  flights: "../app/api/inventory/flights/route",
+  hotels: "../app/api/inventory/hotels/route",
+  trips: "../app/api/trips/route",
+  start: "../app/api/trips/start/route",
+  trip: "../app/api/trips/[id]/route",
+  advance: "../app/api/trips/[id]/advance/route",
+  cart: "../app/api/trips/[id]/cart/route",
+  clarify: "../app/api/trips/[id]/clarify/route",
+  collect: "../app/api/trips/[id]/collect/route",
+  editBrief: "../app/api/trips/[id]/edit-brief/route",
+  export: "../app/api/trips/[id]/export/route",
+  retryStage: "../app/api/trips/[id]/retry-stage/route",
+  startExpense: "../app/api/trips/[id]/start-expense/route",
+  collectToken: "../app/api/collect/[token]/route",
+  collectOcr: "../app/api/collect/[token]/ocr/route",
+  collectSubmit: "../app/api/collect/[token]/submit/route",
+  expenses: "../app/api/expenses/route",
+  review: "../app/api/expenses/review/route",
+  respond: "../app/api/expenses/respond/route",
+  resolve: "../app/api/expenses/resolve/route",
+  audit: "../app/api/audit/route",
+  adminUsers: "../app/api/admin/users/route",
+  adminUser: "../app/api/admin/users/[id]/route",
+  deactivate: "../app/api/admin/users/[id]/deactivate/route",
+  reactivate: "../app/api/admin/users/[id]/reactivate/route",
+  invite: "../app/api/admin/users/[id]/invite/route",
+  approvalPolicy: "../app/api/admin/approval-policy/route",
+  expenseRules: "../app/api/admin/expense-rules/route",
+  notifications: "../app/api/admin/notifications/route",
+  retryNotification: "../app/api/admin/notifications/[id]/retry/route",
+  reassign: "../app/api/admin/trips/[id]/reassign/route",
+} as const;
+
+before(async () => {
+  process.env.SAFIRI_AI_MODE = "demo";
+  process.env.SAFIRI_DATA_FILE = ":memory:";
+  delete process.env.SAFIRI_AUTH_MODE;
+  globalThis.fetch = async () => {
+    networkCalls += 1;
+    throw new Error("Access-matrix tests attempted a network request");
+  };
+  store = await import("../lib/db/store");
+  sessionLib = await import("../lib/auth/session");
+  limiter = await import("../lib/auth/rate-limit");
+  queue = await import("../lib/expenses/queue");
+  for (const [key, file] of Object.entries(ROUTE_FILES)) routes[key] = await import(file);
+  const { seed } = await import("../lib/seed/seed");
+  const { SCENARIOS } = await import("../lib/pipeline/scenarios");
+  const { createOrg } = await import("../scripts/create-org");
+  seed(42);
+  store.db.bootstrapped = true;
+  const users = store.db.state.users;
+  const sipho = users.find((user) => user.id === "USR-sipho")!;
+  ids.orgA = sipho.orgId;
+
+  // Organisation A: an administrator (the seed has none).
+  const adminA: User = { ...structuredClone(sipho), id: "USR-matrix-admin", email: "matrix-admin@safiri.test", role: "admin", firstName: "Ada", lastName: "Admin" };
+  delete adminA.managerId;
+  delete adminA.onBehalfGrants;
+  users.push(adminA);
+
+  // Fixtures are built in demo mode (as the presentation would), then the
+  // whole matrix runs in required mode.
+  const scenario = (id: string) => SCENARIOS.find((item) => item.id === id)!;
+  const startDemo = async (id: string) => {
+    const fixture = scenario(id);
+    const response = await routes.start.POST(post("/api/trips/start", {
+      prompt: fixture.seedPrompt, actorId: fixture.seedActorId, pipeline: fixture.pipeline, tripSeed: structuredClone(fixture.seedTrip),
+    }));
+    const body = await response.json() as { trip: Trip };
+    assert.equal(response.status, 200, JSON.stringify(body));
+    return body.trip;
+  };
+  const group = await startDemo("03");
+  ids.trip = group.id;
+  assert.equal(group.stage, "approve", "the group trip waits at its approval gate");
+  const claim = await startDemo("06");
+  ids.claim = claim.id;
+  // The receipt the rules flagged: it waits in finance's queue.
+  const receipt = store.db.state.receipts.find((item) => item.tripId === claim.id && item.status === "flag");
+  assert.ok(receipt, "the claim has a flagged receipt");
+  ids.receipt = receipt.id;
+  // A second one already sent back to the employee, for /respond.
+  const other = store.db.state.receipts.find((item) => item.tripId === claim.id && item.id !== receipt.id)!;
+  ids.awaitingReceipt = other.id;
+  await store.db.tx(() => {
+    (other as { review?: { state: string } }).review!.state = "pending";
+    queue.requestInfo(other as Parameters<typeof queue.requestInfo>[0], "Please attach the slip", "USR-finance");
+  });
+
+  // A finished, paid booking of the owner, not yet claimed.
+  const single = await startDemo("01");
+  for (const opKey of ["confirm-booking", "finish"]) {
+    const response = await routes.advance.POST(post(`/api/trips/${single.id}/advance`, { opKey, actorId: "USR-sipho" }), params(single.id));
+    assert.equal(response.status, 200, await response.clone().text());
+  }
+  ids.paidBooking = single.id;
+
+  // A collection link for one of the travellers.
+  const collected = await routes.collect.POST(post(`/api/trips/${ids.trip}/collect`, { actorId: "USR-sipho" }), params(ids.trip));
+  assert.equal(collected.status, 200, await collected.clone().text());
+  ids.collectToken = store.db.state.collectionSessions.find((item) => item.tripId === ids.trip)!.token;
+
+  ids.owner = "USR-sipho";
+  ids.finance = "USR-finance";
+  ids.admin = adminA.id;
+  ids.manager = group.approvalWorkflow!.steps.find((step) => step.key === "approve")!.actorId;
+  ids.traveller = group.travellerIds.find((id) => id !== ids.owner && id !== ids.manager && users.find((user) => user.id === id)?.role === "employee")!;
+  ids.employee = users.find((user) => user.orgId === ids.orgA && user.role === "employee" && /^USR-\d+$/.test(user.id) &&
+    !group.travellerIds.includes(user.id) && user.department !== sipho.department)!.id;
+  assert.ok(ids.traveller && ids.employee && ids.manager, "all organisation-A callers exist");
+  assert.notEqual(ids.manager, ids.owner);
+  assert.equal(users.find((user) => user.id === ids.manager)!.role === "finance", false, "the approver is not finance");
+
+  // Organisation B, made by the real script, with the same roles.
+  const orgB = await createOrg({ name: "Matrix Freight", country: "KE" });
+  ids.orgB = orgB.organization.id;
+  const memberB = (key: string, role: User["role"]): string => {
+    const user: User = {
+      id: `USR-mb-${key}`, orgId: orgB.organization.id, email: `${key}@matrix-freight.test`, firstName: key, lastName: "Mb",
+      role, tier: 2, costCentreId: orgB.costCentre.id, department: "Logistics",
+    };
+    users.push(user);
+    return user.id;
+  };
+  ids.bManager = memberB("manager", "manager");
+  ids.bEmployee = memberB("employee", "employee");
+  users.find((user) => user.id === ids.bEmployee)!.managerId = ids.bManager;
+  ids.bFinance = memberB("finance", "finance");
+  ids.bAdmin = memberB("admin", "admin");
+
+  // One failed e-mail of organisation A for the retry route.
+  await store.db.tx(() => {
+    store.db.state.notificationOutbox.push({
+      ...(structuredClone(store.db.state.notificationOutbox.find((row) => row.orgId === ids.orgA)) ?? {}),
+      id: "NTF-matrix", orgId: ids.orgA, status: "failed", attempts: 5, createdAt: new Date().toISOString(),
+    } as DBState["notificationOutbox"][number]);
+  });
+
+  // Sessions straight from the session layer (sign-in itself is covered in auth.test.ts).
+  cookies.anon = undefined;
+  for (const actor of ACTORS) {
+    if (actor === "anon") continue;
+    const { token } = await store.db.tx(() => sessionLib.createSession(ids[actor]));
+    cookies[actor] = `${sessionLib.SESSION_COOKIE}=${token}`;
+  }
+  snapshot = structuredClone(store.db.state);
+});
+
+after(() => {
+  globalThis.fetch = originalFetch;
+  delete process.env.SAFIRI_AUTH_MODE;
+  assert.equal(networkCalls, 0, "the matrix makes no network requests");
+  for (const body of bodies) assert.doesNotMatch(body, /scrypt\$|passwordHash|tokenHash/, "no credential material in any response");
+});
+
+function params(id: string) {
+  return { params: Promise.resolve({ id, token: id }) };
+}
+
+function post(path: string, body: unknown, cookie?: string, method = "POST"): Request {
+  return new Request(`http://safiri.test${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
+    body: JSON.stringify(body),
+  });
+}
+
+function get(path: string, cookie?: string): Request {
+  return new Request(`http://safiri.test${path}`, { headers: cookie ? { cookie } : {} });
+}
+
+/** Builds one request for a caller; `cookie` is undefined for anon. */
+interface Case {
+  name: string;
+  call: (cookie: string | undefined) => Promise<Response> | Response;
+  expect: Row;
+}
+
+/* ---------- expectation shorthands ---------------------------------- */
+
+const row = (base: Expect, overrides: Partial<Row> = {}): Row =>
+  Object.fromEntries(ACTORS.map((actor) => [actor, overrides[actor] ?? (actor === "anon" ? 401 : base)])) as Row;
+
+/** Public: the same answer with or without a session. */
+const PUBLIC = (status: Expect = 200) => Object.fromEntries(ACTORS.map((actor) => [actor, status])) as Row;
+/** Any signed-in person of any organisation. */
+const SIGNED_IN = row(200);
+/** Group trip, full view: owner, approver, admin. Traveller limited (403); others and B see nothing (404). */
+const TRIP_FULL = (allowed: Expect = 200) => row(404, { owner: allowed, manager: allowed, admin: allowed, traveller: 403 });
+/** Group trip, itinerary view also open to the traveller. */
+const TRIP_VIEW = row(404, { owner: 200, manager: 200, admin: 200, traveller: 200 });
+/** Group trip, changes: owner or admin; the approver may read but not operate. */
+const TRIP_OPERATE = row(404, { owner: PASS, admin: PASS, manager: 403, traveller: 403 });
+/** Expense decisions: finance or admin of A, not on their own claim. */
+const CLAIM_DECIDE = row(404, { finance: 200, admin: 200, owner: 403, manager: 403 });
+/** Expense answer: the claim's owner (or delegate). */
+const CLAIM_RESPOND = row(404, { owner: 200, finance: 403, admin: 403, manager: 403 });
+/** Admin collection routes: each administrator in their own organisation. */
+const ADMIN_OWN_ORG = (status: Expect = 200, bAdmin: Expect = status) => row(403, { admin: status, bAdmin });
+/** Admin routes on an A record: A's administrator only; B's sees it as missing. */
+const ADMIN_A_RECORD = (status: Expect = 200) => row(403, { admin: status, bAdmin: 404 });
+
+const T = () => ids.trip;
+
+const CASES: Case[] = [
+  // Public or token-gated.
+  { name: "GET /api/health", call: (c) => routes.health.GET(get("/api/health", c)), expect: PUBLIC() },
+  { name: "GET /api/demo", call: () => routes.demo.GET(get("/api/demo")), expect: PUBLIC() },
+  { name: "GET /api/auth/me", call: (c) => routes.me.GET(get("/api/auth/me", c)), expect: PUBLIC() },
+  { name: "POST /api/auth/logout", call: (c) => routes.logout.POST(post("/api/auth/logout", {}, c)), expect: PUBLIC() },
+  { name: "POST /api/auth/login (wrong password)", call: (c) => routes.login.POST(post("/api/auth/login", { email: "nobody@safiri.test", password: "not-the-password" }, c)), expect: PUBLIC(401) },
+  { name: "POST /api/auth/set-password (unknown link)", call: (c) => routes.setPassword.POST(post("/api/auth/set-password", { token: "x".repeat(43), password: "a long enough passphrase 42" }, c)), expect: PUBLIC(400) },
+  { name: "GET /api/collect/{token}", call: () => routes.collectToken.GET(get(`/api/collect/${ids.collectToken}`), params(ids.collectToken)), expect: PUBLIC() },
+  { name: "GET /api/collect/{unknown token}", call: () => routes.collectToken.GET(get("/api/collect/nope"), params("nope")), expect: PUBLIC(404) },
+  { name: "POST /api/collect/{token}/ocr", call: () => routes.collectOcr.POST(post(`/api/collect/${ids.collectToken}/ocr`, { image: "data:image/png;base64,AAAA" }), params(ids.collectToken)), expect: PUBLIC() },
+  { name: "POST /api/collect/{unknown token}/submit", call: () => routes.collectSubmit.POST(post("/api/collect/nope/submit", { fields: {} }), params("nope")), expect: PUBLIC(404) },
+
+  // Any signed-in person.
+  { name: "GET /api/scenarios", call: (c) => routes.scenarios.GET(get("/api/scenarios", c)), expect: SIGNED_IN },
+  { name: "GET /api/stages", call: (c) => routes.stages.GET(get("/api/stages", c)), expect: SIGNED_IN },
+  { name: "GET /api/trips", call: (c) => routes.trips.GET(get("/api/trips", c)), expect: SIGNED_IN },
+  { name: "GET /api/expenses", call: (c) => routes.expenses.GET(get("/api/expenses", c)), expect: SIGNED_IN },
+  { name: "GET /api/inventory/flights", call: (c) => routes.flights.GET(get("/api/inventory/flights?from=JNB&to=CPT&pax=1", c)), expect: SIGNED_IN },
+  { name: "GET /api/inventory/hotels", call: (c) => routes.hotels.GET(get("/api/inventory/hotels?city=Cape%20Town&nights=2", c)), expect: SIGNED_IN },
+  { name: "POST /api/trips/start", call: (c) => routes.start.POST(post("/api/trips/start", { prompt: "Trip to Durban on 2026-10-01, back 2026-10-02" }, c)), expect: row(PASS) },
+
+  // Group trip (organisation A, at its approval gate).
+  { name: "GET /api/trips/{id}", call: (c) => routes.trip.GET(get(`/api/trips/${T()}`, c), params(T())), expect: TRIP_VIEW },
+  { name: "GET /api/trips/{id}/export", call: (c) => routes.export.GET(get(`/api/trips/${T()}/export`, c), params(T())), expect: TRIP_VIEW },
+  { name: "GET /api/trips/{id}/export?format=calendar", call: (c) => routes.export.GET(get(`/api/trips/${T()}/export?format=calendar`, c), params(T())), expect: TRIP_VIEW },
+  { name: "GET /api/trips/{id}/cart", call: (c) => routes.cart.GET(get(`/api/trips/${T()}/cart`, c), params(T())), expect: TRIP_FULL() },
+  { name: "GET /api/trips/{id}/collect", call: (c) => routes.collect.GET(get(`/api/trips/${T()}/collect`, c), params(T())), expect: TRIP_FULL() },
+  { name: "GET /api/inventory/flights?tripId", call: (c) => routes.flights.GET(get(`/api/inventory/flights?from=JNB&to=CPT&pax=1&tripId=${T()}`, c)), expect: TRIP_FULL() },
+  { name: "GET /api/inventory/hotels?tripId", call: (c) => routes.hotels.GET(get(`/api/inventory/hotels?city=Cape%20Town&nights=2&tripId=${T()}`, c)), expect: TRIP_FULL() },
+  { name: "PUT /api/trips/{id}/cart", call: (c) => routes.cart.PUT(post(`/api/trips/${T()}/cart`, { kind: "flight", booking: { offerId: "OFR-none" } }, c, "PUT"), params(T())), expect: TRIP_OPERATE },
+  { name: "POST /api/trips/{id}/clarify", call: (c) => routes.clarify.POST(post(`/api/trips/${T()}/clarify`, { reply: "Window seats, please" }, c), params(T())),
+    // Past access control; the wrong-stage error is answered as 500 (not an access issue, reported).
+    expect: { ...TRIP_OPERATE, owner: 500, admin: 500 } },
+  { name: "POST /api/trips/{id}/edit-brief", call: (c) => routes.editBrief.POST(post(`/api/trips/${T()}/edit-brief`, { brief: { purpose: "Client visit" } }, c), params(T())), expect: TRIP_OPERATE },
+  { name: "POST /api/trips/{id}/retry-stage", call: (c) => routes.retryStage.POST(post(`/api/trips/${T()}/retry-stage`, {}, c), params(T())), expect: TRIP_OPERATE },
+  { name: "POST /api/trips/{id}/collect", call: (c) => routes.collect.POST(post(`/api/trips/${T()}/collect`, {}, c), params(T())), expect: TRIP_OPERATE },
+  { name: "POST /api/trips/{id}/start-expense", call: (c) => routes.startExpense.POST(post(`/api/trips/${T()}/start-expense`, {}, c), params(T())), expect: TRIP_OPERATE },
+  {
+    name: "POST /api/trips/{id}/advance approve (approval gate)",
+    call: (c) => routes.advance.POST(post(`/api/trips/${T()}/advance`, { opKey: "approve", expectedStage: "approve" }, c), params(T())),
+    // Only the recorded approver decides; nobody else in A, not even the owner or an administrator.
+    expect: row(404, { manager: 200, owner: 403, admin: 403, traveller: 403 }),
+  },
+  {
+    name: "POST /api/admin/trips/{id}/reassign",
+    call: (c) => routes.reassign.POST(post(`/api/admin/trips/${T()}/reassign`, { toUserId: ids.admin, reason: "Approver on leave" }, c), params(T())),
+    expect: ADMIN_A_RECORD(),
+  },
+
+  // Expense claim (organisation A, owned by the owner).
+  { name: "GET /api/expenses?tripId", call: (c) => routes.expenses.GET(get(`/api/expenses?tripId=${ids.claim}`, c)), expect: SIGNED_IN },
+  { name: "POST /api/expenses/review", call: (c) => routes.review.POST(post("/api/expenses/review", { receiptId: ids.receipt, action: "approve" }, c)), expect: CLAIM_DECIDE },
+  { name: "POST /api/expenses/review request-info", call: (c) => routes.review.POST(post("/api/expenses/review", { receiptId: ids.receipt, action: "request-info", message: "Please attach the slip" }, c)), expect: CLAIM_DECIDE },
+  { name: "POST /api/expenses/resolve", call: (c) => routes.resolve.POST(post("/api/expenses/resolve", { receiptId: ids.receipt, decision: "personal" }, c)), expect: CLAIM_DECIDE },
+  { name: "POST /api/expenses/respond", call: (c) => routes.respond.POST(post("/api/expenses/respond", { receiptId: ids.awaitingReceipt, message: "Slip attached" }, c)), expect: CLAIM_RESPOND },
+
+  // Audit trail: compliance roles of each organisation.
+  { name: "GET /api/audit", call: (c) => routes.audit.GET(get("/api/audit", c)), expect: row(403, { admin: 200, finance: 200, bAdmin: 200, bFinance: 200 }) },
+
+  // Administration.
+  { name: "GET /api/admin/users", call: (c) => routes.adminUsers.GET(get("/api/admin/users", c)), expect: ADMIN_OWN_ORG() },
+  {
+    name: "POST /api/admin/users (A cost centre)",
+    call: (c) => routes.adminUsers.POST(post("/api/admin/users", {
+      email: "new.person@safiri.test", firstName: "New", lastName: "Person", role: "employee", department: "Operations",
+      costCentreId: snapshot.users.find((user) => user.id === "USR-sipho")!.costCentreId,
+    }, c)),
+    expect: ADMIN_OWN_ORG(201, 400),
+  },
+  { name: "GET /api/admin/users/{id}", call: (c) => routes.adminUser.GET(get(`/api/admin/users/${ids.owner}`, c), params(ids.owner)), expect: ADMIN_A_RECORD() },
+  { name: "PATCH /api/admin/users/{id}", call: (c) => routes.adminUser.PATCH(post(`/api/admin/users/${ids.owner}`, { department: "Treasury" }, c, "PATCH"), params(ids.owner)), expect: ADMIN_A_RECORD() },
+  { name: "POST /api/admin/users/{id}/deactivate", call: (c) => routes.deactivate.POST(post(`/api/admin/users/${ids.employee}/deactivate`, {}, c), params(ids.employee)), expect: ADMIN_A_RECORD() },
+  { name: "POST /api/admin/users/{id}/reactivate", call: (c) => routes.reactivate.POST(post(`/api/admin/users/${ids.employee}/reactivate`, {}, c), params(ids.employee)), expect: ADMIN_A_RECORD(409) },
+  { name: "POST /api/admin/users/{id}/invite", call: (c) => routes.invite.POST(post(`/api/admin/users/${ids.employee}/invite`, {}, c), params(ids.employee)), expect: ADMIN_A_RECORD(201) },
+  { name: "GET /api/admin/approval-policy", call: (c) => routes.approvalPolicy.GET(get("/api/admin/approval-policy", c)), expect: ADMIN_OWN_ORG() },
+  {
+    name: "PATCH /api/admin/approval-policy (A person)",
+    call: (c) => routes.approvalPolicy.PATCH(post("/api/admin/approval-policy", { financeApproverId: "USR-finance" }, c, "PATCH")),
+    expect: ADMIN_OWN_ORG(200, 400),
+  },
+  { name: "GET /api/admin/expense-rules", call: (c) => routes.expenseRules.GET(get("/api/admin/expense-rules", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PATCH /api/admin/expense-rules", call: (c) => routes.expenseRules.PATCH(post("/api/admin/expense-rules", { rules: { "missing-receipt": { enabled: false } } }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
+  { name: "GET /api/admin/notifications", call: (c) => routes.notifications.GET(get("/api/admin/notifications", c)), expect: ADMIN_OWN_ORG() },
+  {
+    name: "POST /api/admin/notifications/{id}/retry",
+    call: (c) => routes.retryNotification.POST(post("/api/admin/notifications/NTF-matrix/retry", {}, c), params("NTF-matrix")),
+    expect: ADMIN_A_RECORD(),
+  },
+];
+
+const passes = (status: number) => status < 500 && ![401, 403, 404].includes(status);
+
+async function run(actor: Actor, call: Case["call"]): Promise<{ status: number; text: string }> {
+  store.db.state = structuredClone(snapshot);
+  limiter.resetLoginLimiter();
+  const response = await call(cookies[actor]);
+  const text = await response.text();
+  bodies.push(text);
+  return { status: response.status, text };
+}
+
+describe("access matrix (SAFIRI_AUTH_MODE=required)", () => {
+  before(() => { process.env.SAFIRI_AUTH_MODE = "required"; });
+
+  it("covers every route handler under app/api", async () => {
+    const { readdir } = await import("node:fs/promises");
+    const { join, relative } = await import("node:path");
+    const root = join(process.cwd(), "app", "api");
+    const found: string[] = [];
+    const walk = async (dir: string) => {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) await walk(join(dir, entry.name));
+        else if (entry.name === "route.ts") found.push(`../app/api/${relative(root, dir)}/route`.replace(/\/\/+/g, "/"));
+      }
+    };
+    await walk(root);
+    const covered = new Set<string>(Object.values(ROUTE_FILES));
+    assert.deepEqual(found.filter((file) => !covered.has(file)).sort(), [], "a new route needs rows in the access matrix");
+  });
+
+  for (const testCase of CASES) {
+    it(testCase.name, async () => {
+      const mismatches: string[] = [];
+      for (const actor of ACTORS) {
+        const expected = testCase.expect[actor];
+        const { status, text } = await run(actor, testCase.call);
+        const ok = expected === PASS ? passes(status) : status === expected;
+        if (!ok) mismatches.push(`${actor}: expected ${expected}, got ${status} ${text.slice(0, 160)}`);
+      }
+      assert.deepEqual(mismatches, []);
+    });
+  }
+});
+
+describe("access matrix: what each caller sees", () => {
+  before(() => { process.env.SAFIRI_AUTH_MODE = "required"; });
+
+  const json = async (actor: Actor, req: (cookie: string | undefined) => Request, handler: (req: Request) => Promise<Response> | Response) => {
+    const { status, text } = await run(actor, (cookie) => handler(req(cookie)));
+    assert.equal(status, 200, `${actor}: ${text.slice(0, 200)}`);
+    return JSON.parse(text) as Record<string, unknown>;
+  };
+
+  it("trip list: only the people involved see the group trip, B sees none of A", async () => {
+    const sees: Record<string, boolean> = {};
+    for (const actor of ACTORS.filter((item) => item !== "anon")) {
+      const body = await json(actor, (c) => get("/api/trips", c), routes.trips.GET);
+      const trips = body.trips as Array<{ id: string; orgId?: string; view?: string }>;
+      sees[actor] = trips.some((trip) => trip.id === ids.trip);
+      if (actor.startsWith("b")) assert.equal(trips.some((trip) => snapshot.trips.find((t) => t.id === trip.id)?.orgId === ids.orgA), false, `${actor} sees no A trip`);
+      if (actor === "traveller") assert.equal(trips.find((trip) => trip.id === ids.trip)?.view, "traveller", "money-free view");
+    }
+    assert.deepEqual(sees, {
+      owner: true, employee: false, traveller: true, manager: true, finance: false, admin: true,
+      bEmployee: false, bManager: false, bFinance: false, bAdmin: false,
+    });
+  });
+
+  it("expense list: the claim's receipts reach owner, finance and admin of A only", async () => {
+    const sees: Record<string, boolean> = {};
+    for (const actor of ACTORS.filter((item) => item !== "anon")) {
+      for (const path of ["/api/expenses", `/api/expenses?tripId=${ids.claim}`]) {
+        const body = await json(actor, (c) => get(path, c), routes.expenses.GET);
+        const receipts = body.receipts as Array<{ tripId: string }>;
+        assert.equal(receipts.every((receipt) => snapshot.trips.find((trip) => trip.id === receipt.tripId)?.orgId === (actor.startsWith("b") ? ids.orgB : ids.orgA)), true, `${actor}: own organisation only`);
+        const vat = body.vatInvoices as Array<{ receiptId: string }>;
+        const visible = new Set(receipts.map((receipt) => (receipt as unknown as { id: string }).id));
+        assert.equal(vat.every((invoice) => visible.has(invoice.receiptId)), true, `${actor}: VAT invoices only for visible receipts`);
+        sees[actor] = receipts.some((receipt) => receipt.tripId === ids.claim);
+      }
+    }
+    assert.deepEqual(sees, {
+      owner: true, employee: false, traveller: false, manager: true, finance: true, admin: true,
+      bEmployee: false, bManager: false, bFinance: false, bAdmin: false,
+    });
+  });
+
+  it("audit trail and admin lists stay inside the caller's organisation", async () => {
+    for (const actor of ["admin", "finance", "bAdmin", "bFinance"] as const) {
+      const org = actor.startsWith("b") ? ids.orgB : ids.orgA;
+      const audit = await json(actor, (c) => get("/api/audit", c), routes.audit.GET);
+      const entries = (audit.entries ?? audit.audit ?? audit.log) as Array<{ orgId: string }>;
+      assert.ok(Array.isArray(entries), `${actor}: audit entries listed (${Object.keys(audit).join(",")})`);
+      assert.equal(entries.every((entry) => entry.orgId === org), true, `${actor}: own organisation's audit only`);
+    }
+    for (const actor of ["admin", "bAdmin"] as const) {
+      const org = actor === "bAdmin" ? ids.orgB : ids.orgA;
+      const users = (await json(actor, (c) => get("/api/admin/users?pageSize=100&status=all", c), routes.adminUsers.GET)).users as Array<{ id: string }>;
+      assert.equal(users.every((user) => snapshot.users.find((u) => u.id === user.id)?.orgId === org), true, `${actor}: own people only`);
+      const outbox = (await json(actor, (c) => get("/api/admin/notifications?pageSize=100", c), routes.notifications.GET)).notifications as Array<{ id: string }>;
+      assert.equal(outbox.some((row) => row.id === "NTF-matrix"), actor === "admin", `${actor}: own outbox only`);
+    }
+  });
+
+  it("an export for the traveller carries no amounts; the owner's does", async () => {
+    const ownerText = (await run("owner", (c) => routes.export.GET(get(`/api/trips/${T()}/export`, c), params(T())))).text;
+    const travellerText = (await run("traveller", (c) => routes.export.GET(get(`/api/trips/${T()}/export`, c), params(T())))).text;
+    assert.match(ownerText, /total: ZAR \d/);
+    assert.match(travellerText, /Cape Town/);
+    assert.doesNotMatch(travellerText, /ZAR|total|R\s?\d/i);
+  });
+
+  it("GAP: start-expense in required mode makes a claim without sample receipts", {
+    skip: "Handed over (app/api/trips/[id]/start-expense/route.ts:59, seedReceipts: true; outside this round's files): a real claim starts with 13 fabricated demo receipts that reach finance's queue. Fix: seedReceipts only when !actor.required.",
+  }, async () => {
+    const { status, text } = await run("owner", (c) => routes.startExpense.POST(post(`/api/trips/${ids.paidBooking}/start-expense`, {}, c), params(ids.paidBooking)));
+    assert.equal(status, 200, text);
+    const claim = (JSON.parse(text) as { trip: Trip }).trip;
+    assert.equal(claim.sourceTripId, ids.paidBooking);
+    assert.deepEqual(store.db.state.receipts.filter((receipt) => receipt.tripId === claim.id), [], "no fabricated receipts");
+  });
+
+  it("GAP: /api/health shows store-wide counts only to administrators, never other organisations' volumes", {
+    skip: "Handed over (app/api/health/route.ts, owner: postgres/e-mail session): any signed-in user of any organisation gets user/trip/audit counts and the outbox backlog of every tenant.",
+  }, async () => {
+    for (const actor of ["employee", "bEmployee", "bAdmin"] as const) {
+      const body = await json(actor, (c) => get("/api/health", c), routes.health.GET);
+      assert.equal("counts" in body, false, `${actor} sees no store-wide counts`);
+      assert.equal("notifications" in body, false, `${actor} sees no store-wide outbox`);
+    }
+  });
+});
