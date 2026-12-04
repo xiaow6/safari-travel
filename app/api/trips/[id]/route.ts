@@ -1,6 +1,7 @@
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { requireActor, tripAccessDenied } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
+import { previewApprovalRoute } from "@/lib/pipeline/approval";
 
 export const runtime = "nodejs";
 
@@ -27,5 +28,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       tier: u!.tier,
       hasPassport: Boolean(u!.passportEnc),
     }));
-  return Response.json({ trip: { ...trip, travellers } });
+  // While the trip is a draft, show who would decide it if submitted now.
+  // Display only: the route is resolved (and authorises) at submission.
+  const org = db.state.organizations.find((candidate) => candidate.id === trip.orgId);
+  const approvalPreview = trip.pipeline !== "expense" && (trip.stage ?? "plan") === "plan" && trip.approvalWorkflow && org?.approvalPolicy
+    ? previewApprovalRoute(trip)
+    : undefined;
+  return Response.json({ trip: { ...trip, travellers }, ...(approvalPreview ? { approvalPreview } : {}) });
 }
