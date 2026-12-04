@@ -8,6 +8,22 @@ import { approvalsRow, expect, fullName, getTrip, people, startTile, test } from
 
 const REASON = "Quarterly FSCA review needs the whole risk team on site.";
 
+test("a held request says 'Needs a policy reason' in the owner's My Trips until the reason is given", async ({ signInAs }) => {
+  const traveller = await signInAs("employee");
+  const id = await planOverPolicyTrip(traveller);
+  const pane = humanPane(traveller);
+  await expect(pane.getByLabel("Reason for going outside travel policy")).toBeVisible();
+  await traveller.getByRole("button", { name: "My Trips", exact: true }).click();
+  const row = traveller.getByRole("button", { name: `Open Cape Town ${id}` });
+  await expect(row).toContainText("Needs a policy reason");
+  await row.click();
+  await pane.getByLabel("Reason for going outside travel policy").fill(REASON);
+  await pane.getByRole("button", { name: "Confirm and submit for approval" }).click();
+  await expect(currentStep(traveller)).toContainText("Manager");
+  await traveller.getByRole("button", { name: "My Trips", exact: true }).click();
+  await expect(traveller.getByRole("button", { name: `Open Cape Town ${id}` })).not.toContainText("Needs a policy reason");
+});
+
 test("an over-policy request needs a proper reason, which the manager then sees on their own decision page", async ({ signInAs, allowResourceError }) => {
   const { employee } = people();
   allowResourceError(/^\/api\/trips\/TRIP-\d+\/advance$/, 422);

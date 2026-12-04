@@ -12,6 +12,18 @@ import {
 const REASON = "Quarterly FSCA review needs the whole risk team on site.";
 
 test.describe("over-policy request", () => {
+  test("the hold shows on open: the reason box before any submit, and 'Needs a policy reason' in My Trips", async ({ page }) => {
+    // Was a round 6 defect (the box appeared only after a refused submit).
+    await openHub(page);
+    const id = await planOverPolicyTrip(page, "");
+    await expect(humanPane(page).getByLabel("Reason for going outside travel policy")).toBeVisible({ timeout: 3_000 });
+    await page.getByRole("button", { name: "My Trips", exact: true }).click();
+    await expect(page.getByRole("button", { name: `Open Cape Town ${id}` })).toContainText("Needs a policy reason");
+    // Reopened from the list, the box is there at once.
+    await page.getByRole("button", { name: `Open Cape Town ${id}` }).click();
+    await expect(humanPane(page).getByLabel("Reason for going outside travel policy")).toBeVisible({ timeout: 3_000 });
+  });
+
   test("stops at plan, refuses a short reason, and shows a proper reason to the approver", async ({ page, allowResourceError }) => {
     // The server answers the first submit with 422 (reason required); the
     // page then shows the reason box. See known-defects.spec.ts.
