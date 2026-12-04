@@ -39,6 +39,7 @@ export const Shell = ({
         { id: "trips", icon: "plane", label: "My Trips" },
         { id: "approvals", icon: "shield", label: "Approvals" },
         { id: "expenses", icon: "receipt", label: "Expenses" },
+        ...(!sessionRequired || user?.role === "finance" || user?.role === "admin" ? [{ id: "expense-review", icon: "flag", label: "Expense review" }] : []),
       ],
     },
     ...(sessionRequired && user?.role === "admin" ? [{
@@ -48,6 +49,9 @@ export const Shell = ({
         { id: "admin-users", icon: "users", label: "Users" },
         { heading: "Policy" },
         { id: "admin-policy", icon: "workflow", label: "Approval policy" },
+        { id: "admin-expense-rules", icon: "sliders", label: "Expense rules" },
+        { heading: "Messages" },
+        { id: "admin-notifications", icon: "mail", label: "Notifications" },
       ],
     }] : []),
     ...(showReference ? [{

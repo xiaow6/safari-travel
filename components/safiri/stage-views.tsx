@@ -12,7 +12,7 @@
  * Design principle: AI just automates what a human can do here manually.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TripItinerary } from "./trip-itinerary";
 import { FlightCard } from "./flight-card";
 import { Avatar, Chip, Icon, Rand, RunDot, formatZarNumber } from "./atoms";
@@ -20,6 +20,13 @@ import { BookingSearchView, ConfirmationHeroView } from "./booking-views";
 import { apiJson } from "./demo-context";
 import { SimulatedBadge } from "./simulated";
 import { currentReviewer } from "@/lib/travel/workflow-display";
+import { TIER_CAP_ZAR } from "@/lib/policy/rules";
+import { useAuth } from "./auth-context";
+import { PlanOffers } from "./plan-offers";
+import {
+  MIN_REASON_CHARS, PolicyChip, PolicyResults, QuoteNote, durationText, earliestQuoteExpiry, latestCartPolicy,
+  offerPolicies, quoteClock, quoteState, useBusinessNow, type PolicyEvaluation, type PolicyJustification,
+} from "./policy-display";
 
 /* ============================================================ */
 /* Shared types                                                  */
@@ -34,8 +41,10 @@ type Operation = {
 interface ViewProps {
   trip: any;
   operations: Operation[];
-  onAdvance: (opKey: string, note?: string) => void;
+  onAdvance: (opKey: string, note?: string, extra?: { justification?: string }) => void;
   pending?: boolean;
+  /** Set when the server refused a submission for want of a policy reason. */
+  policyGate?: { message: string; policy?: PolicyEvaluation | null } | null;
   /** False when the current decision belongs to another signed-in user. */
   canAct?: boolean;
 }
@@ -86,12 +95,45 @@ const ownerName = (trip: any) => {
 /* PLAN — Trip Brief form                                        */
 /* ============================================================ */
 
-const TripBriefView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
+const legKey = (leg: any) => `${leg.kind}|${leg.vendor}|${leg.amountZar}`;
+
+const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate }: ViewProps) => {
   const [reply, setReply] = useState("");
+  const [reason, setReason] = useState("");
+  const [reasonError, setReasonError] = useState<string | null>(null);
+  const reasonRef = useRef<HTMLTextAreaElement>(null);
+  // Policy results of options chosen here, by offerId and by leg (demo legs carry no offerId).
+  const [chosen, setChosen] = useState<Map<string, PolicyEvaluation>>(() => new Map());
+  const now = useBusinessNow();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const needsClarification = trip.brief?.status === "needs-clarification";
   const conversation = trip.brief?.conversation ?? [];
+
+  const searched = offerPolicies(trip);
+  const legPolicy = (leg: any): PolicyEvaluation | undefined =>
+    (leg.offerId && (chosen.get(leg.offerId) ?? searched.get(leg.offerId))) || chosen.get(legKey(leg));
+  const legPolicies = (trip.bookings ?? []).map(legPolicy);
+  const knownExceptions = legPolicies.flatMap((p) => p?.results.filter((r) => r.outcome !== "within") ?? []);
+  const gateResults = policyGate?.policy?.results?.filter((r) => r.outcome !== "within") ?? [];
+  // A reason is needed when an option in the cart is outside policy, or the server said so.
+  const needsReason = Boolean(policyGate) || legPolicies.some((p) => p && p.outcome !== "within");
+  useEffect(() => { if (policyGate) reasonRef.current?.focus(); }, [policyGate]);
+
+  const submit = (opKey: string, note?: string) => {
+    if (opKey === "confirm-plan" && needsReason) {
+      const text = reason.trim();
+      if ([...text].length < MIN_REASON_CHARS) {
+        setReasonError(`Write a reason of at least ${MIN_REASON_CHARS} characters. Your approver sees it with the policy results.`);
+        reasonRef.current?.focus();
+        return;
+      }
+      setReasonError(null);
+      onAdvance(opKey, note, { justification: text });
+      return;
+    }
+    onAdvance(opKey, note);
+  };
 
   const sendReply = async () => {
     const text = reply.trim();
@@ -236,13 +278,14 @@ const TripBriefView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
                 <div key={i} style={{
                   padding: "10px 14px",
                   borderBottom: i < trip.bookings.length - 1 ? "1px solid var(--divider)" : "none",
-                  display: "grid", gridTemplateColumns: "80px 1fr 1fr 140px", gap: 12, fontSize: 12,
+                  display: "grid", gridTemplateColumns: "80px minmax(0, 1fr) minmax(0, 1.2fr) 120px", gap: 12, fontSize: 12,
                   alignItems: "center",
                 }}>
                   <Chip>{b.kind}</Chip>
-                  <span style={{color: "var(--text-strong)"}}>{b.vendor}</span>
-                  <span style={{color: "var(--text-3)", fontFamily: "var(--font-mono)", fontSize: 10}}>
-                    {Object.entries(b.metadata ?? {}).slice(0, 2).map(([k, v]) => `${k}=${v}`).join(" · ")}
+                  <span style={{color: "var(--text-strong)"}}>{b.vendor}{b.kind === "flight" && b.metadata?.from ? <span style={{color: "var(--text-3)", marginLeft: 6}}>{b.metadata.from} → {b.metadata.to}</span> : null}</span>
+                  <span style={{display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap"}}>
+                    <PolicyChip policy={legPolicies[i]}/>
+                    <QuoteNote expiresAt={b.quoteExpiresAt} now={now}/>
                   </span>
                   <span className="mono tnum" style={{textAlign: "right"}}><Rand amount={b.amountZar}/></span>
                 </div>
@@ -274,6 +317,59 @@ const TripBriefView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
           </div>
         </div>
       </div>
+      {!needsClarification && trip.bookings?.length > 0 && (
+        <PlanOffers
+          trip={trip}
+          now={now}
+          editable={operations.some((op) => op.key === "confirm-plan")}
+          onCurrent={(found) => setChosen((current) => {
+            const next = new Map(current);
+            for (const { leg, policy } of found) next.set(legKey(leg), policy);
+            return next;
+          })}
+          onChosen={(fresh: any, picked) => {
+            setChosen((current) => {
+              const next = new Map(current);
+              if (picked.policy) {
+                next.set(picked.offerId, picked.policy);
+                const leg = fresh?.bookings?.find((b: any) => b.offerId === picked.offerId || (b.kind === picked.kind && b.vendor === picked.vendor && b.amountZar === picked.amountZar));
+                if (leg) next.set(legKey(leg), picked.policy);
+              }
+              return next;
+            });
+            window.dispatchEvent(new CustomEvent("safiri:trip-updated", { detail: fresh }));
+          }}
+        />
+      )}
+      {!needsClarification && needsReason && (
+        <div className="policy-reason card" data-testid="policy-reason">
+          <label htmlFor="policy-reason-input" className="policy-reason-label">Reason for going outside travel policy</label>
+          <p className="policy-reason-help">
+            {policyGate
+              ? "This trip is outside travel policy, so it can only be submitted with a reason. Your approver sees it next to the policy results."
+              : "An option in this cart is outside travel policy. Say why it is needed; your approver sees it next to the policy results."}
+          </p>
+          {(gateResults.length > 0 || knownExceptions.length > 0) && (
+            <PolicyResults results={gateResults.length ? gateResults : knownExceptions} label="Policy exceptions in this cart"/>
+          )}
+          <textarea
+            id="policy-reason-input"
+            ref={reasonRef}
+            className="input"
+            rows={2}
+            value={reason}
+            maxLength={2000}
+            onChange={(e) => { setReason(e.target.value); if (reasonError) setReasonError(null); }}
+            placeholder="For example: the only flight that arrives before the 09:00 client meeting."
+            aria-invalid={Boolean(reasonError)}
+            aria-describedby="policy-reason-count"
+          />
+          <div className="policy-reason-foot">
+            <span id="policy-reason-count">{[...reason.trim()].length} / at least {MIN_REASON_CHARS} characters</span>
+            {reasonError && <span className="field-error" role="alert">{reasonError}</span>}
+          </div>
+        </div>
+      )}
       {!needsClarification && (
         <div style={{display: "flex", alignItems: "center", gap: 10, marginTop: 14, flexWrap: "wrap"}}>
           <button
@@ -307,7 +403,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
             Re-opens the chat so you can change destination, dates, or who&apos;s travelling.
           </span>
           <div style={{flex: 1}}/>
-          <OperationsFooter trip={trip} operations={operations} onAdvance={onAdvance} pending={pending}/>
+          <OperationsFooter trip={trip} operations={operations} onAdvance={submit} pending={pending}/>
         </div>
       )}
     </div>
@@ -320,133 +416,123 @@ const TripBriefView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
 
 const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true }: ViewProps) => {
   const [note, setNote] = useState("");
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const noteRef = useRef<HTMLTextAreaElement>(null);
+  const { isCurrentUser, sessionRequired } = useAuth();
+  const now = useBusinessNow();
   const self = trip.stage === "self-confirm";
   const finance = trip.stage === "finance-approve";
   const dual = trip.approvalWorkflow?.kind === "dual";
   const reviewer = currentReviewer(trip);
-  const title = self ? "Your trip is within the demo allowance" : finance ? "Finance review · 2 of 2" : dual ? "Department review · 1 of 2" : "Manager approval";
+  const title = self ? "Confirm your trip" : finance ? "Finance review · 2 of 2" : dual ? "Department review · 1 of 2" : "Manager approval";
   const overCap = trip.dynamicReapprovalDeltaZar && trip.dynamicReapprovalDeltaZar > 0;
   const fmtDate = (iso?: string) =>
-    iso ? new Date(iso).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) : "—";
+    iso ? new Date(iso).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "—";
+  const nights = trip.startDate && trip.endDate ? Math.round((Date.parse(trip.endDate.slice(0, 10)) - Date.parse(trip.startDate.slice(0, 10))) / 86_400_000) : null;
+
+  // Travellers by name (the full trip response carries them).
+  const names: string[] = (trip.travellers ?? []).map((u: any) => `${u.firstName} ${u.lastName}`);
+  const travellerText = names.length
+    ? names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`
+    : `${trip.travellerIds?.length ?? 1} traveller${(trip.travellerIds?.length ?? 1) === 1 ? "" : "s"}`;
+
+  // Difference against the limit: the self-service allowance, else the owner's tier limit.
+  const owner = (trip.travellers ?? []).find((u: any) => u.id === trip.ownerId);
+  const limit: number | null = self
+    ? (trip.approvalWorkflow?.selfCapZar ?? null)
+    : owner && Number.isFinite(TIER_CAP_ZAR[owner.tier]) ? TIER_CAP_ZAR[owner.tier] : null;
+  const limitLabel = self ? "Self-service allowance" : owner ? `Tier ${owner.tier} trip limit` : "Trip limit";
+  const diff = limit !== null ? trip.totalZar - limit : null;
+
+  // Quotes: the earliest expiry among legs not yet reserved.
+  const quote = quoteState(earliestQuoteExpiry(trip.bookings ?? []), now);
+  const quoteExpired = quote.kind === "expired";
+
+  const policy = latestCartPolicy(trip);
+  const exceptions = policy?.results.filter((r) => r.outcome !== "within") ?? [];
+  const reason: PolicyJustification | undefined = trip.policyJustification;
+  const canRequote = quoteExpired && (!sessionRequired || isCurrentUser(trip.ownerId));
+
+  const decide = (opKey: string) => {
+    const declining = opKey === "decline" || opKey === "finance-decline";
+    if (declining && !note.trim()) {
+      setNoteError("Add a reason before declining. The traveller sees it, and it is kept in the audit trail.");
+      noteRef.current?.focus();
+      return;
+    }
+    setNoteError(null);
+    onAdvance(opKey, note);
+  };
 
   return (
     <div>
-      <div className="card card-shadow" style={{padding: 20}}>
-        <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 14}}>
-          <Icon name="shield" size={16} color="var(--brand)"/>
-          <div className="section-label">{title}</div>
-        </div>
-
-        <div className={`decision-explanation ${self ? "self-service" : ""}`} data-testid="decision-explanation">
-          <div className="decision-explanation-row">
-          <div className="decision-explanation-copy">
-          <strong>{self ? "Policy cleared. You decide when to book." : finance ? "Department approved. Your final decision is needed." : dual ? "Review the business case before finance signs off." : "Review and approve the proposed budget."}</strong>
-          <p>{self
-            ? <>This trip is within the <Rand amount={trip.approvalWorkflow?.selfCapZar ?? 12000}/> demo allowance. No manager decision is required. Confirm the flights below to simulate reservations and payment.</>
-            : finance
-              ? "Reservations and payment are still pending. Finance approval releases this request for simulated booking; declining ends the request."
-              : dual
-                ? "This business-class request is a policy exception. Your approval sends it to the CFO. Seats will not be reserved and payment will not be made at this step."
-                : "Approval releases this request for simulated reservations and company payment."}</p>
+      <div className="card card-shadow approval-sheet" data-testid="approval-sheet">
+        <div className="approval-sheet-head">
+          <div className="approval-sheet-title">
+            <Icon name="shield" size={16} color="var(--brand)"/>
+            <h2 className="section-label">{title}</h2>
+            <SimulatedBadge detail="Simulated quotes: example schedules and prices."/>
           </div>
-          <div className="decision-amount">
+          <div className="decision-amount" data-testid="decision-explanation">
             <span>{self ? "Trip total" : "Amount to approve"}</span>
             <strong><Rand amount={trip.totalZar}/></strong>
             {reviewer && <small>{self ? "Confirmed by" : "Decision by"} {reviewer.actorName} · {reviewer.roleLabel}</small>}
           </div>
-          </div>
-          <a className="decision-jump" href="#trip-decision" onClick={(e) => { e.preventDefault(); document.getElementById("trip-decision")?.scrollIntoView({ behavior: "smooth", block: "center" }); }}>Go to decision ↓</a>
         </div>
+
+        <dl className="approval-facts">
+          <div><dt>{names.length === 1 ? "Traveller" : "Travellers"}</dt><dd title={names.join(", ")}>{travellerText}</dd></div>
+          <div><dt>Trip</dt><dd>{trip.origin || "—"} → {trip.destination || "—"}</dd></div>
+          <div><dt>Dates</dt><dd>{fmtDate(trip.startDate)} – {fmtDate(trip.endDate)}{nights !== null && nights > 0 ? ` · ${nights} night${nights === 1 ? "" : "s"}` : ""}</dd></div>
+          <div><dt>Purpose</dt><dd title={trip.brief?.purpose}>{trip.brief?.purpose || "Not stated"}</dd></div>
+          <div><dt>Total</dt><dd className="mono tnum"><Rand amount={trip.totalZar}/></dd></div>
+          <div>
+            <dt>Against limit</dt>
+            <dd className={diff !== null && diff > 0 ? "is-over" : undefined}>
+              {diff === null ? "No limit applies"
+                : <>{diff > 0 ? <><Rand amount={diff}/> over</> : diff === 0 ? "At the limit" : <><Rand amount={-diff}/> under</>}<span className="approval-facts-sub">{limitLabel} <Rand amount={limit!}/></span></>}
+            </dd>
+          </div>
+          <div>
+            <dt>Quote</dt>
+            <dd className={quoteExpired ? "is-over" : undefined}>
+              {quote.kind === "none" ? "Fixed example prices" : quote.kind === "valid" ? <>{durationText(quote.leftMs)} left<span className="approval-facts-sub">until {quoteClock(quote.expiresAt)}</span></> : <>Expired<span className="approval-facts-sub">{quoteClock(quote.expiresAt)}</span></>}
+            </dd>
+          </div>
+          <div><dt>Requested by</dt><dd>{ownerName(trip)}</dd></div>
+        </dl>
 
         {overCap && (
-          <div style={{
-            padding: 14, marginBottom: 16,
-            background: "var(--rose-tint)", border: "1px solid var(--rose)",
-            borderRadius: 10, display: "flex", gap: 10, alignItems: "flex-start",
-          }}>
-            <Icon name="alert" size={16} color="var(--rose)" style={{marginTop: 2}}/>
-            <div style={{flex: 1, fontSize: 13, color: "var(--text-strong)"}}>
-              <strong>Dynamic re-approval needed.</strong> The current total is <Rand amount={trip.totalZar}/> — that&apos;s <Rand amount={trip.dynamicReapprovalDeltaZar}/> over the previously approved cap of <Rand amount={trip.approvedCapZar}/>.
-            </div>
+          <div className="approval-alert" role="note">
+            <Icon name="alert" size={14} color="var(--rose)"/>
+            <span><strong>Approved again after a price change.</strong> The total is now <Rand amount={trip.totalZar}/>, <Rand amount={trip.dynamicReapprovalDeltaZar}/> above the earlier approval of <Rand amount={trip.approvedCapZar}/>.</span>
           </div>
         )}
 
-        {/* Route summary banner */}
-        <div style={{
-          padding: "12px 14px", marginBottom: 16,
-          background: "var(--surface-2)",
-          border: "1px solid var(--border)",
-          borderRadius: 10,
-          display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap",
-        }}>
-          <div style={{display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1}}>
-            <Icon name="plane2" size={16} color="var(--brand)"/>
-            <div style={{minWidth: 0}}>
-              <div style={{fontSize: 13, fontWeight: 500, color: "var(--text-strong)", overflowWrap: "anywhere"}}>
-                {trip.origin || "—"} → {trip.destination || "—"}
-              </div>
-              <div style={{fontSize: 11, color: "var(--text-3)", marginTop: 2}}>
-                {fmtDate(trip.startDate)} → {fmtDate(trip.endDate)}
-              </div>
-            </div>
-          </div>
-          <Chip>{trip.travellerIds?.length ?? 1} traveller{(trip.travellerIds?.length ?? 1) === 1 ? "" : "s"}</Chip>
-          {trip.brief?.arriveByLocal && (
-            <Chip tone="brand" dot>arrive by {trip.brief.arriveByLocal}</Chip>
-          )}
-          {trip.brief?.departByLocal && (
-            <Chip tone="brand">depart by {trip.brief.departByLocal}</Chip>
-          )}
-        </div>
-
-        <div style={{display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 18, marginBottom: 18}}>
-          <Field label="From" value={trip.origin || "—"}/>
-          <Field label="Destination" value={trip.destination || "—"}/>
-          <Field label="Travellers" value={`${trip.travellerIds?.length ?? 1} person(s)`}/>
-          <Field label="Start" value={fmtDate(trip.startDate)} mono/>
-          <Field label="End" value={fmtDate(trip.endDate)} mono/>
-          <Field label="Cost centre" value={trip.costCentreId} mono/>
-          <Field label="Total" value={<Rand amount={trip.totalZar}/>} mono/>
-          <Field label="Status" value={humanStatus(trip.status)}/>
-          <Field label="Requested by" value={ownerName(trip)}/>
-          {reviewer && <Field label={self ? "Traveller confirmation" : "Decision owner"} value={`${reviewer.actorName} · ${reviewer.roleLabel}`}/>}
-        </div>
-
-        {(trip.brief?.purpose || trip.brief?.notes || trip.initialPrompt) && (
-          <div style={{
-            padding: "12px 14px", marginBottom: 18,
-            background: "var(--brand-tint)",
-            border: "1px solid var(--brand-border)",
-            borderRadius: 10,
-          }}>
-            <div className="section-label" style={{marginBottom: 6, color: "var(--brand)"}}>Why this trip</div>
-            {trip.brief?.purpose && (
-              <div style={{fontSize: 13, color: "var(--text-strong)", marginBottom: 4}}>{trip.brief.purpose}</div>
-            )}
-            {trip.brief?.notes && (
-              <div style={{fontSize: 12, color: "var(--text-2)", marginBottom: 4}}>{trip.brief.notes}</div>
-            )}
-            {trip.initialPrompt && (
-              <div style={{
-                fontSize: 11, color: "var(--text-3)", marginTop: 6,
-                fontStyle: "italic", borderLeft: "2px solid var(--brand)",
-                paddingLeft: 8,
-              }}>
-                &ldquo;{trip.initialPrompt}&rdquo;
-              </div>
-            )}
+        {(reason || exceptions.length > 0) && (
+          <div className={`approval-reason${reason ? "" : " is-missing"}`} data-testid="policy-justification">
+            <div className="approval-block-label">Traveller&apos;s reason for the policy exception</div>
+            {reason
+              ? <><p>&ldquo;{reason.text}&rdquo;</p><small>Given {fmtDate(reason.submittedAt)} when the request was submitted.</small></>
+              : <p>No reason was recorded for this request.</p>}
           </div>
         )}
 
-        <div className="section-label" style={{marginBottom: 8, display: "flex", alignItems: "center", gap: 8}}>Prepared travel options <SimulatedBadge detail="Simulated quotes: fixed example schedules and prices."/></div>
-        <div style={{marginBottom: 20}}>
-          {trip.bookings.map((leg, i) => leg.kind === "flight" ? <FlightCard key={i} leg={leg} travellers={trip.travellerIds.length}/> : <div key={i} style={{display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderBottom: "1px solid var(--divider)", fontSize: 12}}>
-            <Icon name={leg.kind === "flight" ? "plane" : leg.kind === "hotel" ? "hotel" : "car"} size={14} color="var(--brand)"/>
-            <span style={{flex: 1, color: "var(--text-strong)"}}>{leg.vendor}<span style={{color: "var(--text-3)", marginLeft: 8}}>{leg.kind}</span></span>
-            <Rand amount={leg.amountZar}/>
-          </div>)}
+        <div className="approval-policy">
+          <div className="approval-block-label">
+            Travel policy
+            {policy && <span style={{marginLeft: 8}}>{policy.outcome === "within" ? <Chip tone="savanna" dot>All rules met</Chip> : <Chip tone={policy.outcome === "over" ? "rose" : "amber"} dot>{exceptions.length} exception{exceptions.length === 1 ? "" : "s"}</Chip>}</span>}
+          </div>
+          {policy ? <PolicyResults results={policy.results} label="Policy results for this trip"/> : <p className="approval-muted">No per-rule policy result was recorded for this request.</p>}
         </div>
-        <p style={{fontSize: 11, color: "var(--text-3)", lineHeight: 1.6}}>This is a fixed demonstration. No real booking or charge will be made.</p>
+
+        {quoteExpired && (
+          <div className="approval-alert" role="alert">
+            <Icon name="clock" size={14} color="var(--rose)"/>
+            <span><strong>The quoted prices have expired.</strong> A decision needs current prices. {canRequote ? "Choose the options again below to get new quotes." : `Ask ${ownerName(trip)} to get new quotes for this trip; the decision buttons return once the prices are current.`}</span>
+          </div>
+        )}
+
         {!canAct && reviewer && (
           <div className="waiting-note" id="trip-decision" data-testid="waiting-on">
             <Icon name="clock" size={14} color="var(--amber)"/>
@@ -454,32 +540,64 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true 
             <span>Only they can make this decision. You can follow its progress here.</span>
           </div>
         )}
-        {canAct && !self && <>
-        <div className="section-label" style={{marginBottom: 8}}>Decision note (optional)</div>
-        <textarea
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="Optional rationale shown to the traveller + audit trail…"
-          rows={2}
-          className="input"
-          style={{resize: "vertical", fontFamily: "inherit", padding: 10}}
-        />
-        </>}
 
-        {canAct && <div id="trip-decision" style={{marginTop: 16, display: "flex", gap: 10, flexWrap: "wrap", scrollMarginTop: 24}}>
-          {operations.map((op) => (
-            <button
-              key={op.key}
-              data-testid={`op-${op.key}`}
-              disabled={pending}
-              onClick={() => onAdvance(op.key, note)}
-              className={`btn ${op.tone === "primary" ? "btn--primary" : op.tone === "danger" ? "btn--ghost" : "btn--secondary"}`}
-              style={op.tone === "danger" ? { color: "var(--rose)" } : undefined}
-            >
-              <Icon name={op.tone === "danger" ? "x" : "check"} size={12}/> {dual && !finance && op.key === "approve" ? "Approve as department head" : dual && !finance && op.key === "decline" ? "Decline as department head" : op.label}
-            </button>
-          ))}
-        </div>}
+        {canAct && (
+          <div className="approval-decision" id="trip-decision">
+            {!self && (
+              <div className="approval-note">
+                <label htmlFor="decision-note" className="approval-block-label">Decision note</label>
+                <textarea
+                  id="decision-note"
+                  ref={noteRef}
+                  value={note}
+                  onChange={(e) => { setNote(e.target.value); if (noteError && e.target.value.trim()) setNoteError(null); }}
+                  placeholder="Optional when approving; required to decline. The traveller sees it."
+                  rows={2}
+                  className="input"
+                  aria-invalid={Boolean(noteError)}
+                  aria-describedby={noteError ? "decision-note-error" : undefined}
+                />
+                {noteError && <div id="decision-note-error" className="field-error">{noteError}</div>}
+              </div>
+            )}
+            <div className="approval-buttons">
+              {operations.map((op) => (
+                <button
+                  key={op.key}
+                  data-testid={`op-${op.key}`}
+                  disabled={pending || (quoteExpired && op.tone === "primary")}
+                  onClick={() => decide(op.key)}
+                  className={`btn ${op.tone === "primary" ? "btn--primary" : op.tone === "danger" ? "btn--ghost" : "btn--secondary"}`}
+                  style={op.tone === "danger" ? { color: "var(--rose)" } : undefined}
+                >
+                  <Icon name={op.tone === "danger" ? "x" : "check"} size={12}/> {dual && !finance && op.key === "approve" ? "Approve as department head" : dual && !finance && op.key === "decline" ? "Decline as department head" : op.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {canRequote && (
+        <PlanOffers trip={trip} now={now} editable onChosen={(fresh) => window.dispatchEvent(new CustomEvent("safiri:trip-updated", { detail: fresh }))}/>
+      )}
+
+      <div className="card approval-details">
+        <div className="section-label" style={{marginBottom: 8, display: "flex", alignItems: "center", gap: 8}}>Prepared travel options <SimulatedBadge detail="Simulated quotes: fixed example schedules and prices."/></div>
+        <div style={{marginBottom: 12}}>
+          {trip.bookings.map((leg, i) => leg.kind === "flight" ? <FlightCard key={i} leg={leg} travellers={trip.travellerIds.length}/> : <div key={i} style={{display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderBottom: "1px solid var(--divider)", fontSize: 12}}>
+            <Icon name={leg.kind === "hotel" ? "hotel" : "car"} size={14} color="var(--brand)"/>
+            <span style={{flex: 1, color: "var(--text-strong)"}}>{leg.vendor}<span style={{color: "var(--text-3)", marginLeft: 8}}>{leg.kind}</span></span>
+            <Rand amount={leg.amountZar}/>
+          </div>)}
+        </div>
+        {(trip.brief?.notes || trip.initialPrompt) && (
+          <div style={{fontSize: 12, color: "var(--text-2)", marginBottom: 10}}>
+            {trip.brief?.notes && <div style={{marginBottom: 4}}>{trip.brief.notes}</div>}
+            {trip.initialPrompt && <div style={{fontStyle: "italic", color: "var(--text-3)", borderLeft: "2px solid var(--brand)", paddingLeft: 8}}>Original request: &ldquo;{trip.initialPrompt}&rdquo;</div>}
+          </div>
+        )}
+        <p style={{fontSize: 11, color: "var(--text-3)", lineHeight: 1.6, margin: 0}}>This is a demonstration. No real booking or charge will be made.</p>
       </div>
     </div>
   );

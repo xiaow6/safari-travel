@@ -8,6 +8,9 @@ import { AuthProvider, useAuth } from "./auth-context";
 import { AdminUsersPage } from "./admin-users";
 import { AdminPolicyPage } from "./admin-policy";
 import { RoleHome } from "./role-home";
+import { ExpenseReviewPage } from "./expense-review";
+import { AdminNotificationsPage } from "./admin-notifications";
+import { AdminExpenseRulesPage } from "./admin-expense-rules";
 import { PageHeader } from "./page-chrome";
 import { Icon } from "./atoms";
 import { Blueprint } from "./blueprint";
@@ -69,6 +72,9 @@ const Inner = () => {
       case "home":         return sessionRequired ? <RoleHome onNavigate={navigate} onOpenTrip={openLiveTrip}/> : <AIHub onOpenTrip={openLiveTrip}/>;
       case "admin-users":  return <AdminUsersPage onNavigate={navigate}/>;
       case "admin-policy": return <AdminPolicyPage/>;
+      case "admin-notifications": return <AdminNotificationsPage onOpenTrip={openLiveTrip}/>;
+      case "admin-expense-rules": return <AdminExpenseRulesPage/>;
+      case "expense-review": return <ExpenseReviewPage onOpenTrip={openLiveTrip}/>;
       case "blueprint":    return <Blueprint/>;
       case "onboarding":
         if (onbStage === "org") return <OrgInference onBack={() => setOnbStage("wizard")} onNext={() => setOnbStage("policy")}/>;
