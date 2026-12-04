@@ -4,7 +4,7 @@
  * The application refuses to start against any other version and never
  * migrates by itself; run `npm run db:migrate`.
  */
-export const EXPECTED_SCHEMA_VERSION = 2;
+export const EXPECTED_SCHEMA_VERSION = 3;
 
 /**
  * Session-level advisory lock held by the one application process (and by

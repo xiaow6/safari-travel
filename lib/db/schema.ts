@@ -415,7 +415,8 @@ export interface AuditLogEntry {
     | "user"
     | "policy"
     | "receipt"
-    | "vat";
+    | "vat"
+    | "notification";
   subjectId: string;
   payload: Record<string, unknown>;
   hashPrev: string | null;
@@ -455,4 +456,37 @@ export interface PasswordSetupToken {
   usedAt?: string;
   /** Set when a newer link for the same user replaced this one. */
   revokedAt?: string;
+}
+
+export type NotificationKind = "approval-request" | "approval-result" | "booking-confirmed" | "action-needed";
+
+/**
+ * One e-mail waiting in (or done with) the outbox. Created in the same
+ * transaction as the audit entry that caused it; the id is
+ * `<audit id>:<recipient user id>`, so an event reaches a person once.
+ */
+export interface OutboxNotification {
+  id: string;
+  orgId: string;
+  kind: NotificationKind;
+  auditId: string;
+  tripId: string;
+  recipientId: string;
+  /** Address at the time of the event. */
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+  /** pending → sending → sent | failed (retry budget spent) | suppressed (not on the allow-list). */
+  status: "pending" | "sending" | "sent" | "failed" | "suppressed";
+  attempts: number;
+  nextAttemptAt: string;
+  lastError?: string;
+  /** "smtp" or "log" — how it was finally handled. */
+  transport?: "smtp" | "log";
+  createdAt: string;
+  updatedAt: string;
+  sentAt?: string;
+  /** Times an administrator re-queued it after it failed. */
+  manualRetries?: number;
 }

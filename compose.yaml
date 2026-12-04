@@ -1,6 +1,21 @@
 # Local one-command start:  docker compose up --build
 # Then open http://127.0.0.1:3000 . Data lives in the named volume safiri-data.
 # This is not a production deployment; read docs/DEPLOY.zh-CN.md first.
+#
+# Optional profiles (the default start above is unchanged by them):
+#
+#   Local mailbox (Mailpit; web UI http://127.0.0.1:8025):
+#     SMTP_URL=smtp://mailpit:1025 SMTP_TLS=none \
+#     SMTP_FROM="Safiri <noreply@safiri.local>" SAFIRI_PUBLIC_URL=http://127.0.0.1:3000 \
+#     docker compose --profile mail up --build
+#   Without SMTP_URL the app sends nothing and only logs what it would send.
+#
+#   Postgres instead of the JSON file (app on http://127.0.0.1:3001):
+#     POSTGRES_PASSWORD=$(openssl rand -hex 16) \
+#     docker compose --profile postgres up --build db migrate app-postgres
+#   Use a URL-safe password (hex). Start either "app" or "app-postgres" for a
+#   given set of data, never both against the same database. See
+#   docs/DATABASE.zh-CN.md and docs/NOTIFICATIONS.zh-CN.md.
 services:
   app:
     build: .
@@ -10,7 +25,7 @@ services:
     ports:
       # Bound to loopback only: this copy runs with demo sign-in (see below).
       - "127.0.0.1:3000:3000"
-    environment:
+    environment: &app-env
       SAFIRI_AI_MODE: demo
       # Loopback-only review copy: demo sign-in. Any deployment reachable from
       # another machine must use "required" (the image default) after
@@ -18,26 +33,77 @@ services:
       SAFIRI_AUTH_MODE: demo
       SAFIRI_DATA_FILE: /data/safiri.json
       # SAFIRI_DEMO_DATE: "2026-09-15"
+      # E-mail: empty means "not set" (log only). See the header above.
+      SMTP_URL: ${SMTP_URL:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_TLS: ${SMTP_TLS:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SAFIRI_NOTIFY_ALLOWLIST: ${SAFIRI_NOTIFY_ALLOWLIST:-}
+      SAFIRI_PUBLIC_URL: ${SAFIRI_PUBLIC_URL:-}
     volumes:
       - safiri-data:/data
 
-  # Reserved for the later database migration (the app currently stores
-  # everything in one JSON file and does not read DATABASE_URL). Not used yet.
-  # db:
-  #   image: postgres:17-alpine
-  #   restart: unless-stopped
-  #   environment:
-  #     POSTGRES_DB: safiri
-  #     POSTGRES_USER: safiri
-  #     POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
-  #   volumes:
-  #     - safiri-pg:/var/lib/postgresql/data
-  #   healthcheck:
-  #     test: ["CMD-SHELL", "pg_isready -U safiri -d safiri"]
-  #     interval: 10s
-  #     timeout: 5s
-  #     retries: 5
+  # Development mailbox: catches every message, delivers nothing outward.
+  mailpit:
+    profiles: ["mail", "postgres"]
+    image: axllent/mailpit:v1.30.4
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"   # web UI and API
+      - "127.0.0.1:1025:1025"   # SMTP (no TLS, no auth)
+
+  db:
+    profiles: ["postgres"]
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: safiri
+      POSTGRES_USER: safiri
+      # Required: the server refuses to start without it.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - safiri-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U safiri -d safiri"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # Not published: only the app containers reach it.
+
+  # One-shot schema migration (back up a real database before running it).
+  # Uses the build stage, which still has the SQL migrations and scripts.
+  migrate:
+    profiles: ["postgres"]
+    build:
+      context: .
+      target: builder
+    image: safiri-ai:builder
+    command: ["npm", "run", "db:migrate"]
+    environment:
+      DATABASE_URL: postgres://safiri:${POSTGRES_PASSWORD:-}@db:5432/safiri
+      SAFIRI_DATA_FILE: ""
+    depends_on:
+      db: { condition: service_healthy }
+    restart: "no"
+
+  app-postgres:
+    profiles: ["postgres"]
+    image: safiri-ai:local
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      <<: *app-env
+      # The image's default JSON file must be blanked: both set is refused.
+      SAFIRI_DATA_FILE: ""
+      DATABASE_URL: postgres://safiri:${POSTGRES_PASSWORD:-}@db:5432/safiri
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    # One instance only: a second one is refused by the advisory lock.
 
 volumes:
   safiri-data:
-  # safiri-pg:
+  safiri-pg:

@@ -18,7 +18,7 @@
 
 ## 2. Postgres 表结构
 
-迁移文件在 `db/migrations/`，当前结构版本 2：`0001_init.sql` 建立基础结构和 15 个集合，`0002_password_setup_tokens.sql` 新增 `password_setup_tokens`（只有一行 `safiri_create_collection`，后端代码未改）。
+迁移文件在 `db/migrations/`，当前结构版本 3（`0003_notification_outbox.sql` 新增邮件发件箱 `notification_outbox`，见 `docs/NOTIFICATIONS.zh-CN.md`）。版本 2：`0001_init.sql` 建立基础结构和 15 个集合，`0002_password_setup_tokens.sql` 新增 `password_setup_tokens`（只有一行 `safiri_create_collection`，后端代码未改）。
 
 **集合表**：`DBState` 的每个集合一张表，按行存储：
 

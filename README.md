@@ -41,6 +41,8 @@ npm run dev:demo
 | `SAFIRI_DATA_FILE` | `.local/safiri-demo.json`，保存行程、费用、审计日志和 ID 序列 |
 | `SAFIRI_DATA_FILE=:memory:` | 仅内存，用于隔离测试 |
 | `DATABASE_URL` | 设置后使用 Postgres（先 `npm run db:migrate`）；与 `SAFIRI_DATA_FILE` 同时设置会拒绝启动 |
+| `SMTP_URL` / `SMTP_FROM` | 设置后真实发送邮件通知；未设置时（包括演示模式）只记录、不发任何网络请求，见 `docs/NOTIFICATIONS.zh-CN.md` |
+| `SAFIRI_PUBLIC_URL` | 邮件里的直达链接；未设置时邮件不带链接 |
 | `ZHIPU_API_KEY` | 仅 live 模式需要，保存在未跟踪的 `.env.local` |
 | `ZHIPU_BASE_URL` / `ZHIPU_MODEL` | 沿用现有 GLM client 配置 |
 
