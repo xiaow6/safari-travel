@@ -4,11 +4,12 @@
  * demo mode: unchanged presentation behaviour, the client-supplied actorId
  * is passed through and nothing is filtered.
  * required mode: a valid session is mandatory (401), the actor always comes
- * from the session, and trips/receipts are filtered by the rules below (403).
+ * from the session, and every record is first limited to the actor's
+ * organisation (others answer as missing), then filtered by role (403/404).
  * Who may decide an approval gate is still decided by the pipeline runner.
  */
 import { db } from "../db/store";
-import type { Receipt, Trip, User } from "../db/schema";
+import type { AuditLogEntry, Receipt, Trip, User } from "../db/schema";
 import { currentApprovalActor } from "../pipeline/approval";
 import { getAuthMode, getDemoNow, getRuntimeMode } from "../server/config";
 import { sessionToken, userForToken } from "./session";
@@ -48,6 +49,18 @@ export function requireActor(req: Request): ActorContext | Response {
   return { required: true, user };
 }
 
+/**
+ * Model-path switches from the request body. In required mode they are
+ * ignored: how a stage is produced is the server's choice, not the client's.
+ */
+export function pipelineFlags(ctx: ActorContext, body: { deterministic?: unknown; strict?: unknown } | null | undefined) {
+  if (ctx.required) return { deterministic: undefined, strict: undefined };
+  return {
+    deterministic: typeof body?.deterministic === "boolean" ? body.deterministic : undefined,
+    strict: typeof body?.strict === "boolean" ? body.strict : undefined,
+  };
+}
+
 /** Actor id to hand to the runner: the session user, or the demo role from the body. */
 export function actorIdFor(ctx: ActorContext, bodyActorId?: unknown): string | undefined {
   if (ctx.required) return ctx.user.id;
@@ -57,7 +70,33 @@ export function actorIdFor(ctx: ActorContext, bodyActorId?: unknown): string | u
 const isAdmin = (user: User) => user.role === "admin";
 const isFinance = (user: User) => user.role === "finance";
 
+/* ------------------------------------------------------------------ */
+/* Organisation layer. Every predicate below starts here: a record of   */
+/* another organisation is invisible, whatever the role. Routes never   */
+/* compare orgId themselves; they only call these functions.            */
+/* ------------------------------------------------------------------ */
+
+const inOrg = (user: User, orgId: string | undefined) => !!orgId && orgId === user.orgId;
+
+/** A person of the actor's organisation (active or not), never another tenant's. */
+export function orgUser(actor: User, userId: string | null | undefined): User | undefined {
+  if (!userId) return undefined;
+  return db.state.users.find((user) => user.id === userId && user.orgId === actor.orgId);
+}
+
+/** A trip of the actor's organisation; other tenants' trips do not exist here. */
+export function orgTrip(actor: User, tripId: string): Trip | undefined {
+  return db.state.trips.find((trip) => trip.id === tripId && trip.orgId === actor.orgId);
+}
+
+function tripOfReceipt(actor: User, receipt: Receipt): Trip | undefined {
+  return orgTrip(actor, receipt.tripId);
+}
+
+/** Valid on-behalf grant from an active person of the same organisation. */
 export function holdsGrantFrom(user: User, grantorId: string): boolean {
+  const grantor = orgUser(user, grantorId);
+  if (!grantor || grantor.deactivatedAt) return false;
   const now = getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
   return (user.onBehalfGrants ?? []).some((grant) =>
     grant.granteeId === user.id && grant.grantorId === grantorId &&
@@ -73,23 +112,34 @@ function isApproverOf(user: User, trip: Trip): boolean {
   if (trip.approvalWorkflow?.steps?.some((step) => step.actorId === user.id)) return true;
   if (trip.approvals.some((decision) => decision.approverId === user.id)) return true;
   // Historical records without a workflow route approval to the owner's manager.
-  if (!trip.approvalWorkflow) {
-    const owner = db.state.users.find((candidate) => candidate.id === trip.ownerId);
-    if (owner?.managerId === user.id) return true;
-  }
+  if (!trip.approvalWorkflow && orgUser(user, trip.ownerId)?.managerId === user.id) return true;
   return false;
 }
 
-export function canViewTrip(user: User, trip: Trip): boolean {
-  return isAdmin(user) || actsForOwner(user, trip) || trip.travellerIds.includes(user.id) ||
-    isApproverOf(user, trip) || (isFinance(user) && trip.pipeline === "expense");
+/**
+ * How much of a trip the actor may see:
+ * - "full": admin, owner or delegate, approver, finance on expense work
+ * - "traveller": listed traveller only — itinerary without money (tripViewFor)
+ * - "none": everything else, including every trip of another organisation
+ */
+export type TripAccess = "none" | "traveller" | "full";
+
+export function tripAccess(user: User, trip: Trip): TripAccess {
+  if (!inOrg(user, trip.orgId)) return "none";
+  if (isAdmin(user) || actsForOwner(user, trip) || isApproverOf(user, trip) ||
+    (isFinance(user) && trip.pipeline === "expense")) return "full";
+  return trip.travellerIds.includes(user.id) ? "traveller" : "none";
 }
+
+export const canViewTrip = (user: User, trip: Trip) => tripAccess(user, trip) !== "none";
 
 /**
  * Non-approval changes (submit plan, edit cart, clarify, book, pay, expense
- * steps): owner or delegate, finance on expense workflows, or an admin.
+ * steps): owner or delegate, finance on expense workflows, or an admin —
+ * all within the actor's organisation.
  */
 export function canOperateTrip(user: User, trip: Trip): boolean {
+  if (!inOrg(user, trip.orgId)) return false;
   return isAdmin(user) || actsForOwner(user, trip) || (isFinance(user) && trip.pipeline === "expense");
 }
 
@@ -105,8 +155,7 @@ export function advanceDenied(user: User, trip: Trip): Response | null {
   const stage = trip.stage ?? "plan";
   if (APPROVAL_STAGES.has(stage)) {
     // Historical record without a workflow: only the owner's manager approves.
-    const owner = db.state.users.find((candidate) => candidate.id === trip.ownerId);
-    return owner?.managerId === user.id ? null : forbidden("actor not allowed: only the traveller's manager can decide this approval.");
+    return orgUser(user, trip.ownerId)?.managerId === user.id ? null : forbidden("actor not allowed: only the traveller's manager can decide this approval.");
   }
   return canOperateTrip(user, trip) ? null : forbidden();
 }
@@ -119,31 +168,41 @@ export function visibleTrips(ctx: ActorContext): Trip[] {
   return db.state.trips.filter((trip) => canViewTrip(ctx.user, trip));
 }
 
+/** Receipts carry money: full access to their trip, or admin/finance of the same organisation. */
 export function canViewReceipt(user: User, receipt: Receipt): boolean {
-  if (isAdmin(user) || isFinance(user)) return true;
-  const trip = db.state.trips.find((candidate) => candidate.id === receipt.tripId);
-  return !!trip && canViewTrip(user, trip);
+  const trip = tripOfReceipt(user, receipt);
+  if (!trip) return false;
+  return isAdmin(user) || isFinance(user) || tripAccess(user, trip) === "full";
 }
 
 export function canResolveReceipt(user: User, receipt: Receipt): boolean {
-  if (isAdmin(user) || isFinance(user)) return true;
-  const trip = db.state.trips.find((candidate) => candidate.id === receipt.tripId);
-  return !!trip && canOperateTrip(user, trip);
+  const trip = tripOfReceipt(user, receipt);
+  if (!trip) return false;
+  return isAdmin(user) || isFinance(user) || canOperateTrip(user, trip);
 }
 
-/** Audit trail spans every user: compliance roles only. */
+/** Audit trail spans every user: compliance roles only, and only their organisation's entries. */
 export const canReadAudit = (user: User) => isAdmin(user) || isFinance(user);
 
+export function visibleAuditEntries(user: User): AuditLogEntry[] {
+  if (!canReadAudit(user)) return [];
+  return db.state.auditLog.filter((entry) => inOrg(user, entry.orgId));
+}
+
 /**
- * Shared check for /api/trips/[id]/* routes. No-op in demo mode and for
- * unknown IDs (the route keeps its own not-found response). Invisible trips
- * answer 404 so IDs cannot be probed; view-only access to a change is 403.
+ * Shared check for /api/trips/[id]/* routes. No-op in demo mode. In
+ * required mode a missing trip, another organisation's trip and an invisible
+ * trip all give the same 404. By default full access is required: a route
+ * that has a money-free traveller view opts in with `traveller: true` and must
+ * shape its answer with tripViewFor(). `operate` requires canOperateTrip (403).
  */
-export function tripAccessDenied(ctx: ActorContext, tripId: string, opts: { operate?: boolean } = {}): Response | null {
+export function tripAccessDenied(ctx: ActorContext, tripId: string, opts: { operate?: boolean; traveller?: boolean } = {}): Response | null {
   if (!ctx.required) return null;
-  const trip = db.state.trips.find((candidate) => candidate.id === tripId);
-  if (!trip) return null;
-  if (!canViewTrip(ctx.user, trip)) return notFoundTrip();
+  const trip = orgTrip(ctx.user, tripId);
+  if (!trip) return notFoundTrip();
+  const access = tripAccess(ctx.user, trip);
+  if (access === "none") return notFoundTrip();
+  if (access === "traveller" && !opts.traveller) return forbidden("Travellers can open the itinerary only.");
   if (opts.operate && !canOperateTrip(ctx.user, trip)) return forbidden();
   return null;
 }

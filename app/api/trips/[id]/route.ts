@@ -1,6 +1,8 @@
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { requireActor, tripAccessDenied } from "@/lib/auth/access";
+import { isLimitedView, tripViewFor } from "@/lib/auth/trip-view";
 import { db } from "@/lib/db/store";
+import type { Trip } from "@/lib/db/schema";
 import { previewApprovalRoute } from "@/lib/pipeline/approval";
 
 export const runtime = "nodejs";
@@ -10,10 +12,17 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   const actor = requireActor(req);
   if (actor instanceof Response) return actor;
   const { id } = await ctx.params;
-  const denied = tripAccessDenied(actor, id);
+  const denied = tripAccessDenied(actor, id, { traveller: true });
   if (denied) return denied;
   const trip = db.state.trips.find((t) => t.id === id);
   if (!trip) return new Response("not found", { status: 404 });
+  const view = tripViewFor(actor, trip);
+  if (isLimitedView(view)) return Response.json({ trip: view });
+  return Response.json(fullTripBody(view));
+}
+
+/** Everything an entitled reader sees: the stored trip plus display enrichment. */
+function fullTripBody(trip: Trip) {
   // Enrich with traveller user records so the BookingCart view can show
   // per-traveller info status (passport on file, dietary, etc.) for group
   // bookings without an extra round-trip.
@@ -34,5 +43,5 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   const approvalPreview = trip.pipeline !== "expense" && (trip.stage ?? "plan") === "plan" && trip.approvalWorkflow && org?.approvalPolicy
     ? previewApprovalRoute(trip)
     : undefined;
-  return Response.json({ trip: { ...trip, travellers }, ...(approvalPreview ? { approvalPreview } : {}) });
+  return { trip: { ...trip, travellers }, ...(approvalPreview ? { approvalPreview } : {}) };
 }

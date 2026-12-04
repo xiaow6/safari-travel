@@ -172,6 +172,9 @@ export async function createAdmin(options: CreateAdminOptions): Promise<CreateAd
       user.costCentreId = costCentreId;
       user.id = newId("USR");
       db.state.users.push(user);
+      // A cost centre made by create-org has no owner yet: the first administrator takes it.
+      const centre = centres.find((candidate) => candidate.id === costCentreId);
+      if (centre && !centre.ownerId) centre.ownerId = user.id;
       outcome = "created";
     } else if (user.role !== "admin") {
       previousRole = user.role;

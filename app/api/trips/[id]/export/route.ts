@@ -1,5 +1,6 @@
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { requireActor, tripAccessDenied } from "@/lib/auth/access";
+import { isTravellerView } from "@/lib/auth/trip-view";
 import { db } from "@/lib/db/store";
 import type { BookingLeg, Trip } from "@/lib/db/schema";
 import { cabinLabel, flightSegments } from "@/lib/travel/flight-details";
@@ -8,7 +9,8 @@ export const runtime = "nodejs";
 
 const money = (amount: number) => `ZAR ${amount.toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-function legDescription(leg: BookingLeg): string {
+/** `amounts: false` is the traveller export: the itinerary without any price. */
+function legDescription(leg: BookingLeg, amounts = true): string {
   const metadata = leg.metadata ?? {};
   if (leg.kind === "flight") {
     const segments = flightSegments(leg).map((segment) => [
@@ -17,7 +19,8 @@ function legDescription(leg: BookingLeg): string {
       `${segment.depTime || "?"} — ${segment.arrTime || "?"}${segment.arrivalDayOffset ? ` (+${segment.arrivalDayOffset} day)` : ""}`,
       cabinLabel(segment.cabin),
     ].join(" | "));
-    return [...segments, `${metadata.roundTrip ? "Round-trip" : "Flight"} total: ${money(leg.amountZar)} | ${leg.status || "draft"} | Demo reservation: ${leg.reference || "not yet reserved"}`].join("\n");
+    const summary = amounts ? `${metadata.roundTrip ? "Round-trip" : "Flight"} total: ${money(leg.amountZar)} | ` : "";
+    return [...segments, `${summary}${leg.status || "draft"} | Demo reservation: ${leg.reference || "not yet reserved"}`].join("\n");
   }
   const details = [
     leg.kind.toUpperCase(),
@@ -29,12 +32,12 @@ function legDescription(leg: BookingLeg): string {
     metadata.nights ? `${metadata.nights} night(s)` : null,
     leg.reference ? `Demo reference ${leg.reference}` : "Reference pending",
     leg.status || "draft",
-    money(leg.amountZar),
+    amounts ? money(leg.amountZar) : null,
   ];
   return details.filter(Boolean).join(" | ");
 }
 
-function itinerary(trip: Trip): string {
+function itinerary(trip: Trip, amounts = true): string {
   const travellers = trip.travellerIds.map((id) => {
     const user = db.state.users.find((candidate) => candidate.id === id);
     return user ? `${user.firstName} ${user.lastName}` : id;
@@ -48,19 +51,21 @@ function itinerary(trip: Trip): string {
     `Route: ${trip.origin || "Departure not specified"} → ${trip.destination}`,
     `Travel dates: ${trip.startDate} — ${trip.endDate} (inclusive)`,
     `Travellers: ${travellers.join(", ") || "None recorded"}`,
-    `Purpose: ${trip.brief?.purpose || trip.initialPrompt || "Business travel"}`,
+    `Purpose: ${trip.brief?.purpose || (amounts ? trip.initialPrompt : "") || "Business travel"}`,
     `Workflow: ${trip.stage || trip.status}`,
     "",
     "CURRENT ITINERARY",
-    ...trip.bookings.map(legDescription),
+    ...trip.bookings.map((leg) => legDescription(leg, amounts)),
     ...(trip.bookings.length ? [] : ["No booking legs recorded."]),
     "",
-    `Current trip total: ${money(trip.totalZar)}`,
-    ...(trip.paymentRecord ? [
-      `Simulated payment total: ${money(trip.paymentRecord.chargedZar)}`,
-      `Demo payment reference: ${trip.paymentRecord.reference}`,
-    ] : ["Simulated payment: pending"]),
-    "",
+    ...(amounts ? [
+      `Current trip total: ${money(trip.totalZar)}`,
+      ...(trip.paymentRecord ? [
+        `Simulated payment total: ${money(trip.paymentRecord.chargedZar)}`,
+        `Demo payment reference: ${trip.paymentRecord.reference}`,
+      ] : ["Simulated payment: pending"]),
+      "",
+    ] : []),
   ].join("\n");
 }
 
@@ -99,7 +104,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   const actor = requireActor(request);
   if (actor instanceof Response) return actor;
   const { id } = await ctx.params;
-  const denied = tripAccessDenied(actor, id);
+  const denied = tripAccessDenied(actor, id, { traveller: true });
   if (denied) return denied;
   const trip = db.state.trips.find((candidate) => candidate.id === id);
   if (!trip) return Response.json({ error: "Trip not found." }, { status: 404 });
@@ -109,7 +114,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
     return Response.json({ error: "Use format=itinerary or format=calendar." }, { status: 400 });
   }
 
-  let contents = itinerary(trip);
+  let contents = itinerary(trip, !isTravellerView(actor, trip));
   if (format === "calendar") {
     const start = calendarDate(trip.startDate);
     const end = calendarDate(trip.endDate);

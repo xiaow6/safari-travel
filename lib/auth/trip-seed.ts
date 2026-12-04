@@ -10,7 +10,7 @@
  */
 import { db } from "../db/store";
 import type { BookingLeg, PipelineKind, User } from "../db/schema";
-import { canOperateTrip, forbidden, holdsGrantFrom, notFoundTrip } from "./access";
+import { canOperateTrip, forbidden, holdsGrantFrom, notFoundTrip, orgTrip } from "./access";
 
 export const MAX_TRAVELLERS = 50;
 const MAX_BOOKINGS = 20;
@@ -69,7 +69,7 @@ export function sanitiseTripSeed(actor: User, pipeline: PipelineKind, raw: unkno
   // Expense claims may point at a finished booking the actor can operate.
   if (raw.sourceTripId !== undefined) {
     if (pipeline !== "expense") return badRequest("sourceTripId is only valid for an expense claim");
-    const source = typeof raw.sourceTripId === "string" ? db.state.trips.find((trip) => trip.id === raw.sourceTripId) : undefined;
+    const source = typeof raw.sourceTripId === "string" ? orgTrip(actor, raw.sourceTripId) : undefined;
     if (!source || !canOperateTrip(actor, source)) return notFoundTrip();
     if (source.pipeline !== "booking" || source.stage !== "done" || !source.paymentRecord) {
       return conflict("Finish the booking workflow before starting expense reconciliation.");
@@ -162,9 +162,12 @@ export function sanitiseTripSeed(actor: User, pipeline: PipelineKind, raw: unkno
   }
 
   if (raw.seedReceipts !== undefined) {
+    // Sample receipts are presentation data. With real sign-in they would be
+    // fabricated expenses, so the scenario 06 card cannot create them.
     if (typeof raw.seedReceipts !== "boolean") return badRequest("seedReceipts must be true or false");
-    if (raw.seedReceipts && pipeline !== "expense") return badRequest("seedReceipts is only valid for an expense claim");
-    seed.seedReceipts = raw.seedReceipts;
+    if (raw.seedReceipts) {
+      return forbidden("Sample receipts are only available in the demonstration. Start a claim from a finished booking instead.");
+    }
   }
 
   if (raw.pattern !== undefined) {

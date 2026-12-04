@@ -33,6 +33,18 @@ let healthRoute: typeof import("../app/api/health/route");
 let scenariosRoute: typeof import("../app/api/scenarios/route");
 let collectTokenRoute: typeof import("../app/api/collect/[token]/route");
 let startExpenseRoute: typeof import("../app/api/trips/[id]/start-expense/route");
+let collectRoute: typeof import("../app/api/trips/[id]/collect/route");
+let clarifyRoute: typeof import("../app/api/trips/[id]/clarify/route");
+let adminUsersRoute: typeof import("../app/api/admin/users/route");
+let adminUserRoute: typeof import("../app/api/admin/users/[id]/route");
+let deactivateRoute: typeof import("../app/api/admin/users/[id]/deactivate/route");
+let inviteRoute: typeof import("../app/api/admin/users/[id]/invite/route");
+let reassignRoute: typeof import("../app/api/admin/trips/[id]/reassign/route");
+let access: typeof import("../lib/auth/access");
+let travellersLib: typeof import("../lib/auth/travellers");
+let adminLib: typeof import("../lib/auth/admin");
+let createOrgScript: typeof import("../scripts/create-org");
+let createAdminScript: typeof import("../scripts/create-admin");
 
 const originalFetch = globalThis.fetch;
 let networkCalls = 0;
@@ -72,6 +84,18 @@ before(async () => {
   scenariosRoute = await import("../app/api/scenarios/route");
   collectTokenRoute = await import("../app/api/collect/[token]/route");
   startExpenseRoute = await import("../app/api/trips/[id]/start-expense/route");
+  collectRoute = await import("../app/api/trips/[id]/collect/route");
+  clarifyRoute = await import("../app/api/trips/[id]/clarify/route");
+  adminUsersRoute = await import("../app/api/admin/users/route");
+  adminUserRoute = await import("../app/api/admin/users/[id]/route");
+  deactivateRoute = await import("../app/api/admin/users/[id]/deactivate/route");
+  inviteRoute = await import("../app/api/admin/users/[id]/invite/route");
+  reassignRoute = await import("../app/api/admin/trips/[id]/reassign/route");
+  access = await import("../lib/auth/access");
+  travellersLib = await import("../lib/auth/travellers");
+  adminLib = await import("../lib/auth/admin");
+  createOrgScript = await import("../scripts/create-org");
+  createAdminScript = await import("../scripts/create-admin");
 });
 
 beforeEach(async () => {
@@ -347,7 +371,10 @@ describe("SAFIRI_AUTH_MODE=required", () => {
   it("finance sees expense work and receipts but not other people's bookings; audit is compliance-only", async () => {
     const sipho = await login("USR-sipho");
     const booking = await startScenario("03", sipho.cookie);
-    const expense = await startScenario("06", sipho.cookie);
+    // Sample receipts exist only in the demonstration; stage the claim there.
+    delete process.env.SAFIRI_AUTH_MODE;
+    const expense = await startScenario("06");
+    process.env.SAFIRI_AUTH_MODE = "required";
     const finance = await login("USR-finance");
     const list = await read(await tripsRoute.GET(request(undefined, { cookie: finance.cookie })));
     assert.deepEqual((list.body.trips as Trip[]).map((trip) => trip.id), [expense.id]);
@@ -421,7 +448,7 @@ describe("required mode: tripSeed whitelist", () => {
     assert.equal(store.db.state.trips.length, before, "nothing was created");
     assert.equal((await start(sipho.cookie, { tripSeed: { sourceTripId: booking.id } })).status, 400, "a booking cannot carry a source trip");
 
-    const own = await start(sipho.cookie, { pipeline: "expense", tripSeed: { sourceTripId: booking.id, seedReceipts: true } });
+    const own = await start(sipho.cookie, { pipeline: "expense", tripSeed: { sourceTripId: booking.id } });
     assert.equal(own.status, 200);
     assert.equal((own.body.trip as Trip).sourceTripId, booking.id);
     assert.equal((own.body.trip as Trip).ownerId, "USR-sipho");
@@ -508,7 +535,6 @@ describe("required mode: tripSeed whitelist", () => {
       { bookings: [{ kind: "flight", vendor: "X", amountZar: -5 }] },
       { startDate: "next tuesday" },
       { approvalWorkflow: { kind: "none" } },
-      { seedReceipts: true },
       { ownerId: "USR-mandla" },
       { brief: "free text" },
     ]) {
@@ -522,5 +548,307 @@ describe("required mode: tripSeed whitelist", () => {
     const other = store.db.state.costCentres.find((centre) => centre.id !== userOf("USR-sipho").costCentreId)!.id;
     const trip = (await start(undefined, { actorId: "USR-sipho", tripSeed: { costCentreId: other } })).body.trip as Trip;
     assert.equal(trip.costCentreId, other, "demo keeps the presentation's existing behaviour");
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Round 3: organisation isolation, traveller view, tightened entries  */
+/* ------------------------------------------------------------------ */
+
+/** A second tenant made by the real create-org script, with three signed-in-able people. */
+async function secondOrg() {
+  const { organization, costCentre } = await createOrgScript.createOrg({ name: "Kilimanjaro Freight", country: "KE" });
+  const make = async (key: string, role: import("../lib/db/schema").Role) => {
+    const user = {
+      id: `USR-kf-${key}`, orgId: organization.id, email: `${key}@kilimanjaro.example`,
+      firstName: key, lastName: "Kf", role, tier: 1 as const, costCentreId: costCentre.id, department: "Logistics",
+    };
+    store.db.state.users.push(user);
+    const secret = randomBytes(18).toString("base64url");
+    passwords.set(user.id, secret);
+    store.db.state.credentials.push({ userId: user.id, passwordHash: await password.hashPassword(secret), updatedAt: new Date().toISOString() });
+    return user;
+  };
+  return { organization, costCentre, admin: await make("admin", "admin"), finance: await make("finance", "finance"), employee: await make("employee", "employee") };
+}
+
+const start = async (cookie: string | undefined, body: Record<string, unknown>) =>
+  read(await startRoute.POST(request({ prompt: "Trip to Durban tomorrow, back the same day", ...body }, { cookie })));
+const MONEY_KEY = /zar|amount|price|cost|total|vat|charge|payment|budget|fare|cap\b|approv|polic|card|note|prompt|stageOutputs|conversation|passportEnc|extracted/i;
+
+/** Every key anywhere in a JSON value. */
+function allKeys(value: unknown, out: string[] = []): string[] {
+  if (Array.isArray(value)) value.forEach((item) => allKeys(item, out));
+  else if (value && typeof value === "object") for (const [key, item] of Object.entries(value)) { out.push(key); allKeys(item, out); }
+  return out;
+}
+
+function assertNoMoney(body: unknown, trip: Trip, label: string) {
+  const keys = allKeys(body).filter((key) => MONEY_KEY.test(key));
+  assert.deepEqual(keys, [], `${label}: no money/approval keys`);
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  const stored = store.db.state.trips.find((item) => item.id === trip.id)!;
+  const amounts = new Set([stored.totalZar, ...stored.bookings.flatMap((leg) => [leg.amountZar, leg.vatZar]), stored.paymentRecord?.chargedZar]
+    .filter((amount): amount is number => typeof amount === "number" && amount >= 100));
+  for (const amount of amounts) {
+    for (const form of [String(amount), amount.toLocaleString("en-ZA"), amount.toFixed(2)]) {
+      assert.equal(text.includes(form), false, `${label}: amount ${form} must not appear`);
+    }
+  }
+  assert.doesNotMatch(text, /ZAR|R\s?\d/, `${label}: no currency`);
+  if (stored.paymentRecord) {
+    assert.equal(text.includes(stored.paymentRecord.reference), false, `${label}: no payment reference`);
+    assert.equal(text.includes(stored.paymentRecord.cardLast4), false, `${label}: no card digits`);
+  }
+}
+
+describe("required mode: organisation isolation", () => {
+  beforeEach(() => { process.env.SAFIRI_AUTH_MODE = "required"; });
+
+  it("another organisation's trips, receipts and audit entries do not exist for its admin, finance or staff", async () => {
+    const sipho = await login("USR-sipho");
+    const trip = await startScenario("03", sipho.cookie);
+    delete process.env.SAFIRI_AUTH_MODE;
+    const expense = await startScenario("06");
+    process.env.SAFIRI_AUTH_MODE = "required";
+    const b = await secondOrg();
+    for (const person of [b.admin, b.finance, b.employee]) {
+      const { cookie } = await login(person.id);
+      const missing = await read(await tripRoute.GET(request(undefined, { cookie }), params("TRIP-does-not-exist")));
+      for (const id of [trip.id, expense.id]) {
+        const got = await read(await tripRoute.GET(request(undefined, { cookie }), params(id)));
+        assert.deepEqual(got, missing, `${person.role}: another tenant's trip answers exactly like a missing one`);
+        assert.equal((await read(await exportRoute.GET(request(undefined, { cookie }), params(id)))).status, 404);
+        assert.equal((await read(await cartRoute.GET(request(undefined, { cookie }), params(id)))).status, 404);
+        assert.equal((await read(await collectRoute.GET(request(undefined, { cookie }), params(id)))).status, 404);
+        assert.equal((await read(await collectRoute.POST(request({}, { cookie }), params(id)))).status, 404);
+        assert.equal((await read(await clarifyRoute.POST(request({ reply: "x" }, { cookie }), params(id)))).status, 404);
+        assert.equal((await read(await startExpenseRoute.POST(request({}, { cookie }), params(id)))).status, 404);
+        assert.equal((await read(await cartRoute.PUT(request({ kind: "flight", booking: { amountZar: 5 } }, { cookie, method: "PUT" }), params(id)))).status, 404);
+        for (const opKey of ["approve", "finance-approve", "decline", "confirm-plan", "review-flags"]) {
+          assert.deepEqual(await advance(id, { opKey }, cookie), await advance("TRIP-does-not-exist", { opKey }, cookie), `${person.role} ${opKey}`);
+        }
+      }
+      assert.deepEqual((await read(await tripsRoute.GET(request(undefined, { cookie })))).body.trips, []);
+      const receipts = await read(await expensesRoute.GET(request(undefined, { cookie })));
+      assert.deepEqual([receipts.body.receipts, receipts.body.vatInvoices], [[], []]);
+      const receipt = store.db.state.receipts.find((item) => item.tripId === expense.id)!;
+      assert.equal((await read(await resolveRoute.POST(request({ receiptId: receipt.id, decision: "business" }, { cookie })))).status, 404);
+      assert.equal((await start(cookie, { pipeline: "expense", tripSeed: { sourceTripId: trip.id } })).status, 404);
+      assert.equal((await start(cookie, { tripSeed: { ownerId: "USR-sipho" } })).status, 403);
+      assert.equal((await start(cookie, { tripSeed: { travellerIds: [person.id, "USR-sipho"] } })).status, 400);
+    }
+    const ownAudit = await read(await auditRoute.GET(request(undefined, { cookie: (await login(b.admin.id)).cookie })));
+    assert.equal(ownAudit.status, 200);
+    const entries = ownAudit.body.entries as Array<{ orgId: string }>;
+    assert.ok(entries.length > 0);
+    assert.ok(entries.every((entry) => entry.orgId === b.organization.id), "only the tenant's own audit entries");
+    assert.equal(ownAudit.body.brokenAt, undefined, "chain positions across tenants are not disclosed");
+    // The original tenant still sees its own work.
+    assert.equal((await read(await tripRoute.GET(request(undefined, { cookie: sipho.cookie }), params(trip.id)))).status, 200);
+  });
+
+  it("approvers, grants and people of another organisation have no effect", async () => {
+    const sipho = await login("USR-sipho");
+    const trip = await startScenario("02", sipho.cookie);
+    const b = await secondOrg();
+    // Even a forged workflow step naming an outsider does not let them act or see.
+    const stored = store.db.state.trips.find((item) => item.id === trip.id)!;
+    stored.approvalWorkflow!.steps[0].actorId = b.admin.id;
+    const outsider = await login(b.admin.id);
+    assert.equal((await read(await tripRoute.GET(request(undefined, { cookie: outsider.cookie }), params(trip.id)))).status, 404);
+    assert.equal((await advance(trip.id, { opKey: "approve" }, outsider.cookie)).status, 404);
+    assert.equal(store.db.state.trips.find((item) => item.id === trip.id)!.approvals.length, 0);
+    // A grant from a person of another organisation is not a grant.
+    const user = store.db.state.users.find((candidate) => candidate.id === b.employee.id)!;
+    user.onBehalfGrants = [{ id: "PRM-x", granteeId: user.id, grantorId: "USR-sipho", validUntil: "2099-01-01" }];
+    assert.equal(access.holdsGrantFrom(user, "USR-sipho"), false);
+    const delegate = await login(b.employee.id);
+    assert.equal((await read(await tripRoute.GET(request(undefined, { cookie: delegate.cookie }), params(trip.id)))).status, 404);
+    assert.equal((await start(delegate.cookie, { tripSeed: { ownerId: "USR-sipho" } })).status, 403);
+  });
+
+  it("admin endpoints cannot read or change people or trips of another organisation", async () => {
+    const sipho = await login("USR-sipho");
+    const trip = await startScenario("03", sipho.cookie);
+    const b = await secondOrg();
+    const { cookie } = await login(b.admin.id);
+    const missing = await read(await adminUserRoute.GET(request(undefined, { cookie }), params("USR-nobody")));
+    assert.equal(missing.status, 404);
+    assert.deepEqual(await read(await adminUserRoute.GET(request(undefined, { cookie }), params("USR-sipho"))), missing);
+    assert.equal((await read(await adminUserRoute.PATCH(request({ role: "admin" }, { cookie, method: "PATCH" }), params("USR-sipho")))).status, 404);
+    assert.equal((await read(await deactivateRoute.POST(request({}, { cookie }), params("USR-sipho")))).status, 404);
+    assert.equal((await read(await inviteRoute.POST(request({}, { cookie }), params("USR-sipho")))).status, 404);
+    assert.equal((await read(await reassignRoute.POST(request({ toUserId: b.employee.id, reason: "take over" }, { cookie }), params(trip.id)))).status, 404);
+    const list = await read(await adminUsersRoute.GET(request(undefined, { cookie })));
+    assert.ok((list.body.users as Array<{ id: string }>).every((user) => user.id.startsWith("USR-kf-")));
+    assert.equal(userOf("USR-sipho").role, "director");
+    assert.equal(userOf("USR-sipho").deactivatedAt, undefined);
+  });
+
+  it("a taken email gets the same neutral answer whether it belongs to this organisation or another", async () => {
+    const b = await secondOrg();
+    const { cookie } = await login(b.admin.id);
+    const create = (email: string) => adminUsersRoute.POST(request({
+      email, firstName: "New", lastName: "Person", role: "employee", department: "Logistics", costCentreId: b.costCentre.id,
+    }, { cookie }));
+    const otherTenant = await read(await create(userOf("USR-sipho").email));
+    const sameTenant = await read(await create(b.employee.email));
+    assert.equal(otherTenant.status, 409);
+    assert.deepEqual(otherTenant, sameTenant);
+    assert.equal(otherTenant.body.error, adminLib.EMAIL_UNAVAILABLE);
+    assert.doesNotMatch(String(otherTenant.body.error), /exist|another organi|other organi/i);
+  });
+
+  it("create-org makes a usable tenant; without approval settings submission is refused as approval_routing_unresolved", async () => {
+    await assert.rejects(createOrgScript.createOrg({ name: "Bad", country: "US" }), /country/);
+    const created = await createOrgScript.createOrg({ name: "Sahel Energy", country: "NG", vatRegistered: true, costCentreCode: "ops", budgetZar: "250000" });
+    assert.equal(created.organization.id, "ORG-sahel-energy");
+    assert.equal(created.organization.approvalPolicy, undefined);
+    assert.deepEqual([created.legalEntity.orgId, created.costCentre.orgId, created.costCentre.legalEntityId], [created.organization.id, created.organization.id, created.legalEntity.id]);
+    assert.equal(created.costCentre.code, "OPS");
+    await assert.rejects(createOrgScript.createOrg({ name: "Sahel Energy", country: "NG" }), /already exists/);
+    assert.ok(store.db.state.auditLog.some((entry) => entry.action === "org:create" && entry.orgId === created.organization.id));
+    assert.throws(() => createOrgScript.parseArgs(["--name", "X", "--country", "ZA", "--password", "secret"]), /Unknown argument/);
+
+    const admin = await createAdminScript.createAdmin({ email: "first.admin@sahel.example", orgId: created.organization.id, firstName: "First", lastName: "Admin" });
+    assert.equal(admin.user.orgId, created.organization.id);
+    assert.equal(store.db.state.costCentres.find((centre) => centre.id === created.costCentre.id)!.ownerId, admin.user.id, "the first admin owns the new cost centre");
+
+    // An employee of the new tenant cannot get a trip routed anywhere yet.
+    store.db.state.users.push({ id: "USR-sahel-1", orgId: created.organization.id, email: "e@sahel.example", firstName: "E", lastName: "S", role: "employee", tier: 1, costCentreId: created.costCentre.id, department: "Ops", managerId: admin.user.id });
+    const secret = randomBytes(18).toString("base64url");
+    passwords.set("USR-sahel-1", secret);
+    store.db.state.credentials.push({ userId: "USR-sahel-1", passwordHash: await password.hashPassword(secret), updatedAt: new Date().toISOString() });
+    const { cookie } = await login("USR-sahel-1");
+    const scenario = scenarios.find((item) => item.id === "05")!;
+    const started = await start(cookie, { prompt: scenario.seedPrompt, tripSeed: { origin: "JNB", destination: "Cape Town", startDate: "2026-09-22", endDate: "2026-09-24", bookings: [{ kind: "flight", vendor: "FlySafair", amountZar: 1500 }], approvalWorkflow: { kind: "dual" } } });
+    let refusal = started;
+    if (started.status === 200) {
+      const trip = started.body.trip as Trip;
+      assert.equal(trip.orgId, created.organization.id);
+      refusal = await advance(trip.id, { opKey: "confirm-plan" }, cookie);
+    }
+    assert.equal(refusal.status, 409, JSON.stringify(refusal.body));
+    assert.equal(refusal.body.code, "approval_routing_unresolved");
+  });
+});
+
+describe("required mode: traveller-only view", () => {
+  beforeEach(() => { process.env.SAFIRI_AUTH_MODE = "required"; });
+
+  async function groupTripWithTraveller() {
+    const sipho = await login("USR-sipho");
+    let trip = await startScenario("03", sipho.cookie);
+    const fellowId = trip.travellerIds.find((id) => id !== "USR-sipho" && !["USR-tshabalala", "USR-mandla"].includes(id))!;
+    const fellow = userOf(fellowId);
+    fellow.passportEnc = "enc:fellow";
+    const secret = randomBytes(18).toString("base64url");
+    passwords.set(fellowId, secret);
+    store.db.state.credentials.push({ userId: fellowId, passwordHash: await password.hashPassword(secret), updatedAt: new Date().toISOString() });
+    return { sipho, trip, fellow: await login(fellowId), fellowId };
+  }
+
+  it("a fellow traveller reads the itinerary with no amounts, approvals, policy or other people's documents", async () => {
+    const { sipho, trip: started, fellow, fellowId } = await groupTripWithTraveller();
+    // Before and after approval, booking and payment.
+    const approver = started.approvalWorkflow!.steps.find((step) => step.key === "approve")!.actorId;
+    for (const phase of ["proposed", "paid"]) {
+      if (phase === "paid") {
+        const approved = await advance(started.id, { opKey: "approve", note: "Budget OK, R 29 860 approved" }, (await login(approver)).cookie);
+        assert.equal(approved.status, 200, JSON.stringify(approved.body));
+        assert.ok(store.db.state.trips.find((item) => item.id === started.id)!.paymentRecord, "the trip is paid");
+      }
+      const detail = await read(await tripRoute.GET(request(undefined, { cookie: fellow.cookie }), params(started.id)));
+      assert.equal(detail.status, 200);
+      const view = detail.body.trip as Record<string, unknown>;
+      assert.equal(view.view, "traveller");
+      assert.deepEqual(Object.keys(detail.body), ["trip"], "no approval preview or other extras");
+      assertNoMoney(detail.body, started, `detail (${phase})`);
+      assert.ok((view.bookings as unknown[]).length > 0, "the itinerary itself is there");
+      const travellers = view.travellers as Array<Record<string, unknown>>;
+      assert.equal(travellers.length, 5);
+      assert.deepEqual(travellers.filter((item) => "hasPassport" in item).map((item) => item.id), [fellowId], "only their own document status");
+      const list = await read(await tripsRoute.GET(request(undefined, { cookie: fellow.cookie })));
+      assertNoMoney(list.body, started, `list (${phase})`);
+      for (const format of ["itinerary", "calendar"]) {
+        const response = await exportRoute.GET(new Request(`http://safiri.test/api?format=${format}`, { headers: { cookie: fellow.cookie! } }), params(started.id));
+        assert.equal(response.status, 200);
+        const text = await response.text();
+        seenBodies.push(text);
+        assert.match(text, /Cape Town/);
+        assertNoMoney(text, started, `${format} export (${phase})`);
+      }
+    }
+    // Money-bearing and organiser routes are closed to them.
+    assert.equal((await read(await cartRoute.GET(request(undefined, { cookie: fellow.cookie }), params(started.id)))).status, 403);
+    assert.equal((await read(await collectRoute.GET(request(undefined, { cookie: fellow.cookie }), params(started.id)))).status, 403);
+    assert.deepEqual((await read(await expensesRoute.GET(request(undefined, { cookie: fellow.cookie })))).body.receipts, []);
+    // The owner still gets everything.
+    const full = await read(await tripRoute.GET(request(undefined, { cookie: sipho.cookie }), params(started.id)));
+    assert.equal((full.body.trip as Trip).totalZar > 0, true);
+    const fullExport = await (await exportRoute.GET(new Request("http://safiri.test/api", { headers: { cookie: sipho.cookie! } }), params(started.id))).text();
+    assert.match(fullExport, /ZAR/);
+  });
+
+  it("the traveller sees their own information-collection status only", async () => {
+    const { sipho, trip, fellow, fellowId } = await groupTripWithTraveller();
+    userOf(fellowId).passportEnc = undefined;
+    assert.equal((await read(await collectRoute.POST(request({}, { cookie: sipho.cookie }), params(trip.id)))).status, 200);
+    const view = (await read(await tripRoute.GET(request(undefined, { cookie: fellow.cookie }), params(trip.id)))).body.trip as Record<string, unknown>;
+    assert.deepEqual(view.myInfoCollection, { status: "pending" });
+    assert.doesNotMatch(JSON.stringify(view), /token|collect\//, "no share links");
+  });
+});
+
+describe("required mode: tightened entries", () => {
+  beforeEach(() => { process.env.SAFIRI_AUTH_MODE = "required"; });
+
+  it("sample receipts are refused with an explanation; the scenario 06 card cannot create them", async () => {
+    const { cookie } = await login("USR-sipho");
+    const fixture = scenarios.find((item) => item.id === "06")!;
+    const before = store.db.state.receipts.length;
+    const refused = await start(cookie, { prompt: fixture.seedPrompt, pipeline: "expense", tripSeed: structuredClone(fixture.seedTrip) });
+    assert.equal(refused.status, 403);
+    assert.match(String(refused.body.error), /Sample receipts/);
+    assert.equal(store.db.state.receipts.length, before);
+    assert.equal((await start(cookie, { pipeline: "expense", tripSeed: { seedReceipts: false } })).status, 200);
+  });
+
+  it("deterministic and strict from the body are ignored", () => {
+    const required = { required: true as const, user: userOf("USR-sipho") };
+    assert.deepEqual(access.pipelineFlags(required, { deterministic: true, strict: true }), { deterministic: undefined, strict: undefined });
+    assert.deepEqual(access.pipelineFlags({ required: false }, { deterministic: true, strict: false }), { deterministic: true, strict: false });
+  });
+
+  it("colleagues the runner adds for a party size are never deactivated or from another organisation", async () => {
+    const sipho = userOf("USR-sipho");
+    // Generated colleagues only (the named cast includes Sipho's manager).
+    const peers = store.db.state.users.filter((user) => user.department === sipho.department && /^USR-\d+$/.test(user.id));
+    // The runner takes the first colleagues in its own order; make the first ones unusable.
+    peers[0].deactivatedAt = new Date().toISOString();
+    peers[1].orgId = "ORG-elsewhere";
+    const { cookie } = await login("USR-sipho");
+    const fixture = scenarios.find((item) => item.id === "03")!;
+    // No seed: the party size comes from the prompt ("Take 5 of my Risk team…"), so the runner picks.
+    const result = await start(cookie, { prompt: fixture.seedPrompt });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    const trip = result.body.trip as Trip;
+    assert.equal(trip.travellerIds.length, 5, "the party size is kept");
+    assert.ok(store.db.state.auditLog.some((entry) => entry.subjectId === trip.id && entry.action === "trip:travellers:replaced-unavailable"),
+      "the runner did pick an unusable colleague and the route replaced it");
+    for (const id of trip.travellerIds) {
+      const user = store.db.state.users.find((candidate) => candidate.id === id)!;
+      assert.equal(user.orgId, sipho.orgId, `${id} is in the organisation`);
+      assert.equal(user.deactivatedAt, undefined, `${id} is active`);
+    }
+    // Direct check of the guard used after start and clarify.
+    const draft = structuredClone(trip);
+    draft.travellerIds = ["USR-sipho", peers[0].id, peers[1].id, "USR-sipho"];
+    const change = travellersLib.repairTravellers(draft);
+    assert.deepEqual(change.removed.sort(), [peers[0].id, peers[1].id].sort());
+    assert.equal(draft.travellerIds.length, 3);
+    assert.equal(new Set(draft.travellerIds).size, 3);
+    assert.ok(draft.travellerIds.every((id) => { const user = userOf(id); return user.orgId === sipho.orgId && !user.deactivatedAt; }));
   });
 });
