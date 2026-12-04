@@ -22,7 +22,7 @@ import { getReservationProvider, providerNowMs } from "../providers";
 import { vatForBookingLeg, vatForReceipt } from "../tax/vat";
 import { approverForRole } from "./approver-roles";
 import { requireTripOwner } from "../org/approval-policy";
-import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, draftApprovalWorkflow, hasGateApproval, resolveRouteAtSubmission, resolveRouteForReapproval } from "./approval";
+import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, draftApprovalWorkflow, hasGateApproval, resolveRouteAtSubmission, resolveRouteForReapproval, travelCompanions } from "./approval";
 import { ApprovalRoutingError, selfServiceCapFor } from "../org/approval-policy";
 import { assertClaimHasReceipts, assertClaimReviewed, decideReceipt, OPEN_STATES, screenClaim } from "../expenses/queue";
 import { getAuthMode } from "../server/config";
@@ -31,6 +31,8 @@ import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
 import { sampleExpenseReceipts, scenarioForSeedCart } from "./scenarios";
 import { assertDestinationAllowed, assertSubmissionJustified, cleanJustification, evaluateTripPolicy, holdForJustification, recordJustification, recordPolicyAtSubmission, refreshTripPolicy, submissionNeedsJustification } from "../policy";
 import { RequoteError, requoteExpiredLegs } from "../providers/requote";
+import { recordAlternatives } from "../policy/alternatives";
+import { CHANGE_REQUEST_OPS, ChangeRequestError, decideChangeRequest, openChangeRequest, pendingChangeRequest } from "./changes";
 import { personas, safiriDslPrimer } from "../agents/prompts";
 import { parseDSL, type DSLNode } from "../parser/dsl";
 import {
@@ -316,11 +318,8 @@ export async function startTrip(
   let travellerIds = explicitTravellerIds;
   if (!travellerIds) {
     if (paxCount > 1) {
-      const peers = db.state.users
-        .filter((u) => u.department === initiator.department && u.id !== initiator.id && !u.deactivatedAt)
-        .slice(0, paxCount - 1)
-        .map((u) => u.id);
-      travellerIds = [initiator.id, ...peers];
+      // Colleagues who would approve the trip are picked only when nobody else is available.
+      travellerIds = [initiator.id, ...travelCompanions(initiator, paxCount - 1)];
     } else {
       travellerIds = [initiator.id];
     }
@@ -553,11 +552,7 @@ export async function clarifyTrip(
     // Expand traveller list using teammates from the same dept.
     const initiator = db.state.users.find((u) => u.id === trip.ownerId);
     if (initiator) {
-      const peers = db.state.users
-        .filter((u) => u.department === initiator.department && u.id !== initiator.id && !u.deactivatedAt)
-        .slice(0, b.paxCount - 1)
-        .map((u) => u.id);
-      trip.travellerIds = [trip.ownerId, ...peers];
+      trip.travellerIds = [trip.ownerId, ...travelCompanions(initiator, b.paxCount - 1)];
     }
   }
   // Editing an unsubmitted brief invalidates the previous itinerary quote,
@@ -652,6 +647,22 @@ async function runStageSafe(
   }
 }
 
+/**
+ * Rewrite an expense claim's narrative for its current stage after its
+ * receipts changed (added, edited, removed), so MATCH / RESOLVE describe the
+ * receipts as they are rather than as they were when the stage was entered.
+ * Fixed copy (lib/pipeline/demo.ts), no model call; only the stages whose
+ * copy reads the receipts and has no side effects. Call inside db.tx.
+ * Returns true when a new stage output was written.
+ */
+export async function refreshExpenseNarrative(trip: Trip, actorId: string): Promise<boolean> {
+  if (trip.pipeline !== "expense" || (trip.stage !== "match" && trip.stage !== "resolve")) return false;
+  const stage = getStage(trip.stage as StageKey);
+  if (!stage) return false;
+  await runStageSafe(trip, stage, actorId, { deterministic: true });
+  return true;
+}
+
 /** Human-friendly DSL shown when a whole stage's AI call fails (PRD §12 Q11). */
 function stageFailureDsl(stage: StageSpec): string {
   return [
@@ -709,6 +720,7 @@ async function requoteTrip(trip: Trip, stageKey: StageKey, actorId: string): Pro
   const changes = await requoteExpiredLegs(trip);
   if (stageKey === "plan") holdForJustification(trip);
   refreshTripPolicy(trip);
+  if (stageKey !== "plan") await recordAlternatives(trip);
   appendAudit({
     orgId: trip.orgId, actorId, actorKind: "human", action: `stage:${stageKey}:requote`,
     subjectKind: "trip", subjectId: trip.id,
@@ -718,7 +730,7 @@ async function requoteTrip(trip: Trip, stageKey: StageKey, actorId: string): Pro
   return trip;
 }
 
-export { RequoteError };
+export { RequoteError, ChangeRequestError };
 
 export async function advanceTrip(
   tripId: string,
@@ -743,6 +755,9 @@ export async function advanceTrip(
   // The owner's re-quote is not a decision: it is allowed at an approval
   // gate, to the trip's owner only, and leaves the trip at its stage.
   if (opKey === "requote") return requoteTrip(trip, stageKey, opts.actorId ?? trip.ownerId);
+  // Change / cancellation of a booked trip (lib/pipeline/changes.ts): the
+  // owner asks, and the approval stage's own operations decide it.
+  if (CHANGE_REQUEST_OPS.has(opKey)) return openChangeRequest(trip, stageKey, opKey, opts.actorId ?? trip.ownerId, { ...(opts.args ?? {}), ...(opts.note && opts.args?.reason === undefined ? { reason: opts.note } : {}) });
   const gate = currentApprovalActor(trip);
   const actorId = opts.actorId ?? (getRuntimeMode().mode === "demo" ? gate?.actorId : undefined) ?? trip.ownerId;
   if (gate && actorId !== gate.actorId) {
@@ -750,6 +765,9 @@ export async function advanceTrip(
   }
   if (stageKey === "finance-approve" && !hasGateApproval(trip, "approve")) {
     throw new Error("Finance approval not allowed before department approval.");
+  }
+  if ((stageKey === "approve" || stageKey === "finance-approve") && pendingChangeRequest(trip)) {
+    return decideChangeRequest(trip, stageKey, opKey, actorId, opts.note);
   }
 
   if (stageKey === "plan" && opKey === "confirm-plan" &&
@@ -785,7 +803,11 @@ export async function advanceTrip(
   }
   // The approval route and approvers are decided at submission, from the cart
   // and the organisation's settings as they are now.
-  if (stageKey === "plan" && opKey === "confirm-plan") resolveRouteAtSubmission(trip, actorId);
+  if (stageKey === "plan" && opKey === "confirm-plan") {
+    resolveRouteAtSubmission(trip, actorId);
+    // Approval-page data: the cheapest in-policy option per over-policy leg.
+    await recordAlternatives(trip);
+  }
   if (stageKey === "plan" && opKey === "confirm-plan" && approvalKind(trip) === "self") {
     await checkSelfServicePolicy(trip);
   }
@@ -1190,6 +1212,10 @@ async function applyEffect(
 
     case "requote-offers":
       // Applied by requoteTrip, which owns the owner check and the audit.
+      return;
+
+    case "change-request":
+      // Applied by openChangeRequest (lib/pipeline/changes.ts).
       return;
 
     case "set-trip-stage": {

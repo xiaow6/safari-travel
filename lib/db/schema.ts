@@ -343,6 +343,11 @@ export interface TripApprovalWorkflow {
     actorId: string;
     actorName: string;
     roleLabel: string;
+    /**
+     * Set when the approver the settings name is a traveller on this trip
+     * (or its owner) and the decision was routed to someone else instead.
+     */
+    conflict?: { originalActorId: string; reason: "traveller" | "owner"; via: "manager" | "finance-approver" };
   }>;
 }
 
@@ -403,11 +408,26 @@ export interface Trip {
   holdsExpired?: boolean;
   /** Settled payment record. */
   paymentRecord?: {
+    /** Net amount charged: the original charge plus additional charges minus refunds. */
     chargedZar: number;
     cardLast4: string;
     settledAt: string;
+    /** Reference of the original charge. */
     reference: string;
+    /** Simulated additional charges and refunds from change / cancellation requests (R14). */
+    adjustments?: PaymentAdjustment[];
   };
+  /**
+   * Change and cancellation requests on the booked trip (Navan R14), oldest
+   * first. At most one is "pending"; while it is, the trip sits at an
+   * approval stage of a new approval round (lib/pipeline/changes.ts).
+   */
+  changeRequests?: TripChangeRequest[];
+  /**
+   * Expense claims only: the booking this claim reconciles was cancelled
+   * after the claim was created. The claim stays open; see changes.ts.
+   */
+  sourceBookingCancelled?: { at: string; changeRequestId: string; refundedZar: number };
   totalZar: number;
   bookings: BookingLeg[];
   approvals: ApprovalDecision[];
@@ -454,6 +474,90 @@ export interface TripPolicyState {
   justificationRequired: boolean;
   /** Restricted-destination row for the trip's destination, if any. */
   destination: DestinationNotice | null;
+  /** The cart total against the traveller's tier cap, as numbers. */
+  cap: PolicyCapCheck;
+  /**
+   * At the approval stages: for each flight / hotel leg that is not within
+   * policy, the cheapest in-policy option from the search it came from.
+   */
+  alternatives?: LegAlternative[];
+}
+
+/** The trip total against the tier cap and the cost-centre budget. */
+export interface PolicyCapCheck {
+  /** Traveller tier the cap was taken from. */
+  tier: number;
+  /** Tier trip cap in ZAR; null when the tier has no cap. */
+  capZar: number | null;
+  totalZar: number;
+  /** capZar − totalZar: positive is the saving against the cap, negative is the amount over it; null without a cap. */
+  differenceZar: number | null;
+  /** Cost-centre budget still available; null when unknown. */
+  budgetRemainingZar: number | null;
+}
+
+export interface LegAlternative {
+  legIndex: number;
+  kind: "flight" | "hotel";
+  vendor: string;
+  amountZar: number;
+  /** The leg's own result: its item rules and the trip total it produces. */
+  outcome: PolicyOutcome;
+  /** Cheapest option of the same search that is within policy; null when there is none. */
+  alternative: {
+    offerId: string;
+    vendor: string;
+    /** Flight number or hotel name. */
+    label: string;
+    amountZar: number;
+    /** amountZar of the leg minus this option's amount (negative when the in-policy option costs more). */
+    savingZar: number;
+    quoteExpiresAt: string;
+  } | null;
+}
+
+export interface PaymentAdjustment {
+  kind: "charge" | "refund";
+  /** Positive amount in ZAR. */
+  amountZar: number;
+  reference: string;
+  settledAt: string;
+  changeRequestId: string;
+}
+
+export type ChangeRequestStatus = "pending" | "declined" | "completed";
+
+export interface TripChangeRequest {
+  id: string;
+  type: "change" | "cancellation";
+  reason: string;
+  requestedBy: string;
+  requestedAt: string;
+  /** Stage the booked trip was at; it returns there (or to "cancelled") once decided. */
+  fromStage: "distribute" | "done";
+  /** Approval round the request is decided in. */
+  round: number;
+  status: ChangeRequestStatus;
+  /** Date change: the new travel dates. */
+  newStartDate?: string;
+  newEndDate?: string;
+  /** What happens to each affected leg; `to` is the proposed new leg. */
+  legs: Array<{ legIndex: number; action: "cancel" | "replace"; from: BookingLeg; to?: BookingLeg }>;
+  currentTotalZar: number;
+  proposedTotalZar: number;
+  /** proposed − current: positive is an additional charge, negative a refund. */
+  deltaZar: number;
+  decidedBy?: string;
+  decidedAt?: string;
+  note?: string;
+  result?: {
+    completedAt: string;
+    /** Additional charge (positive) or refund (negative) actually settled. */
+    paymentDeltaZar: number;
+    paymentReference: string | null;
+    cancelledReferences: string[];
+    newReferences: string[];
+  };
 }
 
 export interface SubmissionHold {
@@ -492,6 +596,10 @@ export interface PolicySubmissionRecord {
   restrictedDestinations?: RestrictedDestinationPolicy | null;
   /** The destination row that applied at submission. */
   destination?: DestinationNotice | null;
+  /** Tier and cap amounts as numbers (absent on records made before round 5). */
+  cap?: PolicyCapCheck;
+  /** Cheapest in-policy option per leg that was not within policy, at submission. */
+  alternatives?: LegAlternative[];
 }
 
 export interface ApprovalDecision {

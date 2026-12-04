@@ -53,6 +53,7 @@ function itinerary(trip: Trip, amounts = true): string {
     `Travellers: ${travellers.join(", ") || "None recorded"}`,
     `Purpose: ${trip.brief?.purpose || (amounts ? trip.initialPrompt : "") || "Business travel"}`,
     `Workflow: ${trip.stage || trip.status}`,
+    ...(trip.status === "cancelled" ? ["CANCELLED: this trip was cancelled; its reservations are released."] : []),
     "",
     "CURRENT ITINERARY",
     ...trip.bookings.map((leg) => legDescription(leg, amounts)),
@@ -63,7 +64,15 @@ function itinerary(trip: Trip, amounts = true): string {
       ...(trip.paymentRecord ? [
         `Simulated payment total: ${money(trip.paymentRecord.chargedZar)}`,
         `Demo payment reference: ${trip.paymentRecord.reference}`,
+        ...(trip.paymentRecord.adjustments ?? []).map((adjustment) =>
+          `Simulated ${adjustment.kind === "refund" ? "refund" : "additional charge"}: ${money(adjustment.amountZar)} (${adjustment.reference}, ${adjustment.settledAt.slice(0, 10)})`),
       ] : ["Simulated payment: pending"]),
+      "",
+    ] : []),
+    ...((trip.changeRequests ?? []).length ? [
+      "CHANGES",
+      ...(trip.changeRequests ?? []).map((request) =>
+        `${request.requestedAt.slice(0, 10)} ${request.type === "cancellation" ? "Cancellation" : "Change"} requested: ${request.status}${request.status === "pending" ? " (waiting for approval)" : ""}`),
       "",
     ] : []),
   ].join("\n");
@@ -137,7 +146,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
       `SUMMARY:${escapeCalendarText(`DEMO trip — ${trip.destination}`)}`,
       `LOCATION:${escapeCalendarText(trip.destination)}`,
       `DESCRIPTION:${escapeCalendarText(contents)}`,
-      "STATUS:TENTATIVE",
+      trip.status === "cancelled" ? "STATUS:CANCELLED" : "STATUS:TENTATIVE",
       "TRANSP:TRANSPARENT",
       "END:VEVENT",
       "END:VCALENDAR",

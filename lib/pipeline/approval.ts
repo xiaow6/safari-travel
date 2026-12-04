@@ -1,6 +1,11 @@
 import { appendAudit, db } from "../db/store";
 import type { Trip, TripApprovalWorkflow } from "../db/schema";
-import { ApprovalRoutingError, requireActiveMember, resolveApprovalRoute } from "../org/approval-policy";
+import type { User } from "../db/schema";
+import {
+  ApprovalRoutingError, approvalPolicyFor, approverForRole, dualApprovalTriggered, requireActiveMember, requireTripOwner,
+  resolveApprovalRoute, type ResolvedRoute,
+} from "../org/approval-policy";
+import { getAuthMode } from "../server/config";
 
 export function approvalKind(trip: Trip): TripApprovalWorkflow["kind"] {
   return trip.approvalWorkflow?.kind ?? "single";
@@ -26,14 +31,109 @@ export function draftApprovalWorkflow(trip: Trip): TripApprovalWorkflow {
  */
 export function createApprovalWorkflow(trip: Trip, kind = approvalKind(trip)): TripApprovalWorkflow {
   const round = trip.approvalWorkflow?.round ?? 1;
-  const route = resolveApprovalRoute(trip, kind);
-  const steps = route.steps.map(({ key, actorId, roleLabel }) => {
+  const route = routeWithoutConflicts(trip, kind);
+  const steps = route.steps.map(({ key, actorId, roleLabel, conflict }) => {
     const user = db.state.users.find((candidate) => candidate.id === actorId);
-    return { key, actorId, actorName: user ? `${user.firstName} ${user.lastName}` : actorId === "Approval-01" ? "Safiri Policy" : actorId, roleLabel };
+    return { key, actorId, actorName: user ? `${user.firstName} ${user.lastName}` : actorId === "Approval-01" ? "Safiri Policy" : actorId, roleLabel, ...(conflict ? { conflict } : {}) };
   });
   return route.kind === "self"
     ? { kind: "self", round, selfCapZar: route.selfCapZar, steps }
     : { kind: route.kind, round, steps };
+}
+
+type Conflict = NonNullable<TripApprovalWorkflow["steps"][number]["conflict"]>;
+type RoutedStep = ResolvedRoute["steps"][number] & { conflict?: Conflict };
+
+/**
+ * The approval route with no traveller deciding their own trip.
+ *
+ * The approvers come from the organisation's settings, as in
+ * resolveApprovalRoute (lib/org/approval-policy.ts). When one of them is a
+ * traveller on the trip, or, with real sign-in, its owner, the decision goes
+ * to that person's manager, else the organisation's finance approver, as long
+ * as that person is neither a traveller nor already deciding another step of
+ * this route. When nobody qualifies the route is refused with
+ * ApprovalRoutingError (409 approval_routing_unresolved). Demonstration
+ * sign-in keeps an owner who is their own approver, as before.
+ */
+export function routeWithoutConflicts(trip: Trip, kind: TripApprovalWorkflow["kind"]): { kind: ResolvedRoute["kind"]; selfCapZar?: number; steps: RoutedStep[] } {
+  if (kind === "self") return resolveApprovalRoute(trip, "self");
+  const policy = approvalPolicyFor(trip.orgId);
+  if (!policy) throw new ApprovalRoutingError(`organisation ${trip.orgId} has no approval settings.`);
+  const owner = requireTripOwner(trip);
+  const dual = kind === "dual" || dualApprovalTriggered(policy, trip);
+  const steps: RoutedStep[] = dual
+    ? [
+      { key: "approve", actorId: approverForRole(owner, "dept-head").id, roleLabel: "Department head" },
+      { key: "finance-approve", actorId: approverForRole(owner, "cfo").id, roleLabel: "CFO" },
+    ]
+    : [{ key: "approve", actorId: approverForRole(owner, "manager").id, roleLabel: "Manager" }];
+  const required = getAuthMode() === "required";
+  const conflictOf = (id: string): Conflict["reason"] | undefined =>
+    id === trip.ownerId ? (required ? "owner" : undefined) : trip.travellerIds.includes(id) ? "traveller" : undefined;
+  for (const step of steps) {
+    const reason = conflictOf(step.actorId);
+    if (!reason) continue;
+    const person = db.state.users.find((user) => user.id === step.actorId);
+    const taken = new Set(steps.filter((other) => other !== step).map((other) => other.actorId));
+    const candidates: Array<[Conflict["via"], () => User]> = [
+      ["manager", () => {
+        if (!person?.managerId) throw new ApprovalRoutingError(`${step.actorId} has no manager.`);
+        return requireActiveMember(trip.orgId, person.managerId, `manager of ${step.actorId}`);
+      }],
+      ["finance-approver", () => approverForRole(owner, "cfo")],
+    ];
+    let chosen: { user: User; via: Conflict["via"] } | undefined;
+    for (const [via, find] of candidates) {
+      let user: User;
+      try { user = find(); } catch (error) { if (error instanceof ApprovalRoutingError) continue; throw error; }
+      if (conflictOf(user.id) || user.id === trip.ownerId || taken.has(user.id)) continue;
+      chosen = { user, via };
+      break;
+    }
+    if (!chosen) {
+      throw new ApprovalRoutingError(`the ${step.roleLabel.toLowerCase()} resolved for this trip (${step.actorId}) is ${reason === "owner" ? "its owner" : "a traveller on it"}, and neither their manager nor the finance approver can decide instead.`);
+    }
+    step.conflict = { originalActorId: step.actorId, reason, via: chosen.via };
+    step.actorId = chosen.user.id;
+  }
+  return { kind: dual ? "dual" : "single", steps };
+}
+
+/**
+ * Colleagues to fill a party of `count` more travellers: active members of
+ * the owner's department, preferring people who would not approve the trip
+ * (the owner's manager, department head and finance approver). Approvers are
+ * chosen only when nobody else is available; routing then sends the decision
+ * elsewhere (routeWithoutConflicts).
+ */
+export function travelCompanions(owner: User, count: number): string[] {
+  if (count <= 0) return [];
+  const approvers = new Set<string>();
+  for (const role of ["manager", "dept-head", "cfo"] as const) {
+    try { approvers.add(approverForRole(owner, role).id); } catch (error) { if (!(error instanceof ApprovalRoutingError)) throw error; }
+  }
+  const peers = db.state.users.filter((u) => u.orgId === owner.orgId && u.department === owner.department && u.id !== owner.id && !u.deactivatedAt);
+  return [...peers.filter((u) => !approvers.has(u.id)), ...peers.filter((u) => approvers.has(u.id))].slice(0, count).map((u) => u.id);
+}
+
+/** Audit each step whose approver was replaced because of a conflict of interest. */
+export function auditConflicts(trip: Trip, actorId: string): void {
+  for (const step of trip.approvalWorkflow?.steps ?? []) {
+    if (!step.conflict) continue;
+    appendAudit({
+      orgId: trip.orgId, actorId, actorKind: "system", action: "approval:route:conflict-rerouted",
+      subjectKind: "trip", subjectId: trip.id,
+      payload: {
+        stage: step.key, round: trip.approvalWorkflow?.round ?? 1,
+        fromApproverId: step.conflict.originalActorId, toApproverId: step.actorId, via: step.conflict.via,
+        reason: step.conflict.reason,
+        message: step.conflict.reason === "owner"
+          ? `${step.conflict.originalActorId} owns this trip and may not approve it.`
+          : `${step.conflict.originalActorId} is a traveller on this trip and may not approve it.`,
+      },
+    });
+  }
 }
 
 const routeSummary = (workflow: Workflow | undefined) => workflow
@@ -49,6 +149,7 @@ export function resolveRouteAtSubmission(trip: Trip, actorId: string): void {
   if (!trip.approvalWorkflow) return;
   const before = trip.approvalWorkflow;
   trip.approvalWorkflow = createApprovalWorkflow(trip, approvalKind(trip));
+  auditConflicts(trip, actorId);
   appendAudit({
     orgId: trip.orgId, actorId, actorKind: "human", action: "approval:route:resolved",
     subjectKind: "trip", subjectId: trip.id,
@@ -68,6 +169,7 @@ export function resolveRouteForReapproval(trip: Trip): void {
   const next = createApprovalWorkflow(trip, requested);
   next.round = (before.round ?? 1) + 1;
   trip.approvalWorkflow = next;
+  auditConflicts(trip, "SYSTEM");
   const from = routeSummary(before)!;
   const to = routeSummary(next)!;
   appendAudit({

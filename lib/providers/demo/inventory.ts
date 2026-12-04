@@ -243,8 +243,8 @@ function searchHotelsAt(query: HotelSearchQuery, quotedMs: number): HotelSearchR
   };
 }
 
-/** Re-derive the offer an offerId names, as quoted at the time it encodes. */
-function lookup(offerId: string, nowMs: number): OfferLookup | undefined {
+/** Re-derive the search an offerId came from, as quoted at the time it encodes. */
+function searchOfId(offerId: string, nowMs: number): OfferLookup[] | undefined {
   const parts = offerId.split(".");
   const stamp = parts.at(-1) ?? "";
   if (parts[0] !== "demo" || !/^q\d{8}T\d{2}$/.test(stamp)) return undefined;
@@ -257,19 +257,22 @@ function lookup(offerId: string, nowMs: number): OfferLookup | undefined {
       const passengers = Number(pax);
       if (!CABINS.includes(cabin as CabinClass) || !Number.isInteger(passengers) || passengers < 1) return undefined;
       const { offers } = searchFlightsAt({ origin: from, destination: to, passengers, cabin: cabin as CabinClass, departureDate: expand(date) }, quotedMs);
-      const offer = offers.find((o) => o.offerId === offerId);
-      return offer && { kind: "flight", offer };
+      return offers.map((offer) => ({ kind: "flight" as const, offer }));
     }
     if (parts[1] === "ht" && parts.length === 8) {
       const [, , city, checkIn, checkOut, rooms] = parts;
       const { offers } = searchHotelsAt({ city, checkIn: expand(checkIn), checkOut: expand(checkOut), rooms: Number(rooms) }, quotedMs);
-      const offer = offers.find((o) => o.offerId === offerId);
-      return offer && { kind: "hotel", offer };
+      return offers.map((offer) => ({ kind: "hotel" as const, offer }));
     }
   } catch {
     return undefined;
   }
   return undefined;
+}
+
+/** Re-derive the offer an offerId names, as quoted at the time it encodes. */
+function lookup(offerId: string, nowMs: number): OfferLookup | undefined {
+  return searchOfId(offerId, nowMs)?.find((found) => found.offer.offerId === offerId);
 }
 
 export function createDemoInventoryProvider(options: DemoInventoryProviderOptions = {}): InventoryProvider {
@@ -279,6 +282,10 @@ export function createDemoInventoryProvider(options: DemoInventoryProviderOption
     async searchFlights(query) { return searchFlightsAt(query, quotedMs()); },
     async searchHotels(query) { return searchHotelsAt(query, quotedMs()); },
     async getOffer(offerId) { return lookup(offerId, (options.now ?? businessNowMs)()); },
+    async searchOf(offerId) {
+      const found = searchOfId(offerId, (options.now ?? businessNowMs)());
+      return found?.some((item) => item.offer.offerId === offerId) ? found : undefined;
+    },
   };
 }
 

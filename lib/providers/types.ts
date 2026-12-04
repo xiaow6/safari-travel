@@ -204,6 +204,12 @@ export interface InventoryProvider {
    * provider never issued it. Callers check expiry themselves.
    */
   getOffer(offerId: string): Promise<OfferLookup | undefined>;
+  /**
+   * Every offer of the search that issued `offerId`, as quoted then, in the
+   * provider's order; undefined if unknown. Optional: used to show the
+   * cheapest in-policy alternative on the approval page.
+   */
+  searchOf?(offerId: string): Promise<OfferLookup[] | undefined>;
 }
 
 export type OfferLookup = { kind: "flight"; offer: FlightOffer } | { kind: "hotel"; offer: HotelOffer };
@@ -243,9 +249,22 @@ export interface PaymentResult {
   failureReason?: string;
 }
 
+export interface RefundRequest {
+  tripId: string;
+  /** Positive amount to return to the card. */
+  amount: Money;
+  /** Reference of the charge being refunded. */
+  originalReference: string;
+  /** Same key for a retried request of the same refund. */
+  idempotencyKey: string;
+  description?: string;
+}
+
 export interface PaymentProvider {
   readonly id: string;
   charge(request: PaymentRequest): Promise<PaymentResult>;
+  /** Return money to the card of an earlier charge (change / cancellation requests). */
+  refund(request: RefundRequest): Promise<PaymentResult>;
   /** Look up a previous charge by its reference; undefined if unknown. */
   getPayment(reference: string): Promise<PaymentResult | undefined>;
 }

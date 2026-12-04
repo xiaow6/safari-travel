@@ -79,7 +79,9 @@ export type EffectSpec =
   | { kind: "set-payment"; status: "paid" | "failed" }
   | { kind: "set-dynamic-reapproval"; deltaZar: number }
   /** Replace lapsed flight / hotel quotes with the same suppliers' current offers (lib/providers/requote.ts). */
-  | { kind: "requote-offers" };
+  | { kind: "requote-offers" }
+  /** Open a change or cancellation request on a booked trip (lib/pipeline/changes.ts). */
+  | { kind: "change-request"; type: "change" | "cancellation" };
 
 export interface OperationSpec {
   /** Stable key — matches what `<safiri:action call="…"/>` emits. */
@@ -174,6 +176,18 @@ export const REQUOTE_OPERATION: OperationSpec = {
   tone: "secondary",
   effects: [{ kind: "requote-offers" }],
 };
+
+/**
+ * Change and cancellation requests on a booked trip (Navan study R14). The
+ * owner asks with a reason; the trip goes back to the approval stage of a new
+ * round, and on approval the change is carried out through the provider seam
+ * (lib/pipeline/changes.ts). Args: reason, and for a change either
+ * { startDate, endDate } or { legIndex, offerId }.
+ */
+export const CHANGE_REQUEST_OPERATIONS: OperationSpec[] = [
+  { key: "request-change", label: "Request a change", tone: "secondary", effects: [{ kind: "change-request", type: "change" }] },
+  { key: "request-cancellation", label: "Request cancellation", tone: "danger", effects: [{ kind: "change-request", type: "cancellation" }] },
+];
 
 const PLAN: StageSpec = {
   key: "plan",
@@ -590,6 +604,7 @@ const DISTRIBUTE: StageSpec = {
         { kind: "advance" },
       ],
     },
+    ...CHANGE_REQUEST_OPERATIONS,
   ],
   tripStatusOnEnter: "booked",
   tripStatusOnComplete: "booked",
@@ -792,7 +807,7 @@ export const ALL_STAGES: Record<StageKey, StageSpec> = {
   resolve: E_RESOLVE,
   "vat-batch": E_VAT,
   "post-gl": E_POST,
-  done: { ...DISTRIBUTE, key: "done", operations: [], nextStage: "done" },
+  done: { ...DISTRIBUTE, key: "done", operations: [...CHANGE_REQUEST_OPERATIONS], nextStage: "done" },
   cancelled: { ...DISTRIBUTE, key: "cancelled", operations: [], nextStage: "cancelled" },
 };
 
