@@ -99,6 +99,10 @@ const ROUTE_FILES = {
   profileProtected: "../app/api/profile/protected/route",
   profileUser: "../app/api/profile/[userId]/route",
   profileReadiness: "../app/api/profile/readiness/route",
+  allowances: "../app/api/expenses/allowances/route",
+  adminAllowances: "../app/api/admin/allowances/route",
+  approvalSla: "../app/api/admin/approval-sla/route",
+  approvalsInbox: "../app/api/approvals-inbox/route",
 } as const;
 
 /** A test-only data key (random per run); protected profile fields need one with real sign-in. */
@@ -397,6 +401,15 @@ const CASES: Case[] = [
     call: (c) => routes.approvalPolicy.PATCH(post("/api/admin/approval-policy", { financeApproverId: "USR-finance" }, c, "PATCH")),
     expect: ADMIN_OWN_ORG(200, 400),
   },
+  // No rates are set in the fixture: those who may add lines are told so (409 no_rate), everyone else that there is no claim.
+  { name: "POST /api/expenses/allowances", call: (c) => routes.allowances.POST(post("/api/expenses/allowances", { tripId: ids.claim, kind: "mileage", date: snapshot.receipts.find((receipt) => receipt.id === ids.receipt)!.date, distanceKm: 40, route: "Office → client", vehicle: "Own car" }, c)), expect: RECEIPT_READ(409) },
+  { name: "GET /api/admin/allowances", call: (c) => routes.adminAllowances.GET(get("/api/admin/allowances", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PATCH /api/admin/allowances", call: (c) => routes.adminAllowances.PATCH(post("/api/admin/allowances", { mileage: [{ effectiveFrom: "2026-03-01", ratePerKmZar: 4.5 }] }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
+  { name: "GET /api/admin/approval-sla", call: (c) => routes.approvalSla.GET(get("/api/admin/approval-sla", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PATCH /api/admin/approval-sla", call: (c) => routes.approvalSla.PATCH(post("/api/admin/approval-sla", { workingHours: 16 }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
+  // Everyone signed in gets their own gates (often none); scope=org only for administrators.
+  { name: "GET /api/approvals-inbox", call: (c) => routes.approvalsInbox.GET(get("/api/approvals-inbox", c)), expect: SIGNED_IN },
+  { name: "GET /api/approvals-inbox?scope=org", call: (c) => routes.approvalsInbox.GET(get("/api/approvals-inbox?scope=org", c)), expect: ADMIN_OWN_ORG() },
   { name: "GET /api/admin/expense-rules", call: (c) => routes.expenseRules.GET(get("/api/admin/expense-rules", c)), expect: ADMIN_OWN_ORG() },
   { name: "PATCH /api/admin/expense-rules", call: (c) => routes.expenseRules.PATCH(post("/api/admin/expense-rules", { rules: { "missing-receipt": { enabled: false } } }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
   { name: "GET /api/admin/notifications", call: (c) => routes.notifications.GET(get("/api/admin/notifications", c)), expect: ADMIN_OWN_ORG() },

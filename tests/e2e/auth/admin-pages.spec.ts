@@ -69,7 +69,9 @@ test.describe("users", () => {
     // Their open session ends: the next navigation sends them to sign in.
     allowResourceError(/^\/api\/.*/, 401);
     await newcomer.getByRole("button", { name: "My Trips", exact: true }).click();
-    await newcomer.reload();
+    // The page may already be leaving for /login on its own (it refreshes in the
+    // background and gets a 401), so a reload that is interrupted is fine.
+    await newcomer.reload().catch(() => undefined);
     await expect(newcomer).toHaveURL(/\/login(?:[?#]|$)/);
     await expect(newcomer.getByTestId("signed-in-user")).toHaveCount(0);
     await fillLogin(newcomer, email, password);

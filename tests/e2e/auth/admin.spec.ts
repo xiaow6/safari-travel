@@ -50,7 +50,9 @@ test("admin creates a person, issues a setup link; the person sets a password, s
     // The open session stops working at once…
     expect(await (await newcomer.request.get("/api/auth/me")).json()).toMatchObject({ user: null });
     expect((await newcomer.request.get("/api/trips")).status()).toBe(401);
-    await newcomer.reload();
+    // The page may already be leaving for /login on its own (it refreshes in the
+    // background and gets a 401), so a reload that is interrupted is fine.
+    await newcomer.reload().catch(() => undefined);
     await expect(newcomer).toHaveURL(/\/login$/);
 
     // …and the right password no longer signs in.

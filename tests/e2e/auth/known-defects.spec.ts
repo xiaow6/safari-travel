@@ -48,7 +48,6 @@ test.describe("round 6 defects", () => {
     // app/api/trips/[id]/advance/route.ts checks the acting reviewer before
     // expectedStage; components/safiri/live-trip-stage.tsx maps 403 to the
     // generic no-access message.
-    test.fail();
     allowResourceError(/^\/api\/trips\/TRIP-\d+\/advance$/, 403);
     allowResourceError(/^\/api\/trips\/TRIP-\d+\/advance$/, 409);
     const employee = await signInAs("employee");
@@ -73,7 +72,6 @@ test.describe("round 6 defects", () => {
     // an employee answers, and so does the Approvals queue — even clicking
     // "Approvals" while on it keeps the old list ("Inbox zero"). Likely: components/safiri/live-trip-stage.tsx and
     // role-home.tsx load once and never poll or refetch on focus.
-    test.fail();
     const employee = await signInAs("employee");
     const id = await planTrip(employee, DURBAN_PROMPT);
     const manager = await signInAs("manager");
@@ -89,7 +87,6 @@ test.describe("round 6 defects", () => {
     // the Home date line). The KPI reads "Reconciled in December 2026" — the
     // real month — so September's work never counts there. Likely:
     // components/safiri/role-home.tsx (new Date() instead of the demo date).
-    test.fail();
     const finance = await signInAs("finance");
     await expect(finance.getByRole("main")).toContainText("15 Sept 2026");
     await expect(finance.getByRole("region", { name: "Expense reconciliation" })).toContainText("Reconciled in September 2026", { timeout: 3_000 });

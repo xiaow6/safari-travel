@@ -55,7 +55,6 @@ test.describe("round 6 defects", () => {
     // five travellers. Every guided claim raises this false exception.
     // Likely: lib/expenses/rules/booking-mismatch.ts (sums all legs of the
     // supplier instead of matching the leg and traveller).
-    test.fail();
     const claimId = await guidedClaim(page);
     await page.getByRole("button", { name: "Expense review", exact: true }).click();
     const flight = page.getByRole("article", { name: /^FlySafair · FA213, / })
@@ -73,7 +72,6 @@ test.describe("round 6 defects", () => {
     // so the reason looks given after the quote expired. Likely:
     // components/safiri/stage-views.tsx (formats policyJustification.at, a
     // real-clock timestamp, without the demo calendar).
-    test.fail();
     allowResourceError(/^\/api\/trips\/TRIP-\d+\/advance$/, 422);
     await openHub(page);
     await planOverPolicyTrip(page, "");
