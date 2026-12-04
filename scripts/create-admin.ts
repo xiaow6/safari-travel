@@ -23,7 +23,7 @@
  */
 import { appendAudit, db, newId } from "../lib/db/store";
 import type { Role, User } from "../lib/db/schema";
-import { ensureBooted } from "../lib/server/bootstrap";
+import { bootStore, shutdownStore } from "../lib/server/bootstrap";
 import { activeAdminCount, checkEmail, checkText } from "../lib/auth/admin";
 import { issueSetupToken } from "../lib/auth/setup-token";
 import { revokeUserSessions } from "../lib/auth/session";
@@ -107,7 +107,7 @@ function text(value: string | undefined, field: string): string {
   return checked.value;
 }
 
-/** Call after ensureBooted(). Writes through db.tx, so the change is on disk when it resolves. */
+/** Call after the store is booted (bootStore() in scripts). Writes through db.tx, so the change is on disk when it resolves. */
 export async function createAdmin(options: CreateAdminOptions): Promise<CreateAdminResult> {
   const checkedEmail = checkEmail(options.email);
   if ("error" in checkedEmail) throw new UsageError(checkedEmail.error);
@@ -215,8 +215,9 @@ async function main() {
     console.error(`${error instanceof Error ? error.message : error}\n${USAGE}`);
     process.exit(2);
   }
-  ensureBooted();
-  if (db.persistence.kind !== "file") throw new Error("SAFIRI_DATA_FILE is :memory:; nothing would be saved.");
+  // bootStore() also opens the Postgres backend when DATABASE_URL is set.
+  await bootStore();
+  if (db.persistence.kind === "memory") throw new Error("SAFIRI_DATA_FILE is :memory:; nothing would be saved.");
   const result = await createAdmin(options);
   const { user } = result;
   const verb = result.outcome === "created" ? "Created" : result.outcome === "promoted" ? `Promoted (was ${result.previousRole})` : "Reissued setup link for";
@@ -229,7 +230,7 @@ async function main() {
 
 // Run only as a command, not when imported by tests.
 if (/create-admin\.(ts|js|mjs|cjs)$/.test(process.argv[1] ?? "")) {
-  main().catch((error: unknown) => {
+  main().then(() => shutdownStore()).catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : error);
     process.exit(error instanceof UsageError ? 2 : 1);
   });
