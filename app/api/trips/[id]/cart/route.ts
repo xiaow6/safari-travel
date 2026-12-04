@@ -26,6 +26,7 @@ import type { BookingLeg, Trip } from "@/lib/db/schema";
 import { assertCartEditable } from "@/lib/pipeline/approval";
 import { resolveIssuedOffer } from "@/lib/providers/issued";
 import { legFromOffer } from "@/lib/providers/offer-legs";
+import { refreshTripPolicy } from "@/lib/policy/state";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -85,6 +86,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
       if (existingIdx >= 0) t.bookings[existingIdx] = leg;
       else t.bookings.push(leg);
       t.totalZar = t.bookings.reduce((s, b) => s + b.amountZar, 0);
+      refreshTripPolicy(t);
       t.updatedAt = new Date().toISOString();
       appendAudit({
         orgId: t.orgId,
@@ -130,6 +132,7 @@ async function putServerOffer(tripId: string, kind: BookingLeg["kind"], offerId:
       if (index >= 0) t.bookings[index] = leg;
       else t.bookings.push(leg);
       t.totalZar = t.bookings.reduce((s, b) => s + b.amountZar, 0);
+      refreshTripPolicy(t);
       t.updatedAt = new Date().toISOString();
       appendAudit({
         orgId: t.orgId,

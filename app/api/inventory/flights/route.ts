@@ -3,9 +3,14 @@
  *
  * `date` (departure, YYYY-MM-DD) defaults to one week after the business date.
  *
+ * Each result carries `destination`: the organisation's restricted-destination
+ * row for where it goes (null when none), with `note` and `advisory`.
+ *
  * Optional `tripId`: each result gets `policy` for that trip's traveller (the
  * cart it would produce), and the offers are recorded as issued to the trip,
- * which required sign-in mode needs before the cart accepts them. Without a
+ * which required sign-in mode needs before the cart accepts them. A search
+ * with a trip needs the right to operate that trip (403 otherwise; 404 when
+ * the trip cannot be seen). Without a
  * trip, `policy` is for the signed-in user (required mode) or null (demo).
  *
  * Thin wrapper around the search_flights tool so the human Search view
@@ -39,7 +44,8 @@ export async function GET(req: Request) {
   }
   const tripId = url.searchParams.get("tripId") ?? undefined;
   if (tripId) {
-    const denied = tripAccessDenied(ctx, tripId);
+    // Recording offers as issued to the trip changes it: operating rights, not just reading.
+    const denied = tripAccessDenied(ctx, tripId, { operate: true });
     if (denied) return denied;
   }
   const args = { from, to, paxCount: pax, cabin, date, ...(returnDate ? { returnDate } : {}), ...(!tripId && ctx.required ? { travellerId: ctx.user.id } : {}) };

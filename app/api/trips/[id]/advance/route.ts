@@ -8,6 +8,14 @@
  * The runner checks and stores the reason before the approve stage runs, so
  * the approver's stage output includes it.
  *
+ * A blocked destination (organisation's restricted destinations, R13) refuses
+ * confirm-plan → 409 code "destination_blocked" with `destination`.
+ *
+ * opKey "requote" (plan, approve, self-confirm, finance-approve; trip owner
+ * only, also while an approver holds the gate) replaces lapsed quotes with the
+ * same suppliers' current offers and keeps the stage → 409 code
+ * "no_expired_quotes" or "requote_unavailable" when it cannot.
+ *
  * Applies a stage operation (confirm, approve, decline, confirm-cart, …),
  * advances the pipeline, runs the next stage's AI, and auto-cascades as far as
  * the runner allows. Returns the updated Trip.
@@ -19,7 +27,8 @@ import { db } from "@/lib/db/store";
 import { advanceTrip } from "@/lib/pipeline/runner";
 import { ContractViolationError } from "@/lib/pipeline/contract-check";
 import { ApprovalRoutingError } from "@/lib/org/approval-policy";
-import { JustificationRequiredError } from "@/lib/policy";
+import { DestinationBlockedError, JustificationRequiredError } from "@/lib/policy";
+import { RequoteError } from "@/lib/providers/requote";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -68,6 +77,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     if (e instanceof JustificationRequiredError) {
       return json({ error: e.message, code: e.code, policy: e.evaluation }, 422);
     }
+    if (e instanceof DestinationBlockedError) return json({ error: e.message, code: e.code, destination: e.notice }, 409);
+    if (e instanceof RequoteError) return json({ error: e.message, code: e.code }, 409);
     if (e instanceof ContractViolationError) {
       return json({ error: e.message, stage: e.stage, check: e.check }, 422);
     }

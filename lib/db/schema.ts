@@ -31,6 +31,45 @@ export interface Organization {
   expenseRules?: ExpenseRulesConfig;
   /** Nightly hotel caps by city and season (lib/policy/hotel-caps.ts). Missing means no caps. */
   hotelCaps?: HotelCapPolicy;
+  /** Destinations that are blocked, need extra approval or carry an advisory (Navan R13). Missing means none. */
+  restrictedDestinations?: RestrictedDestinationPolicy;
+}
+
+/**
+ * Restricted destinations (Navan study R13). A row names an IATA city code
+ * (3 letters) or an ISO country code (2 letters); a city row wins over its
+ * country's row. "blocked": submission is refused. "extra-approval": the
+ * route becomes dual approval whatever the amount. "advisory": no
+ * restriction, only the note and advisory are shown.
+ */
+export interface RestrictedDestinationPolicy {
+  destinations: RestrictedDestination[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export type RestrictedDestinationLevel = "blocked" | "extra-approval" | "advisory";
+
+export interface RestrictedDestination {
+  code: string;
+  level: RestrictedDestinationLevel;
+  /** Shown to the traveller and the approver. */
+  note: string;
+  /** Optional practical advice, e.g. "confirm the hotel has backup power". */
+  advisory: string | null;
+}
+
+/** The restricted-destination row that applies to a trip or offer. */
+export interface DestinationNotice {
+  /** The row's code (city or country). */
+  code: string;
+  scope: "city" | "country";
+  level: RestrictedDestinationLevel;
+  note: string;
+  advisory: string | null;
+  /** The destination it was matched for. */
+  city: string | null;
+  country: string | null;
 }
 
 /**
@@ -334,6 +373,11 @@ export interface Trip {
    * UI asks for a reason and sends it with confirm-plan.
    */
   submissionHold?: SubmissionHold;
+  /**
+   * The current cart against policy, refreshed whenever the cart changes at
+   * plan (and at submission). The UI reads this, not tool output.
+   */
+  policy?: TripPolicyState;
   createdAt: string;
   updatedAt: string;
 }
@@ -351,8 +395,20 @@ export interface PolicyJustification {
   round: number;
 }
 
+export interface TripPolicyState {
+  outcome: PolicyOutcome;
+  results: PolicyRuleResult[];
+  /** Cart total the evaluation was made on. */
+  totalZar: number;
+  /** True when submitting needs a reason (outside policy and none given this round). */
+  justificationRequired: boolean;
+  /** Restricted-destination row for the trip's destination, if any. */
+  destination: DestinationNotice | null;
+}
+
 export interface SubmissionHold {
-  code: "policy_justification_required";
+  /** destination_blocked: the destination is blocked and the trip cannot be submitted. */
+  code: "policy_justification_required" | "destination_blocked";
   /** Minimum reason length after trimming, in characters. */
   minChars: number;
   outcome: PolicyOutcome;
@@ -360,6 +416,8 @@ export interface SubmissionHold {
   ruleIds: PolicyRuleId[];
   results: PolicyRuleResult[];
   at: string;
+  /** With destination_blocked: the row that blocks it. */
+  destination?: DestinationNotice;
 }
 
 export interface IssuedOffer {
@@ -380,6 +438,10 @@ export interface PolicySubmissionRecord {
   results: PolicyRuleResult[];
   /** The organisation's hotel caps at submission; null when none were configured. */
   hotelCaps: HotelCapPolicy | null;
+  /** Restricted destinations at submission; absent on records made before R13. */
+  restrictedDestinations?: RestrictedDestinationPolicy | null;
+  /** The destination row that applied at submission. */
+  destination?: DestinationNotice | null;
 }
 
 export interface ApprovalDecision {

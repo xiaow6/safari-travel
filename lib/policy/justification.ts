@@ -11,6 +11,7 @@ import { appendAudit } from "../db/store";
 import type { PolicyJustification, SubmissionHold, Trip } from "../db/schema";
 import type { PolicyEvaluation, PolicyRuleId } from "./rules";
 import { evaluateTripPolicy } from "./trip";
+import { destinationNoticeForTrip } from "./destinations";
 
 export const MIN_JUSTIFICATION_CHARS = 10;
 
@@ -90,9 +91,23 @@ export function recordJustification(trip: Trip, text: string, actorId: string, e
 
 /**
  * Mark a planned trip as waiting for the traveller's reason (the runner did
- * not submit it). Returns false, and clears any old hold, when none is needed.
+ * not submit it), or as not submittable because its destination is blocked. Returns false, and clears any old hold, when none is needed.
  */
 export function holdForJustification(trip: Trip): boolean {
+  const destination = destinationNoticeForTrip(trip);
+  if (destination?.level === "blocked") {
+    const evaluation = evaluateTripPolicy(trip);
+    trip.submissionHold = {
+      code: "destination_blocked",
+      minChars: MIN_JUSTIFICATION_CHARS,
+      outcome: evaluation?.outcome ?? "within",
+      ruleIds: evaluation ? exceptionIds(evaluation) : [],
+      results: evaluation?.results ?? [],
+      at: new Date().toISOString(),
+      destination,
+    };
+    return true;
+  }
   if (!submissionNeedsJustification(trip)) {
     delete trip.submissionHold;
     return false;

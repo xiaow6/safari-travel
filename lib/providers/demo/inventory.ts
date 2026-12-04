@@ -9,9 +9,15 @@
  * demo mode — so the same query gives the same offerId within that hour.
  * An offerId encodes its query, which lets getOffer re-derive the offer
  * without keeping server-side state.
+ *
+ * Depth: every route offers at least MIN_OPTIONS fares per cabin and every
+ * city at least MIN_OPTIONS hotels, across prices and policy outcomes, and
+ * every supplier carries a B-BBEE level (deepenFares / deepenHotels). Extra
+ * options are appended after the curated or generated ones, so the first
+ * option of each search, and every scenario fixture, is unchanged.
  */
 
-import { generateFlights, generateHotels, resolveCity } from "../../agents/inventory-gen";
+import { generateFlights, generateHotels, resolveCity, type GeneratedFare, type GeneratedHotel } from "../../agents/inventory-gen";
 import { addDays, businessNowMs, daysBetween, flightSchedule, isoDate, timeZoneOf } from "../../travel/time";
 import type {
   BeeLevel,
@@ -102,6 +108,84 @@ function quote(quotedMs: number) {
   };
 }
 
+/** Fewest flight options per route and cabin, and hotels per city. */
+export const MIN_OPTIONS = 3;
+
+/**
+ * B-BBEE level of a supplier the curated and generated data do not rate
+ * (suppliers outside South Africa): a stable Level 1 or 2 from its name.
+ * Kept to preferred levels so a generated itinerary's policy result does not
+ * change; the Level 3–4 choices come from rated South African suppliers.
+ */
+export function supplierBeeLevel(name: string): BeeLevel {
+  let h = 2166136261;
+  for (const ch of name) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+  return h % 5 < 3 ? 1 : 2;
+}
+
+/** South African regional carrier used to widen domestic choice; Level 3, so it needs approval. */
+const REGIONAL_ZA = { carrier: "CemAir", iata: "5Z", bbeeLevel: 3 as BeeLevel };
+
+type Fare = CatalogueFare | GeneratedFare;
+const toMinutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+const hhmm = (m: number) => `${String(Math.floor(((m % 1440) + 1440) % 1440 / 60)).padStart(2, "0")}:${String(((m % 60) + 60) % 60).padStart(2, "0")}`;
+
+/**
+ * At least MIN_OPTIONS fares, every one rated, with a choice of policy
+ * outcome where the route allows it. Added fares come after the base list
+ * and leave before its latest departure, so neither the first fare nor the
+ * latest return changes.
+ */
+function deepenFares(base: readonly Fare[], from: string, to: string, cabin: CabinClass, pax: number): Fare[] {
+  const rated = (f: Fare): Fare => ({ ...f, bbeeLevel: f.bbeeLevel ?? supplierBeeLevel(f.carrier) });
+  const out = base.map(rated);
+  if (out.length === 0) return out;
+  const latest = Math.max(...out.map((f) => toMinutes(f.depTime)));
+  const template = out[0];
+  let slot = 0;
+  const add = (f: Fare) => {
+    if (f.seatsAvailable < pax) return;
+    slot += 1;
+    // Leave before the latest base departure, from 05:00 where there is room.
+    const spaced = latest - 75 * slot;
+    const dep = spaced >= 5 * 60 ? spaced : Math.max(0, latest - 10 * slot);
+    out.push(rated({ ...f, depTime: hhmm(dep), arrTime: hhmm(dep + f.durationMinutes) }));
+  };
+  const codes = () => new Set(out.map((f) => f.flightCode));
+  const domesticZa = resolveCity(from)?.country === "ZA" && resolveCity(to)?.country === "ZA";
+  // A short domestic route whose options are all preferred suppliers gets a Level 3 regional carrier.
+  if (domesticZa && out.length < MIN_OPTIONS && out.every((f) => (f.bbeeLevel ?? 1) <= 2)) {
+    add({ ...template, carrier: REGIONAL_ZA.carrier, flightCode: `${REGIONAL_ZA.iata}${100 + (toMinutes(template.depTime) % 800)}`, bbeeLevel: REGIONAL_ZA.bbeeLevel, pricePerSeatZar: Math.round(template.pricePerSeatZar * 0.94), seatsAvailable: Math.max(template.seatsAvailable, 9) });
+  }
+  const generated = generateFlights({ from, to, paxCount: 1, cabin }).filter((g) => !out.some((f) => f.flightCode === g.flightCode));
+  for (const g of generated) {
+    if (out.length >= MIN_OPTIONS) break;
+    if (!codes().has(g.flightCode)) add(g);
+  }
+  // Still short (few carriers fly it): the same carriers' later-booked flexible fares.
+  for (let i = 0; out.length < MIN_OPTIONS && i < 6; i += 1) {
+    const src = out[i % out.length];
+    const code = `${src.flightCode.replace(/\d+$/, "")}${(Number(src.flightCode.match(/\d+$/)?.[0] ?? 100) + 2 + i * 2) % 10000}`;
+    if (codes().has(code)) continue;
+    add({ ...src, flightCode: code, seatsAvailable: Math.max(src.seatsAvailable, pax), pricePerSeatZar: Math.round(src.pricePerSeatZar * (1.18 + 0.12 * i)) });
+  }
+  return out;
+}
+
+type Hotel = (CatalogueHotel & { withinPolicy: boolean }) | GeneratedHotel;
+
+/** At least MIN_OPTIONS hotels, every one rated; added hotels come after the base list. */
+function deepenHotels(base: readonly Hotel[], city: string): Hotel[] {
+  const rated = (h: Hotel): Hotel => ({ ...h, bbeeLevel: h.bbeeLevel ?? supplierBeeLevel(h.name) });
+  const out = base.map(rated);
+  if (out.length >= MIN_OPTIONS) return out;
+  for (const g of generateHotels({ city, nights: 1, rooms: 1 })) {
+    if (out.length >= MIN_OPTIONS) break;
+    if (!out.some((h) => h.name === g.name)) out.push(rated(g));
+  }
+  return out;
+}
+
 function searchFlightsAt(query: FlightSearchQuery, quotedMs: number): FlightSearchResult {
   const pax = query.passengers;
   const departureDate = isoDate(query.departureDate, "departureDate");
@@ -115,7 +199,8 @@ function searchFlightsAt(query: FlightSearchQuery, quotedMs: number): FlightSear
     (f) => f.from === from && f.to === to && f.classCabin === query.cabin && f.seatsAvailable >= pax,
   ).sort((a, b) => a.bbeeLevel - b.bbeeLevel || a.pricePerSeatZar - b.pricePerSeatZar);
   // Fallback: procedural generator. Works for any pair of known cities.
-  const fares = fixed.length > 0 ? fixed : generateFlights({ from, to, paxCount: pax, cabin: query.cabin });
+  const base: Fare[] = fixed.length > 0 ? fixed : generateFlights({ from, to, paxCount: pax, cabin: query.cabin });
+  const fares = deepenFares(base, from, to, query.cabin, pax);
   const stamp = quoteStamp(quotedMs);
   return {
     offers: fares.map((f): FlightOffer => ({
@@ -139,9 +224,9 @@ function searchHotelsAt(query: HotelSearchQuery, quotedMs: number): HotelSearchR
   const fixed = HOTEL_CATALOGUE.filter((h) => h.city === city).sort(
     (a, b) => a.bbeeLevel - b.bbeeLevel || a.perNightZar - b.perNightZar,
   );
-  const hotels = fixed.length > 0
+  const hotels = deepenHotels(fixed.length > 0
     ? fixed.map((h) => ({ ...h, withinPolicy: true }))
-    : generateHotels({ city, nights, rooms });
+    : generateHotels({ city, nights, rooms }), city);
   const stamp = quoteStamp(quotedMs);
   return {
     offers: hotels.map((h): HotelOffer => ({

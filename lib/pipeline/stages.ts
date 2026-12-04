@@ -77,7 +77,9 @@ export type EffectSpec =
   | { kind: "audit"; action: string }
   | { kind: "resolve-receipt"; vendorContains: string; resolution: "business" | "personal" }
   | { kind: "set-payment"; status: "paid" | "failed" }
-  | { kind: "set-dynamic-reapproval"; deltaZar: number };
+  | { kind: "set-dynamic-reapproval"; deltaZar: number }
+  /** Replace lapsed flight / hotel quotes with the same suppliers' current offers (lib/providers/requote.ts). */
+  | { kind: "requote-offers" };
 
 export interface OperationSpec {
   /** Stable key — matches what `<safiri:action call="…"/>` emits. */
@@ -161,6 +163,18 @@ Voice + format rules (CRITICAL — violations are visible to the user):
 /* BOOKING PIPELINE                                              */
 /* ============================================================ */
 
+/**
+ * The trip owner's re-quote: lapsed quotes are replaced with the same
+ * suppliers' current offers and the trip stays at its stage. Only the owner
+ * may run it, also while the trip waits for an approver (runner).
+ */
+export const REQUOTE_OPERATION: OperationSpec = {
+  key: "requote",
+  label: "Refresh expired quotes",
+  tone: "secondary",
+  effects: [{ kind: "requote-offers" }],
+};
+
 const PLAN: StageSpec = {
   key: "plan",
   title: "Plan",
@@ -234,6 +248,7 @@ const PLAN: StageSpec = {
       tone: "secondary",
       effects: [{ kind: "audit", action: "stage:plan:edit" }],
     },
+    REQUOTE_OPERATION,
   ],
   tripStatusOnEnter: "draft",
   tripStatusOnComplete: "awaiting-approval",
@@ -316,6 +331,7 @@ const APPROVE: StageSpec = {
         { kind: "advance" },
       ],
     },
+    REQUOTE_OPERATION,
   ],
   tripStatusOnEnter: "awaiting-approval",
   tripStatusOnComplete: "approved",
@@ -342,6 +358,7 @@ const SELF_CONFIRM: StageSpec = {
       { kind: "set-trip-stage", stage: "cancelled" },
       { kind: "advance" },
     ] },
+    REQUOTE_OPERATION,
   ],
   tripStatusOnEnter: "approved",
   tripStatusOnComplete: "approved",
@@ -368,6 +385,7 @@ const FINANCE_APPROVE: StageSpec = {
       { kind: "set-trip-stage", stage: "cancelled" },
       { kind: "advance" },
     ] },
+    REQUOTE_OPERATION,
   ],
 };
 

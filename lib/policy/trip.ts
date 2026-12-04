@@ -6,6 +6,7 @@ import { db } from "../db/store";
 import type { BookingLeg, HotelCapPolicy, Trip } from "../db/schema";
 import { resolveCity } from "../agents/inventory-gen";
 import type { FlightOffer, HotelOffer } from "../providers/types";
+import { destinationNoticeForTrip, orgRestrictedDestinations } from "./destinations";
 import { evaluateCart, evaluateOption, type PolicyContext, type PolicyEvaluation, type PolicyItem } from "./rules";
 
 /** The organisation's current hotel caps, if it has any. */
@@ -104,6 +105,8 @@ export function recordPolicyAtSubmission(trip: Trip): void {
     outcome: evaluation.outcome,
     results: evaluation.results,
     hotelCaps: structuredClone(hotelCapsForTrip(trip)),
+    restrictedDestinations: structuredClone(orgRestrictedDestinations(trip.orgId)),
+    destination: destinationNoticeForTrip(trip),
   };
 }
 
