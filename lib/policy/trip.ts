@@ -3,11 +3,11 @@
  * rules in ./rules. Reads the store; changes nothing.
  */
 import { db } from "../db/store";
-import type { BookingLeg, HotelCapPolicy, Trip } from "../db/schema";
+import type { BookingLeg, HotelCapPolicy, PolicyCapCheck, Trip } from "../db/schema";
 import { resolveCity } from "../agents/inventory-gen";
 import type { FlightOffer, HotelOffer } from "../providers/types";
 import { destinationNoticeForTrip, orgRestrictedDestinations } from "./destinations";
-import { evaluateCart, evaluateOption, type PolicyContext, type PolicyEvaluation, type PolicyItem } from "./rules";
+import { evaluateCart, evaluateOption, TIER_CAP_ZAR, type PolicyContext, type PolicyEvaluation, type PolicyItem } from "./rules";
 
 /** The organisation's current hotel caps, if it has any. */
 export function orgHotelCaps(orgId: string): HotelCapPolicy | null {
@@ -91,6 +91,22 @@ export function evaluateTripPolicy(trip: Trip): PolicyEvaluation | undefined {
   return evaluateCart(trip.bookings.map((leg) => itemFromLeg(leg, trip)), ctx);
 }
 
+/** The cart total against the traveller's tier cap and the cost-centre budget, as numbers. */
+export function capCheckFor(trip: Trip): PolicyCapCheck | undefined {
+  const ctx = policyContextFor(trip.ownerId, trip.costCentreId, trip);
+  if (!ctx) return undefined;
+  const totalZar = trip.bookings.reduce((sum, leg) => sum + (leg.status !== "cancelled" && Number.isFinite(leg.amountZar) ? leg.amountZar : 0), 0);
+  const cap = TIER_CAP_ZAR[ctx.travellerTier] ?? 0;
+  const capZar = Number.isFinite(cap) ? cap : null;
+  return {
+    tier: ctx.travellerTier,
+    capZar,
+    totalZar,
+    differenceZar: capZar === null ? null : capZar - totalZar,
+    budgetRemainingZar: ctx.budgetRemainingZar ?? null,
+  };
+}
+
 /**
  * Record the policy result and the hotel caps in force at plan → approval.
  * Call at submission, after the justification check. A new approval round
@@ -107,6 +123,7 @@ export function recordPolicyAtSubmission(trip: Trip): void {
     hotelCaps: structuredClone(hotelCapsForTrip(trip)),
     restrictedDestinations: structuredClone(orgRestrictedDestinations(trip.orgId)),
     destination: destinationNoticeForTrip(trip),
+    ...(capCheckFor(trip) ? { cap: capCheckFor(trip) } : {}),
   };
 }
 

@@ -263,18 +263,32 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
     narrative = say("Your demo booking is confirmed. The itinerary is ready to review; email, WhatsApp and calendar delivery are simulated.", "演示预订已确认，行程单可供查看。邮件、WhatsApp 和日历发送均为模拟。");
   } else if (stage.key === "match") {
     const receipts = await invoke("list_receipts", { tripId: trip.id });
-    narrative = say(`${receipts.count - receipts.flaggedCount} of ${receipts.count} sample receipts matched; ${receipts.flaggedCount} need your review.`, `${receipts.count} 张示例收据中，${receipts.count - receipts.flaggedCount} 张已匹配，${receipts.flaggedCount} 张需要审核。`);
+    const claim = claimReceipts(trip);
+    narrative = !claim.entered
+      ? say(`${receipts.count - receipts.flaggedCount} of ${receipts.count} sample receipts matched; ${receipts.flaggedCount} need your review.`, `${receipts.count} 张示例收据中，${receipts.count - receipts.flaggedCount} 张已匹配，${receipts.flaggedCount} 张需要审核。`)
+      : claim.count === 0
+        ? say("No receipts on this claim yet. Add each receipt with its amount and VAT; it is checked against the expense rules as you add it.", "此报销单尚无收据。请逐张录入收据金额和 VAT，录入时即按报销规则检查。")
+        : say(`${claim.count} receipt(s) on this claim (${claim.vendors}), ${rand(claim.totalZar)} in total with ${rand(claim.vatZar)} VAT; ${claim.count - claim.flagged} ready, ${claim.flagged} need review.`, `此报销单共有 ${claim.count} 张收据（${claim.vendors}），合计 ${rand(claim.totalZar)}，含 VAT ${rand(claim.vatZar)}；${claim.count - claim.flagged} 张可提交，${claim.flagged} 张需要审核。`);
   } else if (stage.key === "resolve") {
     const receipts = await invoke("list_receipts", { tripId: trip.id });
     const flagged = receipts.receipts.filter((r: RecordValue) => r.status === "flag");
-    narrative = flagged.length ? say(`Please classify ${esc(flagged[0].vendor)} as a business or personal expense.`, `请确认 ${esc(flagged[0].vendor)} 属于商务支出还是个人支出。`) : say("All sample receipts have been reviewed.", "所有示例收据均已审核。");
+    const claim = claimReceipts(trip);
+    narrative = flagged.length ? say(`Please classify ${esc(flagged[0].vendor)} as a business or personal expense.`, `请确认 ${esc(flagged[0].vendor)} 属于商务支出还是个人支出。`)
+      : claim.entered ? say(`All ${claim.count} receipt(s) on this claim have been reviewed (${rand(claim.totalZar)}).`, `此报销单的 ${claim.count} 张收据均已审核（${rand(claim.totalZar)}）。`)
+        : say("All sample receipts have been reviewed.", "所有示例收据均已审核。");
   } else if (stage.key === "vat-batch") {
     const vat = await invoke("compute_vat_recovery", { tripId: trip.id });
     const vatText = vat.totalVatZar.toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    narrative = say(`The sample VAT pack contains R ${vatText} of recoverable VAT across ${vat.validInvoiceCount} invoices. No tax filing has been submitted.`, `示例税务包包含 ${vat.validInvoiceCount} 张发票，可抵扣 VAT 合计 R ${vatText}。未提交真实税务申报。`);
+    const claim = claimReceipts(trip);
+    narrative = claim.entered
+      ? say(`The VAT pack for this claim's ${claim.count} receipt(s) contains R ${vatText} of recoverable VAT across ${vat.validInvoiceCount} valid tax invoice(s)${vat.invalidInvoiceCount ? `; ${vat.invalidInvoiceCount} invoice(s) lack the required details and are excluded` : ""}. No tax filing has been submitted.`, `此报销单 ${claim.count} 张收据的税务包包含 ${vat.validInvoiceCount} 张有效税务发票，可抵扣 VAT 合计 R ${vatText}${vat.invalidInvoiceCount ? `；${vat.invalidInvoiceCount} 张发票信息不全，未计入` : ""}。未提交真实税务申报。`)
+      : say(`The sample VAT pack contains R ${vatText} of recoverable VAT across ${vat.validInvoiceCount} invoices. No tax filing has been submitted.`, `示例税务包包含 ${vat.validInvoiceCount} 张发票，可抵扣 VAT 合计 R ${vatText}。未提交真实税务申报。`);
   } else if (stage.key === "post-gl") {
     const ledger = await invoke("post_to_ledger", { tripId: trip.id });
-    narrative = say(`Sample journal ${esc(ledger.journalEntry)} is recorded in the local audit log. Review the journal, then finish reconciliation.`, `示例凭证 ${esc(ledger.journalEntry)} 已记录到本地审计日志，请检查凭证后完成费用核对。`);
+    const claim = claimReceipts(trip);
+    narrative = claim.entered
+      ? say(`Journal ${esc(ledger.journalEntry)} for this claim's ${claim.businessCount} business receipt(s), ${rand(claim.businessZar)}, is recorded in the local audit log; no ERP posting is made. Review the journal, then finish reconciliation.`, `此报销单 ${claim.businessCount} 张商务收据（${rand(claim.businessZar)}）的凭证 ${esc(ledger.journalEntry)} 已记录到本地审计日志，未过账到真实 ERP。请检查凭证后完成费用核对。`)
+      : say(`Sample journal ${esc(ledger.journalEntry)} is recorded in the local audit log. Review the journal, then finish reconciliation.`, `示例凭证 ${esc(ledger.journalEntry)} 已记录到本地审计日志，请检查凭证后完成费用核对。`);
   }
 
   const out = [narrative];
@@ -287,6 +301,31 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
     out.push(`<safiri:action call="${key}" subject="${esc(trip.id)}" label="${esc(op?.label ?? key)}"/>`);
   }
   return { dsl: out.join("\n"), toolCalls };
+}
+
+const rand = (amount: number) => `R ${amount.toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/**
+ * The claim's own receipts, read directly (not through a tool call, so the
+ * recorded tool sequence of the sample scenarios is unchanged). `entered` is
+ * true when the claim is not a sample one: it has a receipt typed in by a
+ * person, or none at all. Sample claims keep the "sample receipts" copy.
+ */
+function claimReceipts(trip: Trip) {
+  const receipts = db.state.receipts.filter((receipt) => receipt.tripId === trip.id);
+  const business = receipts.filter((receipt) => receipt.resolution !== "personal" && receipt.review?.state !== "rejected");
+  const names = [...new Set(receipts.map((receipt) => receipt.vendor))];
+  const cents = (values: number[]) => Math.round(values.reduce((sum, value) => sum + (Number.isFinite(value) ? value : 0), 0) * 100) / 100;
+  return {
+    entered: receipts.length === 0 || receipts.some((receipt) => receipt.source === "manual"),
+    count: receipts.length,
+    flagged: receipts.filter((receipt) => receipt.status === "flag").length,
+    totalZar: cents(receipts.map((receipt) => receipt.amountZar)),
+    vatZar: cents(receipts.map((receipt) => receipt.vatZar)),
+    businessCount: business.length,
+    businessZar: cents(business.map((receipt) => receipt.amountZar)),
+    vendors: esc(names.slice(0, 3).join(", ") + (names.length > 3 ? ` +${names.length - 3}` : "")),
+  };
 }
 
 /**

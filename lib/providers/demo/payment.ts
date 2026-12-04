@@ -31,7 +31,22 @@ export function createDemoPaymentProvider(options: DemoPaymentProviderOptions = 
         throw new Error(`Demo payments are ZAR only (received ${request.amount.currency}).`);
       }
       return {
-        reference: demoReference("CHG", request.tripId, request.amount.amount),
+        // A change request's additional charge carries its own key; the original charge keeps its old reference.
+        reference: demoReference("CHG", request.tripId, request.amount.amount, ...(request.idempotencyKey.startsWith("change:") ? [request.idempotencyKey] : [])),
+        status: "settled",
+        amount: { ...request.amount },
+        settledAt: new Date().toISOString(),
+        cardLast4: DEMO_CARD_LAST4,
+      };
+    },
+
+    async refund(request) {
+      if (request.amount.currency !== "ZAR") {
+        throw new Error(`Demo refunds are ZAR only (received ${request.amount.currency}).`);
+      }
+      if (!(request.amount.amount > 0)) throw new Error("A refund must be a positive amount.");
+      return {
+        reference: demoReference("RFD", request.tripId, request.originalReference, request.amount.amount),
         status: "settled",
         amount: { ...request.amount },
         settledAt: new Date().toISOString(),
