@@ -184,7 +184,7 @@ function tripFor(args: Record<string, unknown>, ctx: ToolContext | undefined): T
 
 /** Policy context for a search: the trip's traveller, else an explicit travellerId. */
 function searchPolicyContext(args: Record<string, unknown>, trip: Trip | undefined): PolicyContext | undefined {
-  if (trip) return policyContextFor(trip.ownerId, trip.costCentreId);
+  if (trip) return policyContextFor(trip.ownerId, trip.costCentreId, trip);
   return typeof args.travellerId === "string" ? policyContextFor(args.travellerId, typeof args.costCentreId === "string" ? args.costCentreId : undefined) : undefined;
 }
 
@@ -234,7 +234,7 @@ const searchFlights: ToolDef = {
     const policyCtx = searchPolicyContext(args, trip);
     const fares = offers.map((offer) => ({
       ...offer,
-      policy: policyCtx ? evaluateOfferForTrip(itemFromFlightOffer(offer), otherLegsFor(trip, "flight", { from: offer.from, to: offer.to }), policyCtx) : null,
+      policy: policyCtx ? evaluateOfferForTrip(itemFromFlightOffer(offer), otherLegsFor(trip, "flight", { from: offer.from, to: offer.to }), policyCtx, trip) : null,
     }));
     if (trip) recordIssuedOffers(trip, "flight", offers);
     return { count: fares.length, fares };
@@ -277,7 +277,7 @@ const searchHotels: ToolDef = {
     const policyCtx = searchPolicyContext(args, trip);
     const hotels = offers.map((offer) => ({
       ...offer,
-      policy: policyCtx ? evaluateOfferForTrip(itemFromHotelOffer(offer), otherLegsFor(trip, "hotel"), policyCtx) : null,
+      policy: policyCtx ? evaluateOfferForTrip(itemFromHotelOffer(offer), otherLegsFor(trip, "hotel"), policyCtx, trip) : null,
     }));
     if (trip) recordIssuedOffers(trip, "hotel", offers);
     return { count: hotels.length, hotels };
@@ -324,15 +324,15 @@ const evaluatePolicy: ToolDef = {
     const cc = db.state.costCentres.find((c) => c.id === String(args.costCentreId));
     const pax = Math.max(1, Number(args.paxCount ?? 1));
     if (!traveller || !cc) return { error: "unknown_traveller_or_cc" };
-    const policyCtx = policyContextFor(traveller.id, cc.id)!;
-
     const trip = tripFor(args, ctx);
+    const policyCtx = policyContextFor(traveller.id, cc.id, trip)!;
+
     const quoted = trip?.bookings.filter((b) => b.kind === "flight" || b.kind === "hotel") ?? [];
     let evaluation: PolicyEvaluation;
     let total: number;
     if (trip && quoted.length) {
       // Same items and total as submission (lib/policy/justification.ts).
-      const items = trip.bookings.map(itemFromLeg);
+      const items = trip.bookings.map((leg) => itemFromLeg(leg, trip));
       total = items.reduce((sum, item) => sum + item.amountZar, 0);
       evaluation = evaluateCart(items, policyCtx, total);
     } else {

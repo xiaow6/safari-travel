@@ -7,6 +7,9 @@
  * the store implementation behind the same API.
  */
 
+import type { PolicyOutcome, PolicyRuleId, PolicyRuleResult } from "../policy/rules";
+import type { ExpenseRulesConfig, InvoiceDetails, ReceiptReview } from "../expenses/types";
+
 export type Tier = 1 | 2 | 3 | 4 | 5;
 export type Role =
   | "employee"
@@ -24,6 +27,42 @@ export interface Organization {
   bbeeRating?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   /** Who decides booking approvals. Missing on records created before it existed. */
   approvalPolicy?: OrgApprovalPolicy;
+  /** Expense audit rule settings (lib/expenses/config.ts). Missing means rule defaults. */
+  expenseRules?: ExpenseRulesConfig;
+  /** Nightly hotel caps by city and season (lib/policy/hotel-caps.ts). Missing means no caps. */
+  hotelCaps?: HotelCapPolicy;
+}
+
+/**
+ * Hotel caps in ZAR per room per night (Navan study R4). A night's cap is the
+ * city's cap for the season that night falls in, else the city's standard
+ * cap, else `defaultNightlyCapZar`; null everywhere means no cap for it.
+ */
+export interface HotelCapPolicy {
+  /** Fallback for cities without their own cap. */
+  defaultNightlyCapZar: number | null;
+  /** Named date ranges, by month-day; a range may wrap the year end. */
+  seasons: HotelCapSeason[];
+  /** One row per city (IATA city code), caps by season id; "standard" is the off-season cap. */
+  cities: HotelCapCity[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface HotelCapSeason {
+  /** Lower-case id, e.g. "peak". "standard" is reserved. */
+  id: string;
+  label: string;
+  /** Inclusive month-day range, "MM-DD". */
+  from: string;
+  to: string;
+}
+
+export interface HotelCapCity {
+  /** IATA city code, e.g. CPT. */
+  city: string;
+  /** Season id or "standard" → ZAR per room-night; null = no city cap for that season. */
+  caps: Record<string, number | null>;
 }
 
 /**
@@ -283,8 +322,64 @@ export interface Trip {
   totalZar: number;
   bookings: BookingLeg[];
   approvals: ApprovalDecision[];
+  /** Traveller's reason for an out-of-policy submission (lib/policy/justification.ts). */
+  policyJustification?: PolicyJustification;
+  /** Offers the server issued for this trip; required-mode carts accept only these (lib/providers/issued.ts). */
+  issuedOffers?: IssuedOffer[];
+  /** Policy result and hotel caps recorded when the trip was submitted for approval. */
+  policyAtSubmission?: PolicySubmissionRecord;
+  /**
+   * Set while a planned trip waits at PLAN because its cart is outside policy
+   * and no reason was given; cleared when it is submitted or re-planned. The
+   * UI asks for a reason and sends it with confirm-plan.
+   */
+  submissionHold?: SubmissionHold;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PolicyJustification {
+  text: string;
+  submittedBy: string;
+  /** When it was recorded (real time, like other audit timestamps). */
+  at: string;
+  /** Cart outcome the reason was given for. */
+  outcome: PolicyOutcome;
+  /** Rules that were not "within" at submission. */
+  ruleIds: PolicyRuleId[];
+  /** Approval round it was given in. */
+  round: number;
+}
+
+export interface SubmissionHold {
+  code: "policy_justification_required";
+  /** Minimum reason length after trimming, in characters. */
+  minChars: number;
+  outcome: PolicyOutcome;
+  /** Rules that are not "within". */
+  ruleIds: PolicyRuleId[];
+  results: PolicyRuleResult[];
+  at: string;
+}
+
+export interface IssuedOffer {
+  offerId: string;
+  kind: "flight" | "hotel";
+  issuedAt: string;
+  quoteExpiresAt: string;
+}
+
+/**
+ * Set at plan → approval. Later evaluations of this trip use these hotel
+ * caps, so an admin change applies to new searches only.
+ */
+export interface PolicySubmissionRecord {
+  round: number;
+  at: string;
+  outcome: PolicyOutcome;
+  results: PolicyRuleResult[];
+  /** The organisation's hotel caps at submission; null when none were configured. */
+  hotelCaps: HotelCapPolicy | null;
 }
 
 export interface ApprovalDecision {
@@ -306,6 +401,15 @@ export interface Receipt {
   date: string;
   category: "flight" | "hotel" | "ground" | "meals" | "other";
   status: "matched" | "auto" | "flag";
+  /** ISO 4217 code of the original document; ZAR when absent. */
+  currency?: string;
+  /** False when the line has no receipt document (e.g. a card feed line). Absent means attached. */
+  receiptAttached?: boolean;
+  description?: string;
+  /** Tax-invoice particulars (lib/expenses/types.ts). */
+  invoice?: InvoiceDetails;
+  /** Expense rule review (lib/expenses/queue.ts). */
+  review?: ReceiptReview;
 }
 
 /** Passport / travel-doc fields lifted off a photo by OCR (PRD §12 Q8). */

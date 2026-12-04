@@ -11,7 +11,8 @@
  * Demo mode (DEMO ONLY) keeps seed bookings as they are.
  *
  * `justification`: the traveller's reason when the cart is outside policy
- * (lib/policy/justification.ts); stored on the trip and in the audit log.
+ * (lib/policy/justification.ts). Without one, an out-of-policy plan is not
+ * submitted: the trip stays at PLAN with `trip.submissionHold` set.
  *
  * Starts a fresh Trip, runs Stage 1 (PLAN for booking / MATCH for expense)
  * via the pipeline runner. Returns the full Trip including the first
@@ -31,7 +32,6 @@ import { SCENARIOS } from "@/lib/pipeline/scenarios";
 import type { Trip } from "@/lib/db/schema";
 import { ContractViolationError } from "@/lib/pipeline/contract-check";
 import { ApprovalRoutingError } from "@/lib/org/approval-policy";
-import { cleanJustification, evaluateTripPolicy, recordJustification } from "@/lib/policy";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -68,15 +68,15 @@ export async function POST(req: Request) {
       if (tripSeed instanceof Response) return tripSeed;
       // Required mode: prices come only from the server's own quotes.
       if (actor.required && tripSeed && !isScenarioCart(body.tripSeed?.bookings)) delete (tripSeed as { bookings?: unknown }).bookings;
+      // The runner checks and records the out-of-policy reason before it submits.
       const created = await startTrip(body.prompt!.trim(), {
         initiatorId: actorIdFor(actor, body.actorId),
         pipeline: body.pipeline,
         tripSeed: tripSeed as never,
+        justification: typeof body.justification === "string" ? body.justification : undefined,
         ...pipelineFlags(actor, body),
       });
       if (actor.required) repairTravellers(created);
-      const reason = cleanJustification(body.justification);
-      if (reason) recordJustification(created, reason, created.ownerId, evaluateTripPolicy(created));
       return created;
     });
     if (trip instanceof Response) return trip;

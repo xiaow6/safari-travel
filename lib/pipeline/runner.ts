@@ -25,10 +25,11 @@ import { requireTripOwner } from "../org/approval-policy";
 import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, draftApprovalWorkflow, hasGateApproval, resolveRouteAtSubmission, resolveRouteForReapproval } from "./approval";
 import { ApprovalRoutingError, selfServiceCapFor } from "../org/approval-policy";
 import { assertClaimReviewed, decideReceipt, OPEN_STATES, screenClaim } from "../expenses/queue";
-import type { ExpenseReceipt } from "../expenses/types";
 import { getAuthMode } from "../server/config";
 import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
 import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
+import { sampleExpenseReceipts, scenarioForSeedCart } from "./scenarios";
+import { assertSubmissionJustified, cleanJustification, evaluateTripPolicy, holdForJustification, recordJustification, recordPolicyAtSubmission, submissionNeedsJustification } from "../policy";
 import { personas, safiriDslPrimer } from "../agents/prompts";
 import { parseDSL, type DSLNode } from "../parser/dsl";
 import {
@@ -227,6 +228,8 @@ export interface StartTripOpts {
   pipeline?: PipelineKind; // default "booking"
   /** Optional seed: pre-populate destination + travellers etc. (testing). */
   tripSeed?: Partial<Trip>;
+  /** Traveller's reason if the planned cart is outside policy (min 10 characters). */
+  justification?: string;
   /** Force local demo tools and fixed stage copy even in explicit live mode. */
   deterministic?: boolean;
   /** Test mode: throw on contract violation. Default false. */
@@ -247,6 +250,8 @@ export async function startTrip(
   // server-owned even when the request came from a built-in demo tile.
   const allowedSeedFields = new Set(["ownerId", "travellerIds", "origin", "destination", "startDate", "endDate", "costCentreId", "bookings", "seedReceipts", "paxCount", "brief", "approvalWorkflow", "sourceTripId", "pattern"]);
   const tripSeed = Object.fromEntries(Object.entries(structuredClone(opts.tripSeed ?? {})).filter(([key]) => allowedSeedFields.has(key))) as Record<string, unknown>;
+  // A built-in scenario's exact cart brings its server-defined policy reason.
+  const fixtureReason = scenarioForSeedCart(opts.tripSeed?.bookings)?.justification;
   if (Array.isArray(tripSeed.bookings)) {
     // Seeded legs are fixture prices, not search offers: VAT and data source
     // are server-owned, and no offer or quote can be imported.
@@ -306,11 +311,12 @@ export async function startTrip(
   delete tripSeed.paxCount;
 
   // Resolve traveller list: explicit > paxCount-based teammate lookup > [initiator].
+  // Teammates are filled in from active members only.
   let travellerIds = explicitTravellerIds;
   if (!travellerIds) {
     if (paxCount > 1) {
       const peers = db.state.users
-        .filter((u) => u.department === initiator.department && u.id !== initiator.id)
+        .filter((u) => u.department === initiator.department && u.id !== initiator.id && !u.deactivatedAt)
         .slice(0, paxCount - 1)
         .map((u) => u.id);
       travellerIds = [initiator.id, ...peers];
@@ -415,11 +421,16 @@ export async function startTrip(
   // pending question + a reply box instead.
   if (!needsClarification) {
     await runStageSafe(trip, firstStage, initiator.id, opts);
+    if (pipeline === "booking" && trip.stage === "plan" && trip.bookings.length > 0) {
+      const reason = cleanJustification(opts.justification) ?? fixtureReason;
+      if (reason && submissionNeedsJustification(trip)) recordJustification(trip, reason, initiator.id, evaluateTripPolicy(trip));
+    }
     // Auto-cascade: PLAN succeeded with a non-empty cart → advance to APPROVE
     // so the user (or manager) opens a pre-prepared decision page instead of
     // a manual "Confirm and submit" click. The Approve-stage AI runs as part
-    // of advanceTrip, producing the routing + justification.
-    if (pipeline === "booking" && trip.stage === "plan" && trip.bookings.length > 0) {
+    // of advanceTrip, producing the routing + justification. An out-of-policy
+    // cart without a reason stays at PLAN for the traveller to explain.
+    if (pipeline === "booking" && trip.stage === "plan" && trip.bookings.length > 0 && !holdForJustification(trip)) {
       try {
         await advanceTrip(trip.id, "confirm-plan", {
           actorId: initiator.id,
@@ -540,14 +551,17 @@ export async function clarifyTrip(
     const initiator = db.state.users.find((u) => u.id === trip.ownerId);
     if (initiator) {
       const peers = db.state.users
-        .filter((u) => u.department === initiator.department && u.id !== initiator.id)
+        .filter((u) => u.department === initiator.department && u.id !== initiator.id && !u.deactivatedAt)
         .slice(0, b.paxCount - 1)
         .map((u) => u.id);
       trip.travellerIds = [trip.ownerId, ...peers];
     }
   }
-  // Editing an unsubmitted brief invalidates the previous itinerary quote.
+  // Editing an unsubmitted brief invalidates the previous itinerary quote,
+  // and with it any policy reason given for that quote.
   trip.bookings = [];
+  delete trip.policyJustification;
+  delete trip.submissionHold;
   trip.totalZar = 0;
   trip.approvedCapZar = undefined;
   trip.brief = {
@@ -579,7 +593,8 @@ export async function clarifyTrip(
 
   // Auto-cascade past PLAN → APPROVE: AI has the cart picked, run the
   // approval-stage analysis so the human opens a pre-prepared decision.
-  if (trip.pipeline !== "expense" && trip.stage === "plan" && trip.bookings.length > 0) {
+  // An out-of-policy cart without a reason stays at PLAN for the traveller.
+  if (trip.pipeline !== "expense" && trip.stage === "plan" && trip.bookings.length > 0 && !holdForJustification(trip)) {
     try {
       await advanceTrip(trip.id, "confirm-plan", {
         actorId: trip.ownerId,
@@ -655,6 +670,8 @@ export interface AdvanceOpts {
   expectedApprovalRound?: number;
   note?: string;
   args?: Record<string, unknown>;
+  /** confirm-plan: the traveller's reason when the cart is outside policy (also read from args.justification). */
+  justification?: string;
   /** Force local demo tools and fixed stage copy even in explicit live mode. */
   deterministic?: boolean;
   /** Test mode: throw on contract violation. Default false. */
@@ -697,6 +714,15 @@ export async function advanceTrip(
   if (["approve", "finance-approve", "confirm-booking", "confirm-cart", "advance-to-distribute"].includes(opKey) &&
       (trip.bookings.length === 0 || trip.bookings.some((b) => !Number.isFinite(b.amountZar) || b.amountZar <= 0))) {
     throw new Error("A valid, non-empty itinerary is required before booking or payment.");
+  }
+  // Out-of-policy submissions need the traveller's reason (lib/policy). Every
+  // way from PLAN to approval passes here; JustificationRequiredError leaves
+  // the trip unchanged at PLAN.
+  if (stageKey === "plan" && opKey === "confirm-plan") {
+    const { evaluation, justification } = assertSubmissionJustified(trip, opts.justification ?? opts.args?.justification);
+    if (justification) recordJustification(trip, justification, actorId, evaluation);
+    recordPolicyAtSubmission(trip);
+    delete trip.submissionHold;
   }
   // The approval route and approvers are decided at submission, from the cart
   // and the organisation's settings as they are now.
@@ -1187,7 +1213,7 @@ async function applyEffect(
       // named receipt, through the same exception queue as the API.
       const receipt = db.state.receipts.find(
         (r) => r.tripId === trip.id && r.vendor.includes(effect.vendorContains),
-      ) as ExpenseReceipt | undefined;
+      );
       if (!receipt || receipt.resolution) return;
       const open = receipt.review ? OPEN_STATES.has(receipt.review.state) : receipt.status === "flag";
       if (!open) return;
@@ -1386,44 +1412,8 @@ function interpolate(tpl: string, vars: Record<string, string>): string {
 /* ============================================================ */
 /** Sample receipts follow the expense trip's dates; these are not supplier documents. */
 function seedJoburgReceipts(trip: Trip) {
-  const tripId = trip.id;
-  const parsedStart = Date.parse(trip.startDate);
-  const startMs = Number.isFinite(parsedStart) ? parsedStart : getDemoNow().getTime();
-  const parsedEnd = Date.parse(trip.endDate);
-  const endMs = Number.isFinite(parsedEnd) && parsedEnd >= startMs ? parsedEnd : startMs + 86_400_000;
-  const firstDay = new Date(startMs).toISOString().slice(0, 10);
-  const secondDay = new Date(Math.min(startMs + 86_400_000, endMs)).toISOString().slice(0, 10);
-  const sample: Array<Omit<Parameters<typeof db.state.receipts.push>[0], "id" | "tripId" | "vatZar">> = [
-    { vendor: "FlySafair · FA213", amountZar: 1480, date: firstDay, category: "flight", status: "matched" },
-    { vendor: "Uber · airport → office", amountZar: 412, date: firstDay, category: "ground", status: "auto" },
-    { vendor: "Radisson Sandton", amountZar: 2900, date: firstDay, category: "hotel", status: "matched" },
-    { vendor: "Test Kitchen · dinner", amountZar: 1290, date: firstDay, category: "meals", status: "auto" },
-    { vendor: "Uber · hotel → meeting", amountZar: 84, date: secondDay, category: "ground", status: "matched" },
-    { vendor: "Truth Coffee", amountZar: 76, date: secondDay, category: "meals", status: "flag" },
-    { vendor: "Hotel breakfast (extra)", amountZar: 320, date: secondDay, category: "meals", status: "matched" },
-    { vendor: "Uber · office → airport", amountZar: 84, date: secondDay, category: "ground", status: "matched" },
-    { vendor: "Sandton City lunch", amountZar: 712, date: secondDay, category: "meals", status: "matched" },
-    { vendor: "Airport coffee", amountZar: 54, date: secondDay, category: "meals", status: "matched" },
-    { vendor: "Spar groceries (snacks)", amountZar: 198, date: secondDay, category: "meals", status: "matched" },
-    { vendor: "Cab tip", amountZar: 60, date: firstDay, category: "ground", status: "matched" },
-    { vendor: "Vodacom data top-up", amountZar: 60, date: firstDay, category: "other", status: "matched" },
-  ];
-  // VAT is the South African VAT contained in each VAT-inclusive amount (lib/tax/vat.ts).
-  const domestic = (resolveCity(trip.destination)?.country ?? "ZA") === "ZA";
-  const rows = sample.map((r) => ({ ...r, vatZar: vatForReceipt(r.category, r.amountZar, { domestic, vendor: r.vendor }).vatZar }));
-  let invoiceSerial = 0;
-  for (const r of rows) {
-    const id = newId("RCPT");
-    // Sample tax-invoice particulars so the VAT rule has something to check.
-    // Placeholder numbers (40000000NN, SAMPLE-INV-NN) are not real suppliers' details.
-    const invoice = r.vatZar > 0
-      ? (() => {
-        invoiceSerial += 1;
-        const serial = String(invoiceSerial).padStart(2, "0");
-        return { kind: r.amountZar > 5000 ? "full" as const : "abridged" as const, supplierVatNumber: `40000000${serial}`, invoiceNumber: `SAMPLE-INV-${serial}`, sample: true };
-      })()
-      : undefined;
-    db.state.receipts.push({ ...r, id, tripId, currency: "ZAR", ...(invoice ? { invoice } : {}) } as never);
+  for (const receipt of sampleExpenseReceipts(trip)) {
+    db.state.receipts.push({ ...receipt, id: newId("RCPT"), tripId: trip.id });
   }
   // Rules decide which receipts need finance; the rest pass with their VAT claim.
   screenClaim(trip, "Reconcile-03");

@@ -9,8 +9,12 @@
  * EXPENSE pipeline; the rest go through BOOKING.
  */
 
-import type { PipelineKind } from "../db/schema";
+import type { PipelineKind, Receipt, Trip } from "../db/schema";
 import { getDemoNow } from "../server/config";
+import { resolveCity } from "../agents/inventory-gen";
+import { vatForReceipt } from "../tax/vat";
+import { evaluateRules } from "../expenses/queue";
+import { EXPENSE_RULES } from "../expenses/rules";
 
 export interface ScenarioFixture {
   id: "01" | "02" | "03" | "04" | "05" | "06";
@@ -27,6 +31,12 @@ export interface ScenarioFixture {
    *  Useful when a scenario needs an existing trip in the DB (Pattern 06).
    *  Booking VAT is not seeded: startTrip derives it from lib/tax/vat.ts. */
   seedTrip?: Record<string, unknown>;
+  /**
+   * The traveller's reason for an out-of-policy fixture cart. Server-defined:
+   * the runner records it only when the seeded cart is exactly this
+   * fixture's cart (scenarioForSeedCart), never from a client field.
+   */
+  justification?: string;
 }
 
 const scenarioDefinitions: ScenarioFixture[] = [
@@ -56,6 +66,7 @@ const scenarioDefinitions: ScenarioFixture[] = [
     seedPrompt:
       "Need biz class to Lagos for AfCFTA Wed → Fri — over my normal cap, but the conference justifies it.",
     seedActorId: "USR-sipho",
+    justification: "Speaking at the AfCFTA conference; the overnight sectors need business class to present on arrival.",
     seedTrip: {
       destination: "Lagos",
       bookings: [
@@ -93,6 +104,7 @@ const scenarioDefinitions: ScenarioFixture[] = [
     pipeline: "booking",
     seedPrompt: "Book Mandla to London next Tuesday, Claridge's, biz class.",
     seedActorId: "USR-naledi",
+    justification: "CFO attending executive meetings in London; 11-hour overnight sectors and the meeting venue hotel.",
     seedTrip: {
       destination: "London",
       ownerId: "USR-mandla",
@@ -124,7 +136,8 @@ const scenarioDefinitions: ScenarioFixture[] = [
   {
     id: "06",
     title: "Expense + VAT · Joburg trip",
-    subtitle: "Reconcile 13 sample receipts · 1 needs review",
+    // Filled in from the sample receipts and the expense rules (expenseSubtitle).
+    subtitle: "",
     icon: "receipt",
     pipeline: "expense",
     seedPrompt: "Finalise expenses from last week's Joburg trip.",
@@ -226,9 +239,98 @@ export const SCENARIOS: ScenarioFixture[] = scenarioDefinitions.map((scenario) =
     }
     delete leg.reference;
   });
-  return { ...scenario, seedPrompt: prompts[scenario.id], seedTrip };
+  const subtitle = scenario.id === "06" ? expenseSubtitle(startDate, endDate, String(seedTrip.destination)) : scenario.subtitle;
+  return { ...scenario, subtitle, seedPrompt: prompts[scenario.id], seedTrip };
 }).sort((a, b) => ["01", "03", "06", "02", "04", "05"].indexOf(a.id) - ["01", "03", "06", "02", "04", "05"].indexOf(b.id));
 
 export function findScenario(id: string): ScenarioFixture | undefined {
   return SCENARIOS.find((s) => s.id === id);
+}
+
+/**
+ * The scenario whose cart this is: same legs in the same order, compared on
+ * what a cart leg means (kind, vendor, amount, metadata), so the same cart
+ * matches whether or not required-mode seed cleaning dropped other fields.
+ */
+export function scenarioForSeedCart(bookings: unknown): ScenarioFixture | undefined {
+  if (!Array.isArray(bookings) || bookings.length === 0) return undefined;
+  const sent = cartKey(bookings);
+  return SCENARIOS.find((scenario) => {
+    const legs = scenario.seedTrip?.bookings;
+    return Array.isArray(legs) && cartKey(legs) === sent;
+  });
+}
+
+function cartKey(legs: unknown[]): string {
+  return canonicalJson(legs.map((leg) => {
+    const { kind, vendor, amountZar, metadata } = (leg ?? {}) as Record<string, unknown>;
+    return { kind, vendor, amountZar, metadata: metadata ?? {} };
+  }));
+}
+
+/** JSON with object keys sorted, so a client echo of a fixture compares equal. */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v) => v && typeof v === "object" && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, (v as Record<string, unknown>)[k]]))
+    : v);
+}
+
+/**
+ * Sample receipts for an expense claim, dated within the trip. VAT and
+ * tax-invoice particulars are filled in; placeholder numbers (40000000NN,
+ * SAMPLE-INV-NN) are not real suppliers' details. The runner stores them
+ * with ids; the scenario 06 subtitle counts them with the same rules.
+ */
+export function sampleExpenseReceipts(trip: Pick<Trip, "startDate" | "endDate" | "destination">): Array<Omit<Receipt, "id" | "tripId">> {
+  const parsedStart = Date.parse(trip.startDate);
+  const startMs = Number.isFinite(parsedStart) ? parsedStart : getDemoNow().getTime();
+  const parsedEnd = Date.parse(trip.endDate);
+  const endMs = Number.isFinite(parsedEnd) && parsedEnd >= startMs ? parsedEnd : startMs + 86_400_000;
+  const firstDay = new Date(startMs).toISOString().slice(0, 10);
+  const secondDay = new Date(Math.min(startMs + 86_400_000, endMs)).toISOString().slice(0, 10);
+  const sample: Array<Pick<Receipt, "vendor" | "amountZar" | "date" | "category" | "status">> = [
+    { vendor: "FlySafair · FA213", amountZar: 1480, date: firstDay, category: "flight", status: "matched" },
+    { vendor: "Uber · airport → office", amountZar: 412, date: firstDay, category: "ground", status: "auto" },
+    { vendor: "Radisson Sandton", amountZar: 2900, date: firstDay, category: "hotel", status: "matched" },
+    { vendor: "Test Kitchen · dinner", amountZar: 1290, date: firstDay, category: "meals", status: "auto" },
+    { vendor: "Uber · hotel → meeting", amountZar: 84, date: secondDay, category: "ground", status: "matched" },
+    { vendor: "Truth Coffee", amountZar: 76, date: secondDay, category: "meals", status: "flag" },
+    { vendor: "Hotel breakfast (extra)", amountZar: 320, date: secondDay, category: "meals", status: "matched" },
+    { vendor: "Uber · office → airport", amountZar: 84, date: secondDay, category: "ground", status: "matched" },
+    { vendor: "Sandton City lunch", amountZar: 712, date: secondDay, category: "meals", status: "matched" },
+    { vendor: "Airport coffee", amountZar: 54, date: secondDay, category: "meals", status: "matched" },
+    { vendor: "Spar groceries (snacks)", amountZar: 198, date: secondDay, category: "meals", status: "matched" },
+    { vendor: "Cab tip", amountZar: 60, date: firstDay, category: "ground", status: "matched" },
+    { vendor: "Vodacom data top-up", amountZar: 60, date: firstDay, category: "other", status: "matched" },
+  ];
+  // VAT is the South African VAT contained in each VAT-inclusive amount (lib/tax/vat.ts).
+  const domestic = (resolveCity(trip.destination)?.country ?? "ZA") === "ZA";
+  let invoiceSerial = 0;
+  return sample.map((r) => {
+    const vatZar = vatForReceipt(r.category, r.amountZar, { domestic, vendor: r.vendor }).vatZar;
+    if (!(vatZar > 0)) return { ...r, vatZar, currency: "ZAR" };
+    invoiceSerial += 1;
+    const serial = String(invoiceSerial).padStart(2, "0");
+    const invoice = { kind: r.amountZar > 5000 ? "full" as const : "abridged" as const, supplierVatNumber: `40000000${serial}`, invoiceNumber: `SAMPLE-INV-${serial}`, sample: true };
+    return { ...r, vatZar, currency: "ZAR", invoice };
+  });
+}
+
+/**
+ * "Reconcile N sample receipts · K need review": K is how many sample
+ * receipts the expense rules, at their default settings, send to finance.
+ * An organisation that changes its rule settings may see a different count
+ * in the claim itself.
+ */
+function expenseSubtitle(startDate: string, endDate: string, destination: string): string {
+  const receipts = sampleExpenseReceipts({ startDate, endDate, destination }).map((r, i) => ({ ...r, id: `SAMPLE-${i}`, tripId: "SAMPLE" }));
+  const trip: Trip = {
+    id: "SAMPLE", orgId: "SAMPLE", pattern: "06", pipeline: "expense", ownerId: "SAMPLE", travellerIds: [], origin: "Johannesburg", destination,
+    startDate, endDate, costCentreId: "SAMPLE", status: "completed", totalZar: 0, bookings: [], approvals: [],
+    createdAt: getDemoNow().toISOString(), updatedAt: getDemoNow().toISOString(),
+  };
+  const ctx = { trip, claimReceipts: receipts, sourceBookings: [], submittedAt: getDemoNow() };
+  const defaults = Object.fromEntries(EXPENSE_RULES.map((rule) => [rule.id, { enabled: rule.defaultEnabled, params: structuredClone(rule.defaults) }]));
+  const review = receipts.filter((receipt) => evaluateRules(receipt, ctx, defaults).hits.length > 0).length;
+  return `Reconcile ${receipts.length} sample receipts · ${review} ${review === 1 ? "needs" : "need"} review`;
 }

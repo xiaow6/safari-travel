@@ -3,22 +3,46 @@
  * rules in ./rules. Reads the store; changes nothing.
  */
 import { db } from "../db/store";
-import type { BookingLeg, Trip } from "../db/schema";
+import type { BookingLeg, HotelCapPolicy, Trip } from "../db/schema";
+import { resolveCity } from "../agents/inventory-gen";
 import type { FlightOffer, HotelOffer } from "../providers/types";
 import { evaluateCart, evaluateOption, type PolicyContext, type PolicyEvaluation, type PolicyItem } from "./rules";
 
-/** Policy context for a traveller and cost centre; undefined if the traveller is unknown. */
-export function policyContextFor(travellerId: string, costCentreId?: string): PolicyContext | undefined {
+/** The organisation's current hotel caps, if it has any. */
+export function orgHotelCaps(orgId: string): HotelCapPolicy | null {
+  return db.state.organizations.find((org) => org.id === orgId)?.hotelCaps ?? null;
+}
+
+/**
+ * Hotel caps that apply to a trip: those recorded when it was submitted,
+ * otherwise the organisation's current caps. A cap change therefore reaches
+ * new searches and unsubmitted trips only.
+ */
+export function hotelCapsForTrip(trip: Trip): HotelCapPolicy | null {
+  // A trip still at PLAN (never submitted, or a submission that failed) uses current caps.
+  const submitted = trip.policyAtSubmission && (trip.stage ?? "plan") !== "plan";
+  return submitted ? trip.policyAtSubmission!.hotelCaps : orgHotelCaps(trip.orgId);
+}
+
+/**
+ * Policy context for a traveller and cost centre; undefined if the traveller
+ * is unknown. With a trip, hotel caps follow hotelCapsForTrip.
+ */
+export function policyContextFor(travellerId: string, costCentreId?: string, trip?: Trip): PolicyContext | undefined {
   const traveller = db.state.users.find((u) => u.id === travellerId);
   if (!traveller) return undefined;
   const cc = db.state.costCentres.find((c) => c.id === (costCentreId ?? traveller.costCentreId));
-  return { travellerTier: traveller.tier, budgetRemainingZar: cc ? cc.budgetZarFy - cc.spentZarFy : undefined };
+  return {
+    travellerTier: traveller.tier,
+    budgetRemainingZar: cc ? cc.budgetZarFy - cc.spentZarFy : undefined,
+    hotelCaps: trip ? hotelCapsForTrip(trip) : orgHotelCaps(traveller.orgId),
+  };
 }
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
-/** A cart leg as the rules see it. */
-export function itemFromLeg(leg: BookingLeg): PolicyItem {
+/** A cart leg as the rules see it. Hotel legs without stay details take them from the trip. */
+export function itemFromLeg(leg: BookingLeg, trip?: Pick<Trip, "destination" | "startDate" | "endDate">): PolicyItem {
   const m = leg.metadata ?? {};
   const segments = Array.isArray(m.segments) ? (m.segments as Array<Record<string, unknown>>) : [];
   const durations = [m, ...segments].map((s) => num(s.durationMinutes)).filter((d): d is number => d !== undefined);
@@ -30,7 +54,18 @@ export function itemFromLeg(leg: BookingLeg): PolicyItem {
     ...(leg.kind === "flight" ? { cabin: cabin ?? "eco", durationMinutes: durations.length ? Math.max(...durations) : 0 } : {}),
     ...(num(m.bee) !== undefined ? { bbeeLevel: num(m.bee) } : num(m.bbeeLevel) !== undefined ? { bbeeLevel: num(m.bbeeLevel) } : {}),
     ...(leg.kind === "hotel" && typeof m.withinPolicy === "boolean" ? { withinHotelBand: m.withinPolicy } : {}),
+    ...(leg.kind === "hotel" ? hotelStay(m, trip) : {}),
   };
+}
+
+const DAY_MS = 86_400_000;
+
+function hotelStay(m: Record<string, unknown>, trip?: Pick<Trip, "destination" | "startDate" | "endDate">): Pick<PolicyItem, "city" | "checkIn" | "nights" | "rooms"> {
+  const city = typeof m.city === "string" && /^[A-Z]{3}$/.test(m.city) ? m.city : resolveCity(trip?.destination)?.iata;
+  const checkIn = typeof m.checkIn === "string" ? m.checkIn.slice(0, 10) : trip?.startDate?.slice(0, 10);
+  const tripNights = trip ? Math.round((Date.parse(trip.endDate.slice(0, 10)) - Date.parse(trip.startDate.slice(0, 10))) / DAY_MS) : undefined;
+  const nights = num(m.nights) ?? (Number.isFinite(tripNights) ? tripNights : undefined);
+  return { ...(city ? { city } : {}), ...(checkIn ? { checkIn } : {}), ...(nights ? { nights } : {}), rooms: num(m.rooms) ?? 1 };
 }
 
 export function itemFromFlightOffer(offer: FlightOffer): PolicyItem {
@@ -43,15 +78,33 @@ export function itemFromFlightOffer(offer: FlightOffer): PolicyItem {
 export function itemFromHotelOffer(offer: HotelOffer): PolicyItem {
   return {
     kind: "hotel", vendor: offer.name, amountZar: offer.totalForStayZar, withinHotelBand: offer.withinPolicy,
+    city: offer.city, checkIn: offer.checkIn, nights: offer.nights, rooms: offer.rooms,
     ...(offer.bbeeLevel !== undefined ? { bbeeLevel: offer.bbeeLevel } : {}),
   };
 }
 
 /** The trip's cart against policy; undefined when the traveller is unknown. */
 export function evaluateTripPolicy(trip: Trip): PolicyEvaluation | undefined {
-  const ctx = policyContextFor(trip.ownerId, trip.costCentreId);
+  const ctx = policyContextFor(trip.ownerId, trip.costCentreId, trip);
   if (!ctx) return undefined;
-  return evaluateCart(trip.bookings.map(itemFromLeg), ctx);
+  return evaluateCart(trip.bookings.map((leg) => itemFromLeg(leg, trip)), ctx);
+}
+
+/**
+ * Record the policy result and the hotel caps in force at plan → approval.
+ * Call at submission, after the justification check. A new approval round
+ * keeps the caps recorded the first time.
+ */
+export function recordPolicyAtSubmission(trip: Trip): void {
+  const evaluation = evaluateTripPolicy(trip);
+  if (!evaluation) return;
+  trip.policyAtSubmission = {
+    round: trip.approvalWorkflow?.round ?? 1,
+    at: new Date().toISOString(),
+    outcome: evaluation.outcome,
+    results: evaluation.results,
+    hotelCaps: structuredClone(hotelCapsForTrip(trip)),
+  };
 }
 
 /**
@@ -66,6 +119,6 @@ export function otherLegsFor(trip: Trip | undefined, kind: "flight" | "hotel", r
 }
 
 /** Policy result attached to a search option. */
-export function evaluateOfferForTrip(item: PolicyItem, others: readonly BookingLeg[], ctx: PolicyContext) {
-  return evaluateOption(item, others.map(itemFromLeg), ctx);
+export function evaluateOfferForTrip(item: PolicyItem, others: readonly BookingLeg[], ctx: PolicyContext, trip?: Trip) {
+  return evaluateOption(item, others.map((leg) => itemFromLeg(leg, trip)), ctx);
 }
