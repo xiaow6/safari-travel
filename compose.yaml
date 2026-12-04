@@ -1,5 +1,6 @@
 # Local one-command start:  docker compose up --build
-# Then open http://127.0.0.1:3000 . Data lives in the named volume safiri-data.
+# Then open http://127.0.0.1:3000 . Data lives in the named volume safiri-data,
+# receipt documents in safiri-receipts.
 # This is not a production deployment; read docs/DEPLOY.zh-CN.md first.
 #
 # Optional profiles (the default start above is unchanged by them):
@@ -42,6 +43,8 @@ services:
       SAFIRI_PUBLIC_URL: ${SAFIRI_PUBLIC_URL:-}
     volumes:
       - safiri-data:/data
+      # Receipt documents live outside the data file: back up both.
+      - safiri-receipts:/receipts
 
   # Development mailbox: catches every message, delivers nothing outward.
   mailpit:
@@ -99,6 +102,9 @@ services:
       # The image's default JSON file must be blanked: both set is refused.
       SAFIRI_DATA_FILE: ""
       DATABASE_URL: postgres://safiri:${POSTGRES_PASSWORD:-}@db:5432/safiri
+    volumes:
+      # Receipt documents are files, not database rows: back up this volume with the database.
+      - safiri-pg-receipts:/receipts
     depends_on:
       db: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
@@ -106,4 +112,6 @@ services:
 
 volumes:
   safiri-data:
+  safiri-receipts:
   safiri-pg:
+  safiri-pg-receipts:

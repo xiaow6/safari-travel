@@ -37,10 +37,13 @@ ENV NODE_ENV=production \
     PORT=3000 \
     SAFIRI_AI_MODE=demo \
     SAFIRI_AUTH_MODE=required \
-    SAFIRI_DATA_FILE=/data/safiri.json
+    SAFIRI_DATA_FILE=/data/safiri.json \
+    SAFIRI_RECEIPT_FILE_DIR=/receipts
 
-# Data directory for the single JSON store; mount a volume here.
-RUN mkdir -p /data && chown node:node /data && chmod 700 /data
+# /data: the JSON store (unused with DATABASE_URL). /receipts: receipt
+# documents (photos, PDFs), which are never in the JSON file or the database.
+# Mount a volume on each; an empty named volume takes this owner and mode.
+RUN mkdir -p /data /receipts && chown node:node /data /receipts && chmod 700 /data /receipts
 
 COPY --from=builder --chown=node:node /app/.next/standalone ./
 COPY --from=builder --chown=node:node /app/.next/static ./.next/static
