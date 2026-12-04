@@ -16,7 +16,7 @@ import { EXPENSE_RULES, RULES_VERSION } from "./rules";
 import type { ExpenseReceipt, InvoiceDetails, ReceiptReview, RuleContext, RuleHit, RuleSetting, SuggestedAction } from "./types";
 
 /** Same as syncExpenseTotal in lib/pipeline/demo.ts: personal receipts are excluded. */
-function syncExpenseTotal(trip: Trip) {
+export function syncExpenseTotal(trip: Trip) {
   trip.totalZar = db.state.receipts
     .filter((receipt) => receipt.tripId === trip.id && receipt.resolution !== "personal")
     .reduce((sum, receipt) => sum + receipt.amountZar, 0);
@@ -70,7 +70,7 @@ function addVatClaim(trip: Trip, receipt: Receipt) {
   });
 }
 
-const dropVatClaim = (receipt: Receipt) => {
+export const dropVatClaim = (receipt: Receipt) => {
   db.state.vatInvoices = db.state.vatInvoices.filter((invoice) => invoice.receiptId !== receipt.id);
 };
 

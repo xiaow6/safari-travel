@@ -13,3 +13,10 @@ export const canDecideClaim = (user: User, trip: Trip) => reviewer(user) && user
 /** For a non-reviewer, canOperateTrip means owner or on-behalf delegate. */
 export const canRespondToClaim = (user: User, trip: Trip) =>
   user.id === trip.ownerId || (!reviewer(user) && canOperateTrip(user, trip));
+
+/**
+ * Add, edit or remove receipts on a claim: its owner or delegate, or finance
+ * or an administrator of the same organisation (canOperateTrip on an expense
+ * claim). Whether the claim is still open is checked separately.
+ */
+export const canEnterReceipts = (user: User, trip: Trip) => trip.pipeline === "expense" && canOperateTrip(user, trip);

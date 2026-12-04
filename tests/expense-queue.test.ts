@@ -254,7 +254,7 @@ describe("expense queue permissions", () => {
     const trip = await startExpenseClaim();
     const spar = receiptOf(trip, "Spar groceries (snacks)");
     assert.equal((await api.review("USR-sipho", { receiptId: spar.id, action: "approve" })).status, 403);
-    assert.equal((await api.review("USR-tshabalala", { receiptId: spar.id, action: "approve" })).status, 403, "an approver is not finance");
+    assert.equal((await api.review("USR-tshabalala", { receiptId: spar.id, action: "approve" })).status, 404, "the owner's manager cannot even see the claim's receipts");
     await api.review("USR-finance", { receiptId: spar.id, action: "request-info", message: "What was this?" });
     assert.equal((await api.respond("USR-finance", { receiptId: spar.id, message: "Snacks." })).status, 403);
     assert.equal((await api.respond(OTHER_USER, { receiptId: spar.id, message: "Snacks." })).status, 404);
