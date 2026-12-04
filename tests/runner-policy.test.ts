@@ -18,6 +18,7 @@ let password: typeof import("../lib/auth/password");
 let limiter: typeof import("../lib/auth/rate-limit");
 let loginRoute: typeof import("../app/api/auth/login/route");
 let capsRoute: typeof import("../app/api/admin/hotel-caps/route");
+let startRoute: typeof import("../app/api/trips/start/route");
 
 const originalFetch = globalThis.fetch;
 let networkCalls = 0;
@@ -42,6 +43,7 @@ before(async () => {
   limiter = await import("../lib/auth/rate-limit");
   loginRoute = await import("../app/api/auth/login/route");
   capsRoute = await import("../app/api/admin/hotel-caps/route");
+  startRoute = await import("../app/api/trips/start/route");
 });
 
 beforeEach(async () => {
@@ -154,6 +156,45 @@ describe("justification gate in the runner", () => {
     assert.ok(trip.bookings.length > 0);
     assert.equal(policy.evaluateTripPolicy(trip)?.outcome, "over", "five travellers exceed the Tier 3 trip cap");
     assert.equal(trip.stage, "plan");
+  });
+});
+
+describe("built-in demonstrations run by clicks alone", () => {
+  /** The body the Hub and the home shortcuts send for a scenario tile. */
+  const hubBody = (id: string, withActor: boolean) => {
+    const f = fixture(id);
+    return { prompt: f.seedPrompt, ...(withActor ? { actorId: f.seedActorId } : {}), pipeline: f.pipeline, tripSeed: f.seedTrip };
+  };
+  const startVia = async (body: unknown, cookie?: string) => {
+    const response = await startRoute.POST(new Request("http://safiri.test/api/trips/start", {
+      method: "POST", headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body),
+    }));
+    const json = await response.json() as { trip: Trip; error?: string };
+    assert.equal(response.status, 200, json.error);
+    return json.trip;
+  };
+
+  it("no scenario stops at plan waiting for a reason (demo mode, Hub and example prompt)", async () => {
+    for (const scenario of scenarios) {
+      const trip = await startVia(hubBody(scenario.id, true));
+      assert.equal(trip.submissionHold, undefined, scenario.id);
+      assert.notEqual(trip.stage, "plan", `${scenario.id} must not wait at plan`);
+      if (scenario.pipeline === "booking") assert.equal(policy.submissionNeedsJustification(trip), false, scenario.id);
+    }
+    // "Use example" puts the guided scenario's prompt in the box; the Hub then sends the fixture.
+    const guided = scenarios.find((s) => s.id === "03")!;
+    assert.equal((await startVia(hubBody(guided.id, true))).totalZar, 29_860);
+  });
+
+  it("signed in, the employee's tiles also run past plan", async () => {
+    process.env.SAFIRI_AUTH_MODE = "required";
+    const cookie = await login("USR-sipho");
+    // 04 is booked by an assistant and 06 is demo-only; both are covered in demo mode above.
+    for (const id of ["01", "02", "03", "05"]) {
+      const trip = await startVia(hubBody(id, false), cookie);
+      assert.equal(trip.submissionHold, undefined, id);
+      assert.notEqual(trip.stage, "plan", id);
+    }
   });
 });
 

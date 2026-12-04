@@ -29,7 +29,7 @@ import { getAuthMode } from "../server/config";
 import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
 import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
 import { sampleExpenseReceipts, scenarioForSeedCart } from "./scenarios";
-import { assertSubmissionJustified, cleanJustification, evaluateTripPolicy, recordJustification, recordPolicyAtSubmission, submissionNeedsJustification } from "../policy";
+import { assertSubmissionJustified, cleanJustification, evaluateTripPolicy, holdForJustification, recordJustification, recordPolicyAtSubmission, submissionNeedsJustification } from "../policy";
 import { personas, safiriDslPrimer } from "../agents/prompts";
 import { parseDSL, type DSLNode } from "../parser/dsl";
 import {
@@ -430,7 +430,7 @@ export async function startTrip(
     // a manual "Confirm and submit" click. The Approve-stage AI runs as part
     // of advanceTrip, producing the routing + justification. An out-of-policy
     // cart without a reason stays at PLAN for the traveller to explain.
-    if (pipeline === "booking" && trip.stage === "plan" && trip.bookings.length > 0 && !submissionNeedsJustification(trip)) {
+    if (pipeline === "booking" && trip.stage === "plan" && trip.bookings.length > 0 && !holdForJustification(trip)) {
       try {
         await advanceTrip(trip.id, "confirm-plan", {
           actorId: initiator.id,
@@ -561,6 +561,7 @@ export async function clarifyTrip(
   // and with it any policy reason given for that quote.
   trip.bookings = [];
   delete trip.policyJustification;
+  delete trip.submissionHold;
   trip.totalZar = 0;
   trip.approvedCapZar = undefined;
   trip.brief = {
@@ -593,7 +594,7 @@ export async function clarifyTrip(
   // Auto-cascade past PLAN → APPROVE: AI has the cart picked, run the
   // approval-stage analysis so the human opens a pre-prepared decision.
   // An out-of-policy cart without a reason stays at PLAN for the traveller.
-  if (trip.pipeline !== "expense" && trip.stage === "plan" && trip.bookings.length > 0 && !submissionNeedsJustification(trip)) {
+  if (trip.pipeline !== "expense" && trip.stage === "plan" && trip.bookings.length > 0 && !holdForJustification(trip)) {
     try {
       await advanceTrip(trip.id, "confirm-plan", {
         actorId: trip.ownerId,
@@ -721,6 +722,7 @@ export async function advanceTrip(
     const { evaluation, justification } = assertSubmissionJustified(trip, opts.justification ?? opts.args?.justification);
     if (justification) recordJustification(trip, justification, actorId, evaluation);
     recordPolicyAtSubmission(trip);
+    delete trip.submissionHold;
   }
   // The approval route and approvers are decided at submission, from the cart
   // and the organisation's settings as they are now.

@@ -8,7 +8,7 @@
  * The runner checks it at plan → approval (advanceTrip, confirm-plan).
  */
 import { appendAudit } from "../db/store";
-import type { PolicyJustification, Trip } from "../db/schema";
+import type { PolicyJustification, SubmissionHold, Trip } from "../db/schema";
 import type { PolicyEvaluation, PolicyRuleId } from "./rules";
 import { evaluateTripPolicy } from "./trip";
 
@@ -86,4 +86,26 @@ export function recordJustification(trip: Trip, text: string, actorId: string, e
     payload: { text, outcome: record.outcome, ruleIds: record.ruleIds, round: record.round },
   });
   return record;
+}
+
+/**
+ * Mark a planned trip as waiting for the traveller's reason (the runner did
+ * not submit it). Returns false, and clears any old hold, when none is needed.
+ */
+export function holdForJustification(trip: Trip): boolean {
+  if (!submissionNeedsJustification(trip)) {
+    delete trip.submissionHold;
+    return false;
+  }
+  const evaluation = evaluateTripPolicy(trip)!;
+  const hold: SubmissionHold = {
+    code: "policy_justification_required",
+    minChars: MIN_JUSTIFICATION_CHARS,
+    outcome: evaluation.outcome,
+    ruleIds: exceptionIds(evaluation),
+    results: evaluation.results,
+    at: new Date().toISOString(),
+  };
+  trip.submissionHold = hold;
+  return true;
 }

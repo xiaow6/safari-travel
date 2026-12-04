@@ -328,6 +328,12 @@ export interface Trip {
   issuedOffers?: IssuedOffer[];
   /** Policy result and hotel caps recorded when the trip was submitted for approval. */
   policyAtSubmission?: PolicySubmissionRecord;
+  /**
+   * Set while a planned trip waits at PLAN because its cart is outside policy
+   * and no reason was given; cleared when it is submitted or re-planned. The
+   * UI asks for a reason and sends it with confirm-plan.
+   */
+  submissionHold?: SubmissionHold;
   createdAt: string;
   updatedAt: string;
 }
@@ -343,6 +349,17 @@ export interface PolicyJustification {
   ruleIds: PolicyRuleId[];
   /** Approval round it was given in. */
   round: number;
+}
+
+export interface SubmissionHold {
+  code: "policy_justification_required";
+  /** Minimum reason length after trimming, in characters. */
+  minChars: number;
+  outcome: PolicyOutcome;
+  /** Rules that are not "within". */
+  ruleIds: PolicyRuleId[];
+  results: PolicyRuleResult[];
+  at: string;
 }
 
 export interface IssuedOffer {

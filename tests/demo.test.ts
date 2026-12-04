@@ -227,8 +227,10 @@ describe("Offline demo product flow", () => {
   });
 
   it("keeps origin, destination, dates and group size from an unseeded travel request", async () => {
+    // Five travellers exceed the Tier 3 trip cap, so the request carries a reason.
     const trip = await tripResponse(await startRoute.POST(request({
       prompt: "Book a trip from Johannesburg to Cape Town for 5 travellers from 2030-09-17 to 2030-09-19 for the FSCA review.",
+      justification: "Whole review team must attend the FSCA session in person.",
     })));
     assert.equal(trip.origin, "Johannesburg");
     assert.equal(trip.destination, "Cape Town");
@@ -242,6 +244,23 @@ describe("Offline demo product flow", () => {
     assert.ok(trip.bookings.some((b) => b.kind === "hotel"), "multi-day trip includes a hotel");
     assert.equal(trip.paymentRecord, undefined, "human approval is a hard stop");
     assertStageOutputs(trip);
+  });
+
+  it("the same over-policy request without a reason stays at plan, marked for the traveller's reason", async () => {
+    const trip = await tripResponse(await startRoute.POST(request({
+      prompt: "Book a trip from Johannesburg to Cape Town for 5 travellers from 2030-09-17 to 2030-09-19 for the FSCA review.",
+    })));
+    assert.equal(trip.stage, "plan");
+    assert.ok(trip.bookings.length > 0, "the plan is prepared");
+    assert.equal(trip.submissionHold?.code, "policy_justification_required");
+    assert.equal(trip.submissionHold?.minChars, 10);
+    assert.ok(trip.submissionHold?.ruleIds.includes("R02-tier-cap"));
+    assert.equal(trip.approvals.length, 0);
+    assertNotBooked(trip);
+    await rejectAdvance(trip, { opKey: "confirm-plan", actorId: trip.ownerId }, 422);
+    const submitted = await tripResponse(await advanceRoute.POST(request({ opKey: "confirm-plan", actorId: trip.ownerId, justification: "Whole review team must attend the FSCA session in person." }), params(trip.id)));
+    assert.equal(submitted.stage, "approve");
+    assert.equal(submitted.submissionHold, undefined);
   });
 
   it("asks for an unknown departure city and keeps the destination after a Chinese reply", async () => {
@@ -417,6 +436,7 @@ describe("Offline demo product flow", () => {
       else flight.metadata = { ...flight.metadata, class: "biz", cabin: "biz" };
       const trip = await tripResponse(await startRoute.POST(request({
         prompt: fixture.seedPrompt, actorId: fixture.seedActorId, pipeline: "booking", tripSeed,
+        justification: "Board presentation in Durban; overnight preparation on the flight.",
       })));
       assert.equal(trip.approvalWorkflow?.kind, "single", `${reason} failure requires a manager`);
       assert.equal(trip.stage, "approve");
@@ -424,6 +444,21 @@ describe("Offline demo product flow", () => {
       assertNotBooked(trip);
       await rejectAdvance(trip, { opKey: "confirm-booking", actorId: trip.ownerId }, 409);
     }
+  });
+
+  it("a business-class self-service request without a reason stays at plan, marked for the traveller's reason", async () => {
+    const fixture = scenarios.find((item) => item.id === "01")!;
+    const tripSeed = structuredClone(fixture.seedTrip) as Partial<Trip>;
+    const flight = tripSeed.bookings!.find((booking) => booking.kind === "flight")!;
+    flight.metadata = { ...flight.metadata, class: "biz", cabin: "biz" };
+    const trip = await tripResponse(await startRoute.POST(request({
+      prompt: fixture.seedPrompt, actorId: fixture.seedActorId, pipeline: "booking", tripSeed,
+    })));
+    assert.equal(trip.stage, "plan");
+    assert.equal(trip.submissionHold?.code, "policy_justification_required");
+    assert.deepEqual(trip.submissionHold?.ruleIds, ["R03-class"]);
+    assert.equal(trip.approvals.some((decision) => decision.stepId === "policy-auto"), false);
+    assertNotBooked(trip);
   });
 
   it("a price increase after the automatic policy check requires manager review before booking", async () => {

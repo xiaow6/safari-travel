@@ -241,7 +241,7 @@ describe("out-of-policy justification", () => {
   });
 
   it("a reason given at creation is stored and audited", async () => {
-    const trip = await startScenario("03", undefined, { justification: "Partner contract signing in Lagos." });
+    const trip = await startScenario("02", undefined, { justification: "Partner contract signing in Lagos." });
     assert.equal(policy.justificationOf(tripOf(trip.id))?.text, "Partner contract signing in Lagos.");
     assert.ok(store.db.state.auditLog.some((entry) => entry.action === "policy:justification" && entry.subjectId === trip.id));
   });
