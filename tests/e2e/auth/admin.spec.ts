@@ -40,6 +40,9 @@ test("admin creates a person, issues a setup link; the person sets a password, s
     await expect(newcomer.getByTestId("signed-in-user")).toContainText(`${user.firstName} ${user.lastName}`);
     expect((await newcomer.request.get("/api/auth/me")).status()).toBe(200);
 
+    // Once deactivated, anything the person's open page fetches on its own is
+    // refused; that 401 in their console is the behaviour under test.
+    allowResourceError(/^\/api\//, 401);
     const deactivated = await page.request.post(`/api/admin/users/${user.id}/deactivate`, { data: {} });
     expect(deactivated.status()).toBe(200);
     expect((await deactivated.json()).user.status).toBe("deactivated");
