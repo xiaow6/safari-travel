@@ -1,10 +1,18 @@
 /**
  * PUT /api/trips/{id}/cart
- * Body: { kind: "flight" | "hotel" | "ground", booking: Partial<BookingLeg> }
+ * Body: { kind: "flight" | "hotel" | "ground", booking: Partial<BookingLeg> & { offerId? } }
  *
- * Upserts a cart leg of the given kind (user picked a different fare/hotel, or
- * we're simulating a price surge). Replaces the first existing leg of that kind
- * or appends one, recomputes trip.totalZar, and returns the updated Trip.
+ * Required sign-in mode: `booking.offerId` must name an unexpired offer the
+ * server issued for this trip (search_flights / search_hotels, or
+ * /api/inventory/* with ?tripId=). Amount, supplier, schedule and VAT come from
+ * that offer; any amount, vendor or metadata in the body is ignored. An offer
+ * that was not issued, is unknown or has expired → 409 with `code` and a
+ * prompt to search again. The offer replaces the flight on the same route (or
+ * the hotel); otherwise it is added.
+ *
+ * Demo mode (DEMO ONLY): the leg is taken from the body as before, so the
+ * guided scenarios and the "simulate price rise" control keep working. The
+ * leg is marked source "demo" and carries no offerId.
  *
  * GET returns the current cart legs.
  */
@@ -14,8 +22,10 @@ import { requireActor, tripAccessDenied } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import { appendAudit } from "@/lib/db/store";
 import { vatForBookingLeg } from "@/lib/tax/vat";
-import type { BookingLeg } from "@/lib/db/schema";
+import type { BookingLeg, Trip } from "@/lib/db/schema";
 import { assertCartEditable } from "@/lib/pipeline/approval";
+import { resolveIssuedOffer } from "@/lib/providers/issued";
+import { legFromOffer } from "@/lib/providers/offer-legs";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -46,6 +56,8 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
   if (!body?.kind || !body.booking) {
     return json({ error: "kind and booking required" }, 400);
   }
+  if (actor.required) return putServerOffer(id, body.kind, body.booking.offerId, actor.user.id);
+  // DEMO ONLY: client-described leg (guided scenarios, simulated price rise).
   try {
     const trip = await db.tx(() => {
       const t = db.state.trips.find((x) => x.id === id);
@@ -76,7 +88,7 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
       t.updatedAt = new Date().toISOString();
       appendAudit({
         orgId: t.orgId,
-        actorId: actor.required ? actor.user.id : t.ownerId,
+        actorId: t.ownerId,
         actorKind: "human",
         action: "cart:upsert-leg",
         subjectKind: "trip",
@@ -89,6 +101,52 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
   } catch (e) {
     const message = (e as Error).message;
     return json({ error: message }, /not allowed/.test(message) ? 409 : /invalid/.test(message) ? 400 : /not found/.test(message) ? 404 : 500);
+  }
+}
+
+/** Required mode: the leg is the server's quote for an issued, unexpired offer. */
+async function putServerOffer(tripId: string, kind: BookingLeg["kind"], offerId: unknown, actorId: string) {
+  if (kind !== "flight" && kind !== "hotel") {
+    return json({ error: `${kind} legs have no server offers and cannot be changed here.`, code: "offer_not_quotable" }, 409);
+  }
+  if (typeof offerId !== "string" || !offerId) {
+    return json({ error: "booking.offerId is required: choose an offer from flight or hotel search.", code: "offer_id_required" }, 400);
+  }
+  try {
+    const result = await db.tx(async (): Promise<{ trip: Trip } | { conflict: { code: string; message: string } }> => {
+      const t = db.state.trips.find((x) => x.id === tripId);
+      if (!t) throw new Error("trip not found");
+      assertCartEditable(t);
+      const check = await resolveIssuedOffer(t, offerId);
+      if (!check.ok) return { conflict: check };
+      if (check.found.kind !== kind) {
+        return { conflict: { code: "offer_kind_mismatch", message: `Offer ${offerId} is a ${check.found.kind} offer, not a ${kind}. Search again and choose a ${kind}.` } };
+      }
+      const leg = legFromOffer(check.found, { origin: t.origin, destination: t.destination });
+      const index = kind === "hotel"
+        ? t.bookings.findIndex((b) => b.kind === "hotel")
+        : t.bookings.findIndex((b) => b.kind === "flight" && b.metadata.from === leg.metadata.from && b.metadata.to === leg.metadata.to);
+      const prev = index >= 0 ? t.bookings[index] : undefined;
+      if (index >= 0) t.bookings[index] = leg;
+      else t.bookings.push(leg);
+      t.totalZar = t.bookings.reduce((s, b) => s + b.amountZar, 0);
+      t.updatedAt = new Date().toISOString();
+      appendAudit({
+        orgId: t.orgId,
+        actorId,
+        actorKind: "human",
+        action: "cart:upsert-leg",
+        subjectKind: "trip",
+        subjectId: t.id,
+        payload: { kind, offerId, quoteExpiresAt: leg.quoteExpiresAt, amountZar: leg.amountZar, replacedOfferId: prev?.offerId ?? null, newTotalZar: t.totalZar },
+      });
+      return { trip: t };
+    });
+    if ("conflict" in result) return json({ error: result.conflict.message, code: result.conflict.code }, 409);
+    return json({ trip: result.trip });
+  } catch (e) {
+    const message = (e as Error).message;
+    return json({ error: message }, /not allowed/.test(message) ? 409 : /not found/.test(message) ? 404 : 500);
   }
 }
 

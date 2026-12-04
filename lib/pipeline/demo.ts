@@ -6,6 +6,7 @@ import { getDemoNow } from "../server/config";
 import { needsReservation } from "../providers/fulfilment";
 import { businessNowMs } from "../travel/time";
 import { approvalKind } from "./approval";
+import { justificationOf } from "../policy/justification";
 import type { AiToolCall, Trip } from "../db/schema";
 import type { BriefParseResult, BriefTurn, ParsedBrief } from "./runner";
 import type { StageSpec } from "./stages";
@@ -239,8 +240,14 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
     await invoke("lookup_cost_centre", { id: trip.costCentreId });
     const policy = await invoke("evaluate_policy", { travellerId: trip.ownerId, costCentreId: trip.costCentreId, totalZar: trip.totalZar, paxCount: trip.travellerIds.length, cabin: trip.bookings.find((b) => b.kind === "flight")?.metadata.class ?? "eco" });
     await invoke("route_approval", { flowId: policy.routeFlowId, travellerId: trip.ownerId });
-    const exceptions = (policy.rules as RecordValue[]).filter((r) => r.verdict !== "pass").map((r) => r.reason);
-    const verdict = exceptions.length ? `${say("Policy exceptions", "政策例外")}: ${exceptions.map(esc).join("; ")}.` : say("The estimate is within the configured budget and tier limits.", "预计费用在当前成本中心预算和员工等级上限内。");
+    // Per-rule results from lib/policy (same rules as the search options), then the traveller's reason.
+    const exceptions = ((policy.results ?? []) as RecordValue[]).filter((r) => r.outcome !== "within")
+      .map((r) => `${esc(r.ruleId)} ${r.outcome === "over" ? say("over", "超出") : say("needs approval", "需审批")}${typeof r.overByZar === "number" ? `${say(" by", "")} R ${Math.round(r.overByZar).toLocaleString("en-ZA")}` : ""}: ${esc(r.message)}`);
+    const reason = justificationOf(trip);
+    const justification = !exceptions.length ? "" : reason
+      ? ` ${say("Traveller's justification", "出差人超标理由")}: “${esc(reason.text)}”.`
+      : ` ${say("No justification was recorded.", "未填写超标理由。")}`;
+    const verdict = exceptions.length ? `${say("Policy exceptions", "政策例外")}: ${exceptions.join("; ")}.${justification}` : say("The estimate is within the configured budget and tier limits.", "预计费用在当前成本中心预算和员工等级上限内。");
     narrative = `${trip.dynamicReapprovalDeltaZar ? say("The price changed and needs approval again. ", "价格变动，需要重新审批。") : ""}${verdict} ${say("Review", "请审核")} ${total}. ${say("Your approval is required before the simulated booking is confirmed.", "确认演示预订前，需要你作出审批决定。")}`;
     if (approvalKind(trip) === "dual") narrative += say(" Department approval sends this to the CFO; it does not reserve flights or make a payment.", " 部门批准后还需 CFO 审批；本次操作不会预订或付款。");
   } else if (stage.key === "search") {

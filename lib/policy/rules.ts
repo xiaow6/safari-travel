@@ -1,0 +1,147 @@
+/**
+ * Travel policy rules as pure functions.
+ *
+ * One rule set serves three callers, so what a search option shows is what
+ * submission decides:
+ *   - each flight / hotel option returned by search (evaluateOption),
+ *   - the whole cart at submission and in the evaluate_policy tool (evaluateCart),
+ *   - the justification check (lib/policy/justification.ts).
+ *
+ * Item rules look at one flight or hotel; trip rules look at the cart total.
+ * An option is judged on the cart it would produce: the trip's other legs
+ * plus this option.
+ *
+ * Outcomes: "within" (符合), "over" (超出: a money limit is exceeded, with the
+ * amount), "approval-required" (需审批: allowed only with approval, no amount).
+ */
+
+export type PolicyOutcome = "within" | "over" | "approval-required";
+
+export type PolicyRuleId = "R01-budget" | "R02-tier-cap" | "R03-class" | "R04-bee" | "R06-hotel-band";
+
+export interface PolicyRuleResult {
+  ruleId: PolicyRuleId;
+  outcome: PolicyOutcome;
+  /** ZAR above the limit when outcome is "over"; otherwise null. */
+  overByZar: number | null;
+  /** Readable explanation for travellers and approvers. */
+  message: string;
+  /** Cart position the result is about (item rules only). */
+  itemIndex?: number;
+}
+
+export interface PolicyEvaluation {
+  /** Worst outcome across results. */
+  outcome: PolicyOutcome;
+  results: PolicyRuleResult[];
+}
+
+/** A flight or hotel as the rules see it. Other kinds count towards totals only. */
+export interface PolicyItem {
+  kind: string;
+  vendor: string;
+  amountZar: number;
+  /** Flights: cabin class. */
+  cabin?: string;
+  /** Flights: longest sector, minutes. */
+  durationMinutes?: number;
+  /** Supplier B-BBEE level, when rated. */
+  bbeeLevel?: number;
+  /** Hotels: inside the configured hotel band. Unknown counts as inside. */
+  withinHotelBand?: boolean;
+}
+
+export interface PolicyContext {
+  travellerTier: number;
+  /** Cost-centre budget still available; undefined when the cost centre is unknown. */
+  budgetRemainingZar?: number;
+}
+
+/** Trip total limits by employee tier (moved from the evaluate_policy tool). */
+export const TIER_CAP_ZAR: Readonly<Record<number, number>> = { 1: 12_000, 2: 18_000, 3: 35_000, 4: 100_000, 5: Infinity };
+
+/** B-BBEE levels treated as preferred suppliers. */
+export const PREFERRED_BBEE_MAX_LEVEL = 2;
+
+const rank: Record<PolicyOutcome, number> = { within: 0, "approval-required": 1, over: 2 };
+const zar = (n: number) => `R ${Math.round(n).toLocaleString("en-ZA")}`;
+
+export function worstOutcome(outcomes: Iterable<PolicyOutcome>): PolicyOutcome {
+  let worst: PolicyOutcome = "within";
+  for (const o of outcomes) if (rank[o] > rank[worst]) worst = o;
+  return worst;
+}
+
+function cabinAllowed(cabin: string, tier: number, sectorMinutes: number): boolean {
+  return cabin === "eco" ||
+    (cabin === "premium-eco" && tier >= 2 && sectorMinutes >= 120) ||
+    (cabin === "biz" && tier >= 3 && sectorMinutes >= 240);
+}
+
+/** Rules that judge one flight or hotel. */
+export function evaluateItem(item: PolicyItem, ctx: PolicyContext, itemIndex?: number): PolicyRuleResult[] {
+  const at = itemIndex === undefined ? {} : { itemIndex };
+  const results: PolicyRuleResult[] = [];
+  if (item.kind === "flight") {
+    const cabin = item.cabin ?? "eco";
+    const sector = item.durationMinutes ?? 0;
+    results.push(cabinAllowed(cabin, ctx.travellerTier, sector)
+      ? { ruleId: "R03-class", outcome: "within", overByZar: null, message: `${cabinName(cabin)} is allowed for Tier ${ctx.travellerTier} on this sector.`, ...at }
+      : { ruleId: "R03-class", outcome: "approval-required", overByZar: null, message: `${cabinName(cabin)} is not allowed for Tier ${ctx.travellerTier} on a ${sector}-minute sector without approval.`, ...at });
+  }
+  if (item.kind === "flight" || item.kind === "hotel") {
+    const level = item.bbeeLevel;
+    results.push(level === undefined
+      ? { ruleId: "R04-bee", outcome: "within", overByZar: null, message: `${item.vendor} has no B-BBEE rating on file; no preference applied.`, ...at }
+      : level <= PREFERRED_BBEE_MAX_LEVEL
+        ? { ruleId: "R04-bee", outcome: "within", overByZar: null, message: `${item.vendor} is a preferred B-BBEE Level ${level} supplier.`, ...at }
+        : { ruleId: "R04-bee", outcome: "approval-required", overByZar: null, message: `${item.vendor} is B-BBEE Level ${level}; Level 1–${PREFERRED_BBEE_MAX_LEVEL} suppliers are preferred.`, ...at });
+  }
+  if (item.kind === "hotel") {
+    results.push(item.withinHotelBand === false
+      ? { ruleId: "R06-hotel-band", outcome: "approval-required", overByZar: null, message: `${item.vendor} is above the hotel band for this traveller.`, ...at }
+      : { ruleId: "R06-hotel-band", outcome: "within", overByZar: null, message: `${item.vendor} is within the hotel band.`, ...at });
+  }
+  return results;
+}
+
+/** Rules that judge the cart total. */
+export function evaluateTotal(totalZar: number, ctx: PolicyContext): PolicyRuleResult[] {
+  const cap = TIER_CAP_ZAR[ctx.travellerTier] ?? 0;
+  const results: PolicyRuleResult[] = [];
+  if (ctx.budgetRemainingZar === undefined) {
+    results.push({ ruleId: "R01-budget", outcome: "approval-required", overByZar: null, message: "The cost centre is unknown, so its budget cannot be checked." });
+  } else if (totalZar > ctx.budgetRemainingZar) {
+    results.push({ ruleId: "R01-budget", outcome: "over", overByZar: totalZar - ctx.budgetRemainingZar, message: `${zar(totalZar)} exceeds the cost centre's remaining budget of ${zar(ctx.budgetRemainingZar)}.` });
+  } else {
+    results.push({ ruleId: "R01-budget", outcome: "within", overByZar: null, message: "Within the cost centre's remaining budget." });
+  }
+  results.push(totalZar > cap
+    ? { ruleId: "R02-tier-cap", outcome: "over", overByZar: totalZar - cap, message: `${zar(totalZar)} is over the Tier ${ctx.travellerTier} trip cap of ${zar(cap)}.` }
+    : { ruleId: "R02-tier-cap", outcome: "within", overByZar: null, message: cap === Infinity ? `Tier ${ctx.travellerTier} has no trip cap.` : `Within the Tier ${ctx.travellerTier} trip cap of ${zar(cap)}.` });
+  return results;
+}
+
+/** The whole cart: trip rules on the total, then item rules for each item. */
+export function evaluateCart(items: readonly PolicyItem[], ctx: PolicyContext, totalZar = sumAmounts(items)): PolicyEvaluation {
+  const results = [...evaluateTotal(totalZar, ctx), ...items.flatMap((item, index) => evaluateItem(item, ctx, index))];
+  return { outcome: worstOutcome(results.map((r) => r.outcome)), results };
+}
+
+/**
+ * One search option, judged on the cart it would produce (`otherItems` plus
+ * this option): its own item rules and the trip rules on the projected total.
+ */
+export function evaluateOption(option: PolicyItem, otherItems: readonly PolicyItem[], ctx: PolicyContext): PolicyEvaluation & { projectedTotalZar: number } {
+  const projectedTotalZar = sumAmounts(otherItems) + option.amountZar;
+  const results = [...evaluateTotal(projectedTotalZar, ctx), ...evaluateItem(option, ctx)];
+  return { outcome: worstOutcome(results.map((r) => r.outcome)), results, projectedTotalZar };
+}
+
+function sumAmounts(items: readonly PolicyItem[]): number {
+  return items.reduce((sum, item) => sum + (Number.isFinite(item.amountZar) ? item.amountZar : 0), 0);
+}
+
+function cabinName(cabin: string): string {
+  return cabin === "biz" ? "Business class" : cabin === "premium-eco" ? "Premium economy" : "Economy";
+}

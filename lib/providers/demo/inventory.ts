@@ -159,12 +159,13 @@ function searchHotelsAt(query: HotelSearchQuery, quotedMs: number): HotelSearchR
 }
 
 /** Re-derive the offer an offerId names, as quoted at the time it encodes. */
-function lookup(offerId: string): OfferLookup | undefined {
+function lookup(offerId: string, nowMs: number): OfferLookup | undefined {
   const parts = offerId.split(".");
   const stamp = parts.at(-1) ?? "";
   if (parts[0] !== "demo" || !/^q\d{8}T\d{2}$/.test(stamp)) return undefined;
   const quotedMs = parseQuoteStamp(stamp.slice(1));
-  if (!Number.isFinite(quotedMs)) return undefined;
+  // A quote time in the future was never issued (it would also never expire).
+  if (!Number.isFinite(quotedMs) || quotedMs > nowMs) return undefined;
   try {
     if (parts[1] === "fl" && parts.length === 9) {
       const [, , from, to, date, cabin, pax] = parts;
@@ -192,7 +193,7 @@ export function createDemoInventoryProvider(options: DemoInventoryProviderOption
     id: "demo",
     async searchFlights(query) { return searchFlightsAt(query, quotedMs()); },
     async searchHotels(query) { return searchHotelsAt(query, quotedMs()); },
-    async getOffer(offerId) { return lookup(offerId); },
+    async getOffer(offerId) { return lookup(offerId, (options.now ?? businessNowMs)()); },
   };
 }
 
