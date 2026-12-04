@@ -2,7 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SECRETS_ENV } from "./tests/e2e/auth/accounts";
+import { ACCOUNTS_ENV, SECRETS_ENV } from "./tests/e2e/auth/accounts";
 import { prepareRequiredModeData } from "./tests/e2e/auth/prepare";
 
 /**
@@ -24,9 +24,12 @@ import { prepareRequiredModeData } from "./tests/e2e/auth/prepare";
  * starts the web servers, so the temporary paths are created there and handed
  * to workers through the environment.
  */
-const PORT = 3101;
+// Fixed ports, never the default 3000. Several worktrees may run this suite at
+// the same time; give each its own pair with SAFIRI_E2E_PORT /
+// SAFIRI_E2E_AUTH_PORT (the servers refuse to share a port).
+const PORT = Number(process.env.SAFIRI_E2E_PORT || 3101);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
-const AUTH_PORT = 3111;
+const AUTH_PORT = Number(process.env.SAFIRI_E2E_AUTH_PORT || 3111);
 const AUTH_BASE_URL = `http://127.0.0.1:${AUTH_PORT}`;
 const DEMO_DATE = "2026-09-15";
 
@@ -35,6 +38,11 @@ if (!process.env.SAFIRI_E2E_DATA_FILE) {
   process.env.SAFIRI_E2E_DATA_FILE = join(dir, "safiri-e2e.json");
 }
 const AUTH_DATA_FILE = prepareRequiredModeData({ SAFIRI_AI_MODE: "demo", SAFIRI_DEMO_DATE: DEMO_DATE, ZHIPU_API_KEY: "" });
+
+// Port 9 (discard) is not served on developer machines or CI runners; a
+// connection there is refused locally without any network traffic.
+const CLOSED_SMTP_PORT = 9;
+export const NOTIFY_ALLOWLIST = (JSON.parse(process.env[ACCOUNTS_ENV]!) as { manager: { email: string } }).manager.email;
 
 const chrome = { ...devices["Desktop Chrome"], channel: "chromium", viewport: { width: 1440, height: 900 } };
 
@@ -117,6 +125,16 @@ export default defineConfig({
       ZHIPU_API_KEY: "",
       // The application never needs the test passwords.
       [SECRETS_ENV]: "",
+      // Mail goes to a closed local port, so delivery fails at once and never
+      // leaves the machine; one attempt per send makes "Failed" immediate.
+      // Only the manager is on the allow-list: everyone else's mail is
+      // "Not sent". Together they give the Notifications page every state.
+      SMTP_URL: `smtp://e2e@127.0.0.1:${CLOSED_SMTP_PORT}`,
+      SMTP_TLS: "none",
+      SMTP_FROM: "Safiri e2e <noreply@safiri.test>",
+      SMTP_PASSWORD: "",
+      SAFIRI_NOTIFY_MAX_ATTEMPTS: "1",
+      SAFIRI_NOTIFY_ALLOWLIST: NOTIFY_ALLOWLIST,
     },
   }],
 });

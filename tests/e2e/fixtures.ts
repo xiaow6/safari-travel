@@ -38,14 +38,38 @@ export function watchConsole(page: Page): ConsoleProblem[] {
   return problems;
 }
 
-export const test = base.extend<{ consoleProblems: ConsoleProblem[] }>({
+/** An HTTP error a test provokes on purpose: request path and status. */
+export type Allowance = { path: RegExp; status: number };
+
+export function resourceStatusOf(problem: ConsoleProblem): number | undefined {
+  const match = /status of (\d{3})/.exec(problem.text);
+  return match ? Number(match[1]) : undefined;
+}
+
+export function isAllowed(problem: ConsoleProblem, allowances: Allowance[]): boolean {
+  if (!problem.url) return false;
+  const status = resourceStatusOf(problem);
+  const path = new URL(problem.url).pathname;
+  return allowances.some((allowance) => allowance.status === status && allowance.path.test(path));
+}
+
+export const test = base.extend<{
+  consoleProblems: ConsoleProblem[];
+  /** Declare an HTTP error this test provokes on purpose (path of the request, status). */
+  allowResourceError: (path: RegExp, status: number) => void;
+  _allowances: Allowance[];
+}>({
+  _allowances: async ({}, use) => { await use([]); },
+  allowResourceError: async ({ _allowances }, use) => {
+    await use((path, status) => { _allowances.push({ path, status }); });
+  },
   // Auto fixture: every test fails if the browser logged an error, an uncaught
   // exception, or any hydration warning (React 19 reports those as errors, but
   // a warning-level mismatch message is caught as well).
-  consoleProblems: [async ({ page }, use) => {
+  consoleProblems: [async ({ page, _allowances }, use) => {
     const problems = watchConsole(page);
     await use(problems);
-    expect(problems.filter((problem) => !isKnownDefect(problem)),
+    expect(problems.filter((problem) => !isKnownDefect(problem) && !isAllowed(problem, _allowances)),
       "browser console must stay free of errors and hydration warnings").toEqual([]);
   }, { auto: true }],
 });
@@ -135,4 +159,41 @@ export async function fetchTrip(page: Page, id: string) {
     paymentRecord?: { chargedZar: number };
     bookings: Array<{ kind: string; status?: string; reference?: string }>;
   };
+}
+
+/** The one-screen approval sheet of the trip page. */
+export function approvalSheet(page: Page): Locator {
+  return page.getByTestId("approval-sheet");
+}
+
+/**
+ * Fails unless every locator is fully inside the viewport as the page first
+ * shows it: measured before any click, so nothing has been scrolled into view.
+ */
+export async function expectInFirstScreen(page: Page, parts: Record<string, Locator>) {
+  const viewport = page.viewportSize()!;
+  expect(await page.evaluate(() => [window.scrollX, window.scrollY]), "window not scrolled").toEqual([0, 0]);
+  for (const [name, locator] of Object.entries(parts)) {
+    await expect(locator, name).toBeVisible();
+    const box = (await locator.boundingBox())!;
+    expect(box.y, `${name} top`).toBeGreaterThanOrEqual(0);
+    expect(box.x, `${name} left`).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height, `${name} bottom (viewport ${viewport.height})`).toBeLessThanOrEqual(viewport.height);
+    expect(box.x + box.width, `${name} right (viewport ${viewport.width})`).toBeLessThanOrEqual(viewport.width);
+  }
+}
+
+/** Prompt whose plan is outside policy: five travellers exceed the Tier 3 trip cap once the origin is known. */
+export const OVER_POLICY_PROMPT = "Take 5 of my team to Cape Town from 2030-09-17 to 2030-09-19 for the FSCA review.";
+
+/** Plan the over-policy trip from the Hub box and answer the origin question. Returns the trip id. */
+export async function planOverPolicyTrip(page: Page, hubButton = "AI Hub"): Promise<string> {
+  if (hubButton) await page.getByRole("button", { name: hubButton, exact: true }).click();
+  await page.getByRole("textbox", { name: "Describe your business trip" }).fill(OVER_POLICY_PROMPT);
+  await page.getByRole("button", { name: "Plan my trip" }).click();
+  await expect(page).toHaveURL(/#trip\/TRIP-\d+/);
+  await page.getByRole("textbox", { name: "Your answer…" }).fill("Johannesburg");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(humanPane(page).getByRole("button", { name: "Confirm and submit for approval" })).toBeEnabled();
+  return decodeURIComponent(new URL(page.url()).hash.replace(/^#trip\//, ""));
 }
