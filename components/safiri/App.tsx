@@ -12,6 +12,7 @@ import { ExpenseReviewPage } from "./expense-review";
 import { AdminNotificationsPage } from "./admin-notifications";
 import { AdminExpenseRulesPage } from "./admin-expense-rules";
 import { AdminHotelCapsPage } from "./admin-hotel-caps";
+import { AdminDestinationsPage } from "./admin-destinations";
 import { ReportsPage } from "./reports";
 import { PageHeader } from "./page-chrome";
 import { Icon } from "./atoms";
@@ -25,6 +26,7 @@ import { BudgetConfigView } from "./settings";
 import { OnboardingWizard } from "./onboarding";
 import { OrgInference, PolicyImporter } from "./onboarding-2";
 import { Placeholder } from "./placeholder";
+import { requestRefresh } from "./live-refresh";
 
 const Inner = () => {
   const [nav, setNav] = useState("");
@@ -56,6 +58,8 @@ const Inner = () => {
   };
 
   const navigate = (id: string) => {
+    // Clicking the page you are on reloads its data (lists change as others act).
+    if (id === (nav || (sessionRequired ? "home" : "hub"))) { requestRefresh(); return; }
     window.location.hash = id;
     setOpenTripId(null);
     setNav(id);
@@ -77,6 +81,7 @@ const Inner = () => {
       case "admin-notifications": return <AdminNotificationsPage onOpenTrip={openLiveTrip}/>;
       case "admin-expense-rules": return <AdminExpenseRulesPage/>;
       case "admin-hotel-caps": return <AdminHotelCapsPage/>;
+      case "admin-destinations": return <AdminDestinationsPage/>;
       case "expense-review": return <ExpenseReviewPage onOpenTrip={openLiveTrip}/>;
       case "blueprint":    return <Blueprint/>;
       case "onboarding":

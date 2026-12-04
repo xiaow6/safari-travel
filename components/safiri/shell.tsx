@@ -52,6 +52,7 @@ export const Shell = ({
         { heading: "Policy" },
         { id: "admin-policy", icon: "workflow", label: "Approval policy" },
         { id: "admin-hotel-caps", icon: "hotel", label: "Hotel caps" },
+        { id: "admin-destinations", icon: "globe", label: "Destinations" },
         { id: "admin-expense-rules", icon: "sliders", label: "Expense rules" },
         { heading: "Reports" },
         { id: "reports", icon: "chart", label: "Reports" },

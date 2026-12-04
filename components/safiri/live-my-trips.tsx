@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import type { Trip } from "@/lib/db/schema";
 import { Chip, Icon, Rand } from "./atoms";
 import { isTravellerView } from "./traveller-trip";
+import { useLiveTick } from "./live-refresh";
 import { apiJson } from "./demo-context";
 import { stageLabel, workflowLabel } from "@/lib/travel/workflow-display";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
@@ -35,16 +36,16 @@ export const LiveMyTrips = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id: strin
   const [trips, setTrips] = useState<Trip[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
+  const live = useLiveTick();
 
   useEffect(() => {
     let dead = false;
     setError(null);
-    setTrips(null);
     apiJson<{ trips?: Trip[] }>("/api/trips")
       .then((j) => { if (!dead) setTrips(j.trips ?? []); })
       .catch((e) => { if (!dead) setError(e); });
     return () => { dead = true; };
-  }, [reload]);
+  }, [reload, live]);
 
   return (
     <div className="page">
@@ -60,8 +61,7 @@ export const LiveMyTrips = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id: strin
           {trips && trips.length === 0 && (
             <div className="page-empty">
               <Icon name="plane" size={26} color="var(--text-mute)"/>
-              <strong>No trips yet.</strong>
-              <p>Describe a trip in the AI Hub and Safiri prepares the options and approval. It will appear here.</p>
+              <p data-testid="empty-state">You have no trips yet; describe one in the AI Hub and Safiri prepares the options and the approval.</p>
               {onNavigate && <button type="button" className="btn btn--primary" onClick={() => onNavigate("hub")}><Icon name="arrow" size={13}/> Plan a trip</button>}
             </div>
           )}

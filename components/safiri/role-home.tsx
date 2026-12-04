@@ -14,6 +14,9 @@ import type { ScenarioFixture } from "@/lib/pipeline/scenarios";
 import { Chip, Icon, Rand, RunDot } from "./atoms";
 import { isTravellerView } from "./traveller-trip";
 import { apiJson, useDemoConfig } from "./demo-context";
+import { useLiveTick } from "./live-refresh";
+import { FirstRunChecklist } from "./first-run";
+import { useBusinessCalendar } from "./policy-display";
 import { useAuth, type SessionUser } from "./auth-context";
 import { PageError, PageLoading } from "./page-chrome";
 import { currentReviewer, stageLabel, workflowLabel } from "@/lib/travel/workflow-display";
@@ -57,6 +60,7 @@ export const RoleHome = ({ onNavigate, onOpenTrip }: { onNavigate: (id: string) 
   const [trips, setTrips] = useState<Trip[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
+  const live = useLiveTick();
 
   useEffect(() => {
     let dead = false;
@@ -65,7 +69,7 @@ export const RoleHome = ({ onNavigate, onOpenTrip }: { onNavigate: (id: string) 
       .then((body) => { if (!dead) setTrips(body.trips ?? []); })
       .catch((e) => { if (!dead) setError(e); });
     return () => { dead = true; };
-  }, [reload]);
+  }, [reload, live]);
 
   if (!user) return null;
   const today = mode === "demo" && baseDate ? baseDate : new Date().toISOString().slice(0, 10);
@@ -91,6 +95,7 @@ export const RoleHome = ({ onNavigate, onOpenTrip }: { onNavigate: (id: string) 
 
           {trips && (
             <>
+              <FirstRunChecklist user={user} trips={trips} onNavigate={onNavigate}/>
               {showDecisions && <DecisionsSection trips={decisions} onOpenTrip={onOpenTrip} onNavigate={onNavigate}/>}
               {isFinance && <FinanceSection trips={trips} onOpenTrip={onOpenTrip} onNavigate={onNavigate}/>}
               {isAdmin && <SetupSection onNavigate={onNavigate}/>}
@@ -204,13 +209,14 @@ function TravelSection({ user, trips, today, onOpenTrip, onNavigate }: {
   }
   // Finance's open questions about this person's receipts.
   const [questions, setQuestions] = useState<QueueItem[]>([]);
+  const live = useLiveTick();
   useEffect(() => {
     let dead = false;
     apiJson<Expenses>("/api/expenses")
       .then((body) => { if (!dead) setQuestions((body.queue?.groups.awaitingEmployee ?? []).filter((item) => item.ownerId === user.id)); })
       .catch(() => {});
     return () => { dead = true; };
-  }, [user.id]);
+  }, [user.id, live]);
   const actionable = todos.filter((todo) => todo.tone !== "muted");
   const waiting = todos.filter((todo) => todo.tone === "muted");
 
@@ -338,19 +344,22 @@ function StartTripSection({ onOpenTrip, onNavigate }: { onOpenTrip: (id: string)
 
 function FinanceSection({ trips, onOpenTrip, onNavigate }: { trips: Trip[]; onOpenTrip: (id: string) => void; onNavigate: (id: string) => void }) {
   const [expenses, setExpenses] = useState<Expenses | null>(null);
+  const live = useLiveTick();
+  const { businessMonth } = useBusinessCalendar();
   useEffect(() => {
     let dead = false;
-    apiJson<Expenses>("/api/expenses").then((body) => { if (!dead) setExpenses(body); }).catch(() => { if (!dead) setExpenses({}); });
+    apiJson<Expenses>("/api/expenses").then((body) => { if (!dead) setExpenses(body); }).catch(() => { if (!dead) setExpenses((current) => current ?? {}); });
     return () => { dead = true; };
-  }, []);
+  }, [live]);
 
   const claims = trips.filter((trip) => trip.pipeline === "expense" && trip.status !== "cancelled" && trip.stage !== "cancelled");
   const queue = claims.filter((trip) => trip.stage !== "done").sort((a, b) => stageSince(a) - stageSince(b));
-  // Record times are real clock times, so the month follows the real calendar.
+  // The business month: the demonstration's fixed calendar, else the real one.
+  // In the demonstration every claim finished while it runs counts in that month.
   const now = new Date();
-  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const monthName = now.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
-  const doneThisMonth = claims.filter((trip) => trip.stage === "done" && trip.updatedAt.slice(0, 7) === month);
+  const month = businessMonth ?? `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const monthName = new Date(`${month}-15T12:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+  const doneThisMonth = claims.filter((trip) => trip.stage === "done" && (businessMonth ? true : trip.updatedAt.slice(0, 7) === month));
   // Receipts that matched an expense rule and wait for a finance decision.
   const flagged = expenses?.queue ? expenses.queue.counts.pending : (expenses?.receipts ?? []).filter((receipt) => receipt.status === "flag" && !receipt.resolution).length;
   const askedEmployee = expenses?.queue?.counts.awaitingEmployee ?? 0;
