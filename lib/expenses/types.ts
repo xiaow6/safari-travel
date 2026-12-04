@@ -71,6 +71,10 @@ export interface RuleContext {
   claimReceipts: Receipt[];
   /** Bookings of the trip this claim reconciles, when there is one. */
   sourceBookings: BookingLeg[];
+  /** Travellers on that booking (for per-traveller shares); absent without one. */
+  sourceTravellerCount?: number;
+  /** Allowance lines of the claim (per diem, mileage); claimReceipts holds only receipts. */
+  allowances?: Receipt[];
   /** When the claim was submitted (the demonstration business date in demo mode). */
   submittedAt: Date;
 }
@@ -92,6 +96,8 @@ export interface ExpenseRule {
   /** Legal or policy basis, and anything finance still has to confirm. */
   source: string;
   needsFinanceConfirmation?: string;
+  /** "receipts" (default): skipped for allowance lines. "all": also checks per diem and mileage. */
+  appliesTo?: "receipts" | "all";
   evaluate(receipt: Receipt, ctx: RuleContext, params: Record<string, unknown>): Omit<RuleHit, "ruleId" | "title" | "severity" | "action"> | null;
 }
 
@@ -101,3 +107,29 @@ export function merchantOf(vendor: string): string {
 }
 
 export const randText = (amount: number) => `R ${amount.toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/* ------------------------------------------------------------------ */
+/* Allowances (per diem and mileage): organisation settings and lines   */
+/* ------------------------------------------------------------------ */
+
+/** A daily subsistence rate valid from a date until the next entry. */
+export interface PerDiemRate { effectiveFrom: string; amountZarPerDay: number; note?: string }
+/** A rate per kilometre valid from a date until the next entry. */
+export interface MileageRate { effectiveFrom: string; ratePerKmZar: number; note?: string }
+
+/**
+ * Organisation allowance rates, maintained by an administrator. No rate is
+ * shipped: Safiri does not know the organisation's policy or the current
+ * SARS tables, so these are empty until an administrator enters them.
+ */
+export interface AllowanceSettings {
+  perDiem: { domestic: PerDiemRate[]; international: PerDiemRate[] };
+  mileage: MileageRate[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+/** What an allowance line was computed from (stored on the line). */
+export type AllowanceDetails =
+  | { kind: "per-diem"; region: "domestic" | "international"; days: Array<{ date: string; rateZar: number; effectiveFrom: string }> }
+  | { kind: "mileage"; date: string; distanceKm: number; route: string; vehicle: string; ratePerKmZar: number; effectiveFrom: string };

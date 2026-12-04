@@ -161,11 +161,17 @@ describe("expense exception queue", () => {
     const spar = groups.pending.find((item: any) => item.vendor === "Spar groceries (snacks)");
     assert.equal(spar.suggestedAction, "reject");
     assert.deepEqual(spar.hits.map((hit: any) => hit.ruleId), ["personal-keyword"]);
+    // What is at stake and how long it has waited, in working hours (real clock).
+    assert.equal(spar.amountAtStakeZar, receiptOf(trip, "Spar groceries (snacks)").amountZar);
+    assert.equal(typeof spar.vatAtStakeZar, "number");
+    assert.equal(typeof spar.openedAt, "string");
+    assert.ok(spar.ageWorkingHours >= 0 && spar.ageWorkingHours < 1, String(spar.ageWorkingHours));
+    for (const item of groups.autoApproved) assert.equal(item.ageWorkingHours, null, "no age once passed");
     const uber = groups.pending.find((item: any) => item.vendor === "Uber · office → airport");
     assert.deepEqual(uber.hits.map((hit: any) => hit.ruleId), ["duplicate"]);
     assert.equal(uber.suggestedAction, "request-info");
     for (const item of groups.autoApproved) {
-      assert.match(item.basis, /^Passed automatically: none of the \d+ enabled rules \(expense-rules-v1\) matched\.$/);
+      assert.match(item.basis, /^Passed automatically: none of the \d+ enabled rules \(expense-rules-v2\) matched\.$/);
       assert.deepEqual(item.hits, []);
     }
     // Queued receipts hold no VAT claim until decided.
@@ -310,7 +316,7 @@ describe("expense rule settings", () => {
   it("an administrator reads the catalogue, including items awaiting finance confirmation", async () => {
     const { status, body } = await api.rules(ADMIN);
     assert.equal(status, 200);
-    assert.equal(body.rules.length, 10);
+    assert.equal(body.rules.length, 11);
     assert.ok(body.rules.every((rule: any) => rule.enabled === true && rule.defaults.enabled === true));
     const tax = body.rules.find((rule: any) => rule.id === "tax-invoice");
     assert.ok(tax.needsFinanceConfirmation.length > 0);

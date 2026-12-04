@@ -63,6 +63,9 @@ export async function PATCH(req: Request, { params }: Params) {
     const found = find(ctx, id);
     if (!found) return notFound();
     if (ctx.required && !canEnterReceipts(ctx.user, found.trip)) return forbidden("Only the claim's owner, finance or an administrator can change receipts.");
+    if (found.receipt.allowance) {
+      throw new EntryError("This is an allowance line: remove it and add it again through POST /api/expenses/allowances.", 409, undefined, "allowance_line");
+    }
     const { body, file } = await readEntryRequest(req);
     const extra = unknownField(body, ["removeFile", "actorId"]);
     if (extra) throw new EntryError(`Unknown field: ${extra}.`, 400, extra);
@@ -110,10 +113,10 @@ export async function DELETE(req: Request, { params }: Params) {
     const result = await db.tx(() => {
       const again = find(ctx, id);
       if (!again) throw new EntryError("receipt not found", 404);
-      return { key: removeReceipt(again.trip, again.receipt, actorId), trip: again.trip };
+      return { ...removeReceipt(again.trip, again.receipt, actorId), trip: again.trip };
     });
     if (result.key) await receiptFileStore().delete(result.key).catch(() => undefined);
-    return json({ removed: id, tripTotalZar: result.trip.totalZar });
+    return json({ removed: id, tripTotalZar: result.trip.totalZar, rechecked: result.rechecked });
   } catch (error) {
     const response = entryErrorResponse(error);
     if (response) return response;
