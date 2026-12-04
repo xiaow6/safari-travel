@@ -82,6 +82,7 @@ const ROUTE_FILES = {
   receiptFile: "../app/api/expenses/receipts/[id]/file/route",
   reports: "../app/api/reports/summary/route",
   hotelCaps: "../app/api/admin/hotel-caps/route",
+  destinations: "../app/api/admin/destinations/route",
   audit: "../app/api/audit/route",
   adminUsers: "../app/api/admin/users/route",
   adminUser: "../app/api/admin/users/[id]/route",
@@ -254,6 +255,8 @@ const SIGNED_IN = row(200);
 const TRIP_FULL = (allowed: Expect = 200) => row(404, { owner: allowed, manager: allowed, admin: allowed, traveller: 403 });
 /** Group trip, itinerary view also open to the traveller. */
 const TRIP_VIEW = row(404, { owner: 200, manager: 200, admin: 200, traveller: 200 });
+/** A search that records offers against the trip needs the right to change it: owner or admin. */
+const TRIP_SEARCH = row(404, { owner: 200, admin: 200, manager: 403, traveller: 403 });
 /** Group trip, changes: owner or admin; the approver may read but not operate. */
 const TRIP_OPERATE = row(404, { owner: PASS, admin: PASS, manager: 403, traveller: 403 });
 /** Expense decisions: finance or admin of A, not on their own claim. The booking's approver does not see receipts at all. */
@@ -297,12 +300,12 @@ const CASES: Case[] = [
   { name: "GET /api/trips/{id}/export?format=calendar", call: (c) => routes.export.GET(get(`/api/trips/${T()}/export?format=calendar`, c), params(T())), expect: TRIP_VIEW },
   { name: "GET /api/trips/{id}/cart", call: (c) => routes.cart.GET(get(`/api/trips/${T()}/cart`, c), params(T())), expect: TRIP_FULL() },
   { name: "GET /api/trips/{id}/collect", call: (c) => routes.collect.GET(get(`/api/trips/${T()}/collect`, c), params(T())), expect: TRIP_FULL() },
-  { name: "GET /api/inventory/flights?tripId", call: (c) => routes.flights.GET(get(`/api/inventory/flights?from=JNB&to=CPT&pax=1&tripId=${T()}`, c)), expect: TRIP_FULL() },
-  { name: "GET /api/inventory/hotels?tripId", call: (c) => routes.hotels.GET(get(`/api/inventory/hotels?city=Cape%20Town&nights=2&tripId=${T()}`, c)), expect: TRIP_FULL() },
+  { name: "GET /api/inventory/flights?tripId", call: (c) => routes.flights.GET(get(`/api/inventory/flights?from=JNB&to=CPT&pax=1&tripId=${T()}`, c)), expect: TRIP_SEARCH },
+  { name: "GET /api/inventory/hotels?tripId", call: (c) => routes.hotels.GET(get(`/api/inventory/hotels?city=Cape%20Town&nights=2&tripId=${T()}`, c)), expect: TRIP_SEARCH },
   { name: "PUT /api/trips/{id}/cart", call: (c) => routes.cart.PUT(post(`/api/trips/${T()}/cart`, { kind: "flight", booking: { offerId: "OFR-none" } }, c, "PUT"), params(T())), expect: TRIP_OPERATE },
   { name: "POST /api/trips/{id}/clarify", call: (c) => routes.clarify.POST(post(`/api/trips/${T()}/clarify`, { reply: "Window seats, please" }, c), params(T())),
-    // Past access control; the wrong-stage error is answered as 500 (not an access issue, reported).
-    expect: { ...TRIP_OPERATE, owner: 500, admin: 500 } },
+    // Past access control: the fixture trip is not waiting for an answer.
+    expect: { ...TRIP_OPERATE, owner: 409, admin: 409 } },
   { name: "POST /api/trips/{id}/edit-brief", call: (c) => routes.editBrief.POST(post(`/api/trips/${T()}/edit-brief`, { brief: { purpose: "Client visit" } }, c), params(T())), expect: TRIP_OPERATE },
   { name: "POST /api/trips/{id}/retry-stage", call: (c) => routes.retryStage.POST(post(`/api/trips/${T()}/retry-stage`, {}, c), params(T())), expect: TRIP_OPERATE },
   { name: "POST /api/trips/{id}/collect", call: (c) => routes.collect.POST(post(`/api/trips/${T()}/collect`, {}, c), params(T())), expect: TRIP_OPERATE },
@@ -332,8 +335,7 @@ const CASES: Case[] = [
       tripId: ids.claim, vendor: "Bootlegger Coffee", date: snapshot.receipts.find((receipt) => receipt.id === ids.receipt)!.date,
       amount: 86, currency: "ZAR", category: "meals", vatZar: 11.22,
     }, c)),
-    // The approver can open the claim as a trip, so is refused by name rather than told it is missing.
-    expect: { ...RECEIPT_READ(201), manager: 403 },
+    expect: RECEIPT_READ(201),
   },
   { name: "GET /api/expenses/receipts/{id}", call: (c) => routes.receipt.GET(get(`/api/expenses/receipts/${ids.receipt}`, c), params(ids.receipt)), expect: RECEIPT_READ() },
   { name: "PATCH /api/expenses/receipts/{id}", call: (c) => routes.receipt.PATCH(post(`/api/expenses/receipts/${ids.receipt}`, { description: "Team lunch" }, c, "PATCH"), params(ids.receipt)), expect: RECEIPT_READ() },
@@ -364,6 +366,8 @@ const CASES: Case[] = [
   { name: "POST /api/admin/users/{id}/invite", call: (c) => routes.invite.POST(post(`/api/admin/users/${ids.employee}/invite`, {}, c), params(ids.employee)), expect: ADMIN_A_RECORD(201) },
   { name: "GET /api/admin/hotel-caps", call: (c) => routes.hotelCaps.GET(get("/api/admin/hotel-caps", c)), expect: ADMIN_OWN_ORG() },
   { name: "PUT /api/admin/hotel-caps", call: (c) => routes.hotelCaps.PUT(post("/api/admin/hotel-caps", { defaultNightlyCapZar: 2400, seasons: [], cities: [] }, c, "PUT")), expect: ADMIN_OWN_ORG() },
+  { name: "GET /api/admin/destinations", call: (c) => routes.destinations.GET(get("/api/admin/destinations", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PUT /api/admin/destinations", call: (c) => routes.destinations.PUT(post("/api/admin/destinations", { destinations: [{ code: "LOS", level: "advisory", note: "Check the travel advisory before booking." }] }, c, "PUT")), expect: ADMIN_OWN_ORG() },
   { name: "GET /api/admin/approval-policy", call: (c) => routes.approvalPolicy.GET(get("/api/admin/approval-policy", c)), expect: ADMIN_OWN_ORG() },
   {
     name: "PATCH /api/admin/approval-policy (A person)",

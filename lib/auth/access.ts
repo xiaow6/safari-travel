@@ -111,8 +111,10 @@ function actsForOwner(user: User, trip: Trip): boolean {
 function isApproverOf(user: User, trip: Trip): boolean {
   if (trip.approvalWorkflow?.steps?.some((step) => step.actorId === user.id)) return true;
   if (trip.approvals.some((decision) => decision.approverId === user.id)) return true;
-  // Historical records without a workflow route approval to the owner's manager.
-  if (!trip.approvalWorkflow && orgUser(user, trip.ownerId)?.managerId === user.id) return true;
+  // Historical booking records without a workflow route approval to the owner's
+  // manager. An expense claim never has a workflow and is not the manager's to
+  // read: its receipts are for the owner, finance and administrators.
+  if (!trip.approvalWorkflow && trip.pipeline !== "expense" && orgUser(user, trip.ownerId)?.managerId === user.id) return true;
   return false;
 }
 

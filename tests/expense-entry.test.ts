@@ -431,10 +431,10 @@ describe("receipt access", () => {
       const listed = await api.list(userId, trip.id);
       assert.deepEqual(listed.body.receipts, [], `${userId} sees no receipts of the claim`);
     }
-    // Both can see the claim at trip level (itinerary; the manager as approver of a
-    // trip without a workflow), so adding is refused rather than hidden.
+    // The fellow traveller can see the claim as an itinerary, so adding is refused
+    // by name; the owner's manager cannot see a claim at all, so it is hidden.
     assert.equal((await api.add(FELLOW, taxi(trip.id))).status, 403);
-    assert.equal((await api.add(MANAGER, taxi(trip.id))).status, 403);
+    assert.equal((await api.add(MANAGER, taxi(trip.id))).status, 404);
   });
 
   it("another organisation's people, finance and administrators included, get 404 everywhere", async () => {

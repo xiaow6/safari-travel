@@ -250,17 +250,13 @@ describe("a claim with no receipts", () => {
     assert.equal((await remove(added.receipt.id)).status, 200);
     assert.deepEqual(receiptsOf(claim.id), []);
     assert.equal(tripOf(claim.id).totalZar, 0);
-    // The match → resolve step is not gated yet (see the GAP test below), so the refusal comes at resolve.
-    if (tripOf(claim.id).stage === "match") await advance(claim.id, "review-flags");
-    const blocked = await advance(claim.id, "flag-business");
+    const blocked = await advance(claim.id, "review-flags");
     assert.equal(blocked.status, 409, blocked.text);
     assert.match(blocked.body.error, /this claim has no receipts/);
-    assert.notEqual(tripOf(claim.id).stage, "vat-batch");
+    assert.equal(tripOf(claim.id).stage, "match");
   });
 
-  it("GAP: an empty claim cannot leave match", {
-    skip: "Handed over (lib/pipeline/runner.ts, set-trip-stage, beside line 1155; outside this round's files): add `if (stage.key === \"match\" && targetStage === \"resolve\") assertClaimHasReceipts(trip);` and import assertClaimHasReceipts from ../expenses/queue.",
-  }, async () => {
+  it("an empty claim cannot leave match", async () => {
     const claim = await startClaim();
     const blocked = await advance(claim.id, "review-flags");
     assert.equal(blocked.status, 409, blocked.text);
@@ -330,9 +326,7 @@ describe("what the owner's manager sees of a claim", () => {
     assert.deepEqual(listed.body.vatInvoices, []);
   });
 
-  it("GAP: the trip and export routes do not show a claim's receipts to the owner's manager", {
-    skip: "Handed over (lib/auth/access.ts isApproverOf, the fallback `if (!trip.approvalWorkflow && orgUser(user, trip.ownerId)?.managerId === user.id) return true;`; outside this round's files): expense claims have no approvalWorkflow, so the owner's manager gets full access to the claim trip and GET /api/trips/{id} returns stage outputs naming flagged vendors and the claim total. Fix: skip that fallback when trip.pipeline === \"expense\".",
-  }, async () => {
+  it("the trip and export routes do not show a claim's receipts to the owner's manager", async () => {
     const claim = await startClaim();
     await add(claim.id, { vendor: "Hotel minibar", category: "meals", amount: 180, vatZar: 23.48 });
     await advance(claim.id, "review-flags");

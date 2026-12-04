@@ -24,7 +24,7 @@ import { approverForRole } from "./approver-roles";
 import { requireTripOwner } from "../org/approval-policy";
 import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, draftApprovalWorkflow, hasGateApproval, resolveRouteAtSubmission, resolveRouteForReapproval } from "./approval";
 import { ApprovalRoutingError, selfServiceCapFor } from "../org/approval-policy";
-import { assertClaimReviewed, decideReceipt, OPEN_STATES, screenClaim } from "../expenses/queue";
+import { assertClaimHasReceipts, assertClaimReviewed, decideReceipt, OPEN_STATES, screenClaim } from "../expenses/queue";
 import { getAuthMode } from "../server/config";
 import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
 import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
@@ -1215,6 +1215,7 @@ async function applyEffect(
         });
       }
       // Expense review: nothing may stay pending or waiting for the employee.
+      if (stage.key === "match" && targetStage === "resolve") assertClaimHasReceipts(trip);
       if (stage.key === "resolve" && targetStage === "vat-batch") assertClaimReviewed(trip);
       trip.stage = targetStage as TripStage;
       // When the trip enters a new stage, also bump status to that stage's

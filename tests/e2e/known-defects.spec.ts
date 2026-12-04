@@ -40,15 +40,8 @@ base("every page load is free of 404 resource errors (missing favicon)", async (
 
 test.describe("round 6 defects", () => {
   test("over-policy plan: the reason box and the exception show before the first submit", async ({ page }) => {
-    // Medium. Repro: Hub → "Take 5 of my team to Cape Town from 2030-09-17 to
-    // 2030-09-19 for the FSCA review." → answer "Johannesburg". The server
-    // holds the trip (trip.submissionHold, R02-tier-cap: R 40 750 over the
-    // R 35 000 Tier 3 cap), but every cart line says "In policy" and there is
-    // no reason box until "Confirm and submit for approval" gets a 422 (which
-    // also logs a console error). Likely: components/safiri/stage-views.tsx
-    // (needsReason reads only policyGate and per-leg results, not
-    // trip.submissionHold).
-    test.fail();
+    // Was a round 6 defect (the box appeared only after a refused submit); fixed
+    // when the page began reading trip.submissionHold. Kept as a regression check.
     await openHub(page);
     await planOverPolicyTrip(page, "");
     await expect(humanPane(page).getByLabel("Reason for going outside travel policy")).toBeVisible({ timeout: 3_000 });
