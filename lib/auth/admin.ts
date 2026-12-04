@@ -15,7 +15,15 @@ const NO_STORE = { "Cache-Control": "no-store" };
 
 export const json = (body: unknown, status = 200) => Response.json(body, { status, headers: NO_STORE });
 export const badRequest = (error: string, field?: string) => json({ error, ...(field ? { field } : {}) }, 400);
-export const conflict = (error: string, code: string) => json({ error, code }, 409);
+/**
+ * Email addresses are unique across every organisation (sign-in is by email),
+ * so a taken address must not reveal whether it belongs to this organisation
+ * or another one: every "email_taken" answer uses the same neutral wording.
+ */
+export const EMAIL_UNAVAILABLE = "This email address can't be used for a new account. Use a different address.";
+export const emailUnavailable = () => json({ error: EMAIL_UNAVAILABLE, code: "email_taken" }, 409);
+export const conflict = (error: string, code: string) =>
+  code === "email_taken" ? emailUnavailable() : json({ error, code }, 409);
 export const userNotFound = () => json({ error: "user not found" }, 404);
 
 /** The administrator for this request, or the Response to send back. */

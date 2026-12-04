@@ -12,7 +12,8 @@
  */
 
 import { ensureBooted } from "@/lib/server/bootstrap";
-import { actorIdFor, requireActor } from "@/lib/auth/access";
+import { actorIdFor, pipelineFlags, requireActor } from "@/lib/auth/access";
+import { repairTravellers } from "@/lib/auth/travellers";
 import { sanitiseTripSeed } from "@/lib/auth/trip-seed";
 import { db } from "@/lib/db/store";
 import { startTrip } from "@/lib/pipeline/runner";
@@ -46,19 +47,20 @@ export async function POST(req: Request) {
     return json({ error: "tripSeed must be an object" }, 400);
   }
   try {
-    const trip = await db.tx<Trip | Response>(() => {
+    const trip = await db.tx<Trip | Response>(async () => {
       // Required mode: only whitelisted, ownership-checked seed fields reach the runner.
       const tripSeed = actor.required
         ? sanitiseTripSeed(actor.user, body.pipeline ?? "booking", body.tripSeed)
         : body.tripSeed;
       if (tripSeed instanceof Response) return tripSeed;
-      return startTrip(body.prompt!.trim(), {
+      const created = await startTrip(body.prompt!.trim(), {
         initiatorId: actorIdFor(actor, body.actorId),
         pipeline: body.pipeline,
         tripSeed: tripSeed as never,
-        deterministic: body.deterministic,
-        strict: body.strict,
+        ...pipelineFlags(actor, body),
       });
+      if (actor.required) repairTravellers(created);
+      return created;
     });
     if (trip instanceof Response) return trip;
     return json({ trip });

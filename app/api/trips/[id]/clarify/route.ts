@@ -8,7 +8,8 @@
  */
 
 import { ensureBooted } from "@/lib/server/bootstrap";
-import { requireActor, tripAccessDenied } from "@/lib/auth/access";
+import { pipelineFlags, requireActor, tripAccessDenied } from "@/lib/auth/access";
+import { repairTravellers } from "@/lib/auth/travellers";
 import { db } from "@/lib/db/store";
 import { clarifyTrip } from "@/lib/pipeline/runner";
 import { ContractViolationError } from "@/lib/pipeline/contract-check";
@@ -32,12 +33,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     return json({ error: "reply required" }, 400);
   }
   try {
-    const trip = await db.tx(() =>
-      clarifyTrip(id, body.reply!, {
-        deterministic: body.deterministic,
-        strict: body.strict,
-      }),
-    );
+    const trip = await db.tx(async () => {
+      const updated = await clarifyTrip(id, body.reply!, pipelineFlags(actor, body));
+      // The runner may add colleagues for a party size; keep them usable.
+      if (actor.required) repairTravellers(updated);
+      return updated;
+    });
     return json({ trip });
   } catch (e) {
     if (e instanceof ContractViolationError) {
