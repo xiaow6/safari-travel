@@ -24,6 +24,9 @@ import { approverForRole } from "./approver-roles";
 import { requireTripOwner } from "../org/approval-policy";
 import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, draftApprovalWorkflow, hasGateApproval, resolveRouteAtSubmission, resolveRouteForReapproval } from "./approval";
 import { ApprovalRoutingError, selfServiceCapFor } from "../org/approval-policy";
+import { assertClaimReviewed, decideReceipt, OPEN_STATES, screenClaim } from "../expenses/queue";
+import type { ExpenseReceipt } from "../expenses/types";
+import { getAuthMode } from "../server/config";
 import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
 import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
 import { personas, safiriDslPrimer } from "../agents/prompts";
@@ -1122,6 +1125,8 @@ async function applyEffect(
           payload: { skipped: ["search", "book"], targetStage: "pay" },
         });
       }
+      // Expense review: nothing may stay pending or waiting for the employee.
+      if (stage.key === "resolve" && targetStage === "vat-batch") assertClaimReviewed(trip);
       trip.stage = targetStage as TripStage;
       // When the trip enters a new stage, also bump status to that stage's
       // tripStatusOnEnter — keeps trip.status in sync with the pipeline.
@@ -1178,36 +1183,21 @@ async function applyEffect(
       return;
 
     case "resolve-receipt": {
+      // The stage's Business / Personal choice is a finance decision on the
+      // named receipt, through the same exception queue as the API.
       const receipt = db.state.receipts.find(
         (r) => r.tripId === trip.id && r.vendor.includes(effect.vendorContains),
-      );
-      if (!receipt || receipt.status !== "flag" || receipt.resolution) return;
-      receipt.status = "matched";
-      receipt.resolution = effect.resolution;
-      if (effect.resolution === "personal") {
-        db.state.vatInvoices = db.state.vatInvoices.filter((v) => v.receiptId !== receipt.id);
+      ) as ExpenseReceipt | undefined;
+      if (!receipt || receipt.resolution) return;
+      const open = receipt.review ? OPEN_STATES.has(receipt.review.state) : receipt.status === "flag";
+      if (!open) return;
+      if (getAuthMode() === "required") {
+        const actor = db.state.users.find((user) => user.id === actorId);
+        if (!actor || !["finance", "admin"].includes(actor.role) || actor.id === trip.ownerId) {
+          throw new Error("actor not allowed: only finance can decide flagged receipts, and not on their own claim.");
+        }
       }
-      if (effect.resolution === "business" && receipt.vatZar > 0 && !db.state.vatInvoices.some((v) => v.receiptId === receipt.id)) {
-        db.state.vatInvoices.push({
-          id: newId("VAT"),
-          tripId: trip.id,
-          receiptId: receipt.id,
-          amountZar: receipt.amountZar,
-          vatZar: receipt.vatZar,
-          sarsValid: receipt.vatZar >= 10 && receipt.amountZar >= 50,
-          batchId: getDemoVatBatch(),
-        });
-      }
-      appendAudit({
-        orgId: trip.orgId,
-        actorId,
-        actorKind: "human",
-        action: `receipt:resolve:${effect.resolution}`,
-        subjectKind: "receipt",
-        subjectId: receipt.id,
-        payload: { vendor: receipt.vendor, amountZar: receipt.amountZar },
-      });
-      syncExpenseTotal(trip);
+      decideReceipt(receipt, effect.resolution === "business" ? "approve" : "reject", actorId);
       return;
     }
 
@@ -1421,21 +1411,22 @@ function seedJoburgReceipts(trip: Trip) {
   // VAT is the South African VAT contained in each VAT-inclusive amount (lib/tax/vat.ts).
   const domestic = (resolveCity(trip.destination)?.country ?? "ZA") === "ZA";
   const rows = sample.map((r) => ({ ...r, vatZar: vatForReceipt(r.category, r.amountZar, { domestic, vendor: r.vendor }).vatZar }));
+  let invoiceSerial = 0;
   for (const r of rows) {
     const id = newId("RCPT");
-    db.state.receipts.push({ ...r, id, tripId } as never);
-    if (r.vatZar > 0 && r.status !== "flag") {
-      db.state.vatInvoices.push({
-        id: newId("VAT"),
-        tripId,
-        receiptId: id,
-        amountZar: r.amountZar,
-        vatZar: r.vatZar,
-        sarsValid: r.vatZar >= 10 && r.amountZar >= 50,
-        batchId: getDemoVatBatch(),
-      });
-    }
+    // Sample tax-invoice particulars so the VAT rule has something to check.
+    // Placeholder numbers (40000000NN, SAMPLE-INV-NN) are not real suppliers' details.
+    const invoice = r.vatZar > 0
+      ? (() => {
+        invoiceSerial += 1;
+        const serial = String(invoiceSerial).padStart(2, "0");
+        return { kind: r.amountZar > 5000 ? "full" as const : "abridged" as const, supplierVatNumber: `40000000${serial}`, invoiceNumber: `SAMPLE-INV-${serial}`, sample: true };
+      })()
+      : undefined;
+    db.state.receipts.push({ ...r, id, tripId, currency: "ZAR", ...(invoice ? { invoice } : {}) } as never);
   }
+  // Rules decide which receipts need finance; the rest pass with their VAT claim.
+  screenClaim(trip, "Reconcile-03");
   syncExpenseTotal(trip);
 }
 

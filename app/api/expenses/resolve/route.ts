@@ -1,8 +1,16 @@
+/**
+ * POST /api/expenses/resolve  { receiptId, decision: "business" | "personal" }
+ * Older business/personal decision, kept for the current resolve screen:
+ * business = approve, personal = reject, through the same exception queue
+ * (it may also change an item already decided, as before). With real
+ * sign-in only finance or an administrator may decide, never on their own claim.
+ */
 import { ensureBooted } from "@/lib/server/bootstrap";
-import { actorIdFor, canResolveReceipt, canViewReceipt, forbidden, requireActor } from "@/lib/auth/access";
-import { appendAudit, db, newId } from "@/lib/db/store";
-import { syncExpenseTotal } from "@/lib/pipeline/demo";
-import { getDemoVatBatch, getRuntimeMode } from "@/lib/server/config";
+import { actorIdFor, canViewReceipt, forbidden, requireActor } from "@/lib/auth/access";
+import { db } from "@/lib/db/store";
+import { canDecideClaim } from "@/lib/expenses/access";
+import { decideReceipt } from "@/lib/expenses/queue";
+import type { ExpenseReceipt } from "@/lib/expenses/types";
 
 export const runtime = "nodejs";
 
@@ -18,50 +26,18 @@ export async function POST(req: Request) {
   if (!body?.receiptId || !["business", "personal"].includes(body.decision ?? "")) {
     return Response.json({ error: "receiptId and a business/personal decision required" }, { status: 400 });
   }
-  const receipt = db.state.receipts.find((r) => r.id === body.receiptId);
+  const receipt = db.state.receipts.find((r) => r.id === body.receiptId) as ExpenseReceipt | undefined;
   if (!receipt || (ctx.required && !canViewReceipt(ctx.user, receipt))) {
     return Response.json({ error: "receipt not found" }, { status: 404 });
   }
-  if (ctx.required && !canResolveReceipt(ctx.user, receipt)) return forbidden();
-  const actorId = actorIdFor(ctx, body.actorId);
+  const trip = db.state.trips.find((t) => t.id === receipt.tripId);
+  if (!trip) return Response.json({ error: "receipt not found" }, { status: 404 });
+  if (ctx.required && !canDecideClaim(ctx.user, trip)) return forbidden("Only finance can decide expense exceptions, and not on their own claim.");
+  const actorId = actorIdFor(ctx, body.actorId) ?? "anon";
 
   await db.tx(() => {
     if (receipt.resolution === body.decision) return;
-    receipt.resolution = body.decision;
-    if (body.decision === "business") {
-      receipt.status = "matched";
-      if (receipt.vatZar > 0 && !db.state.vatInvoices.some((v) => v.receiptId === receipt.id)) {
-        db.state.vatInvoices.push({
-          id: newId("VAT"),
-          tripId: receipt.tripId,
-          receiptId: receipt.id,
-          amountZar: receipt.amountZar,
-          vatZar: receipt.vatZar,
-          sarsValid: receipt.vatZar >= 10 && receipt.amountZar >= 50,
-          batchId: getRuntimeMode().mode === "demo"
-            ? getDemoVatBatch()
-            : `Q${Math.floor(new Date().getUTCMonth() / 3) + 1}-${new Date().getUTCFullYear()}`,
-        });
-      }
-    } else {
-      // personal — drop the trip claim, no VAT recovery
-      receipt.status = "matched";
-      db.state.vatInvoices = db.state.vatInvoices.filter((v) => v.receiptId !== receipt.id);
-    }
-    const trip = db.state.trips.find((t) => t.id === receipt.tripId);
-    if (trip?.pipeline === "expense") {
-      syncExpenseTotal(trip);
-      trip.updatedAt = new Date().toISOString();
-    }
-    appendAudit({
-      orgId: db.state.organizations[0]?.id ?? "ORG-default",
-      actorId: actorId ?? "anon",
-      actorKind: "human",
-      action: `expense:resolve:${body.decision}`,
-      subjectKind: "receipt",
-      subjectId: receipt.id,
-      payload: { vendor: receipt.vendor, amountZar: receipt.amountZar },
-    });
+    decideReceipt(receipt, body.decision === "business" ? "approve" : "reject", actorId, { override: true });
   });
 
   return Response.json({ receipt });
