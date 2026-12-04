@@ -72,6 +72,10 @@ Safe checks: `npm test` (typecheck, then `test:unit` for the DSL parser and
 stage contracts, then `test:demo`) and `npm run demo` (build plus production
 start).
 
+Test files are picked by `scripts/run-tests.mjs`: a new `tests/*.test.ts`
+runs under `test:demo` without editing `package.json`; pure-logic files are
+listed there as unit tests.
+
 `test:demo` exercises actual routes with a fake model credential, network
 requests blocked, and model-call counters. It covers fixed replay, business
 date stability, approval/booking/expenses, OCR,
