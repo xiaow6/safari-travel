@@ -139,6 +139,7 @@ test.describe("approver", () => {
 
     const managerPage = await signInAs("manager");
     await (await approvalsRow(managerPage, "Durban", id)).click();
+    await humanPane(managerPage).getByLabel("Decision note").fill("Budget for this quarter is already committed.");
     await clickOp(managerPage, "Decline");
     await expect(humanPane(managerPage).getByText("Trip cancelled")).toBeVisible();
 

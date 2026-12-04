@@ -108,6 +108,7 @@ test.describe("decline", () => {
     const id = await startDemo(page, "Start guided demo");
     await expect(reviewerRow(page, "Manager")).toContainText("Your turn");
 
+    await humanPane(page).getByLabel("Decision note").fill("Budget for this quarter is already committed.");
     await clickOp(page, "Decline");
 
     await expect(humanPane(page).getByText("Trip cancelled")).toBeVisible();
@@ -238,6 +239,7 @@ test.describe("documented branches", () => {
     const id = await startDemo(page, "Start two-step approval");
     await clickOp(page, "Approve as department head");
     await expect(reviewerRow(page, "CFO")).toContainText("Your turn");
+    await humanPane(page).getByLabel("Decision note").fill("Budget for this quarter is already committed.");
     await clickOp(page, "Decline as CFO");
 
     await expect(humanPane(page).getByText("Trip cancelled")).toBeVisible();

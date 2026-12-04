@@ -77,6 +77,11 @@ const ROUTE_FILES = {
   review: "../app/api/expenses/review/route",
   respond: "../app/api/expenses/respond/route",
   resolve: "../app/api/expenses/resolve/route",
+  receipts: "../app/api/expenses/receipts/route",
+  receipt: "../app/api/expenses/receipts/[id]/route",
+  receiptFile: "../app/api/expenses/receipts/[id]/file/route",
+  reports: "../app/api/reports/summary/route",
+  hotelCaps: "../app/api/admin/hotel-caps/route",
   audit: "../app/api/audit/route",
   adminUsers: "../app/api/admin/users/route",
   adminUser: "../app/api/admin/users/[id]/route",
@@ -251,10 +256,12 @@ const TRIP_FULL = (allowed: Expect = 200) => row(404, { owner: allowed, manager:
 const TRIP_VIEW = row(404, { owner: 200, manager: 200, admin: 200, traveller: 200 });
 /** Group trip, changes: owner or admin; the approver may read but not operate. */
 const TRIP_OPERATE = row(404, { owner: PASS, admin: PASS, manager: 403, traveller: 403 });
-/** Expense decisions: finance or admin of A, not on their own claim. */
-const CLAIM_DECIDE = row(404, { finance: 200, admin: 200, owner: 403, manager: 403 });
+/** Expense decisions: finance or admin of A, not on their own claim. The booking's approver does not see receipts at all. */
+const CLAIM_DECIDE = row(404, { finance: 200, admin: 200, owner: 403 });
 /** Expense answer: the claim's owner (or delegate). */
-const CLAIM_RESPOND = row(404, { owner: 200, finance: 403, admin: 403, manager: 403 });
+const CLAIM_RESPOND = row(404, { owner: 200, finance: 403, admin: 403 });
+/** A receipt and its document: the claim's owner, finance and admin of A; hidden from everyone else, the approver included. */
+const RECEIPT_READ = (found: Expect = 200) => row(404, { owner: found, finance: found, admin: found });
 /** Admin collection routes: each administrator in their own organisation. */
 const ADMIN_OWN_ORG = (status: Expect = 200, bAdmin: Expect = status) => row(403, { admin: status, bAdmin });
 /** Admin routes on an A record: A's administrator only; B's sees it as missing. */
@@ -319,6 +326,24 @@ const CASES: Case[] = [
   { name: "POST /api/expenses/resolve", call: (c) => routes.resolve.POST(post("/api/expenses/resolve", { receiptId: ids.receipt, decision: "personal" }, c)), expect: CLAIM_DECIDE },
   { name: "POST /api/expenses/respond", call: (c) => routes.respond.POST(post("/api/expenses/respond", { receiptId: ids.awaitingReceipt, message: "Slip attached" }, c)), expect: CLAIM_RESPOND },
 
+  {
+    name: "POST /api/expenses/receipts",
+    call: (c) => routes.receipts.POST(post("/api/expenses/receipts", {
+      tripId: ids.claim, vendor: "Bootlegger Coffee", date: snapshot.receipts.find((receipt) => receipt.id === ids.receipt)!.date,
+      amount: 86, currency: "ZAR", category: "meals", vatZar: 11.22,
+    }, c)),
+    // The approver can open the claim as a trip, so is refused by name rather than told it is missing.
+    expect: { ...RECEIPT_READ(201), manager: 403 },
+  },
+  { name: "GET /api/expenses/receipts/{id}", call: (c) => routes.receipt.GET(get(`/api/expenses/receipts/${ids.receipt}`, c), params(ids.receipt)), expect: RECEIPT_READ() },
+  { name: "PATCH /api/expenses/receipts/{id}", call: (c) => routes.receipt.PATCH(post(`/api/expenses/receipts/${ids.receipt}`, { description: "Team lunch" }, c, "PATCH"), params(ids.receipt)), expect: RECEIPT_READ() },
+  { name: "DELETE /api/expenses/receipts/{id}", call: (c) => routes.receipt.DELETE(post(`/api/expenses/receipts/${ids.receipt}`, {}, c, "DELETE"), params(ids.receipt)), expect: RECEIPT_READ() },
+  // The fixture receipt has no document: those who may see the receipt are told so, everyone else that there is no receipt.
+  { name: "GET /api/expenses/receipts/{id}/file", call: (c) => routes.receiptFile.GET(get(`/api/expenses/receipts/${ids.receipt}/file`, c), params(ids.receipt)), expect: RECEIPT_READ(404) },
+
+  // Reports: finance and administrators, each on their own organisation.
+  { name: "GET /api/reports/summary", call: (c) => routes.reports.GET(get("/api/reports/summary", c)), expect: row(403, { admin: 200, finance: 200, bAdmin: 200, bFinance: 200 }) },
+
   // Audit trail: compliance roles of each organisation.
   { name: "GET /api/audit", call: (c) => routes.audit.GET(get("/api/audit", c)), expect: row(403, { admin: 200, finance: 200, bAdmin: 200, bFinance: 200 }) },
 
@@ -337,6 +362,8 @@ const CASES: Case[] = [
   { name: "POST /api/admin/users/{id}/deactivate", call: (c) => routes.deactivate.POST(post(`/api/admin/users/${ids.employee}/deactivate`, {}, c), params(ids.employee)), expect: ADMIN_A_RECORD() },
   { name: "POST /api/admin/users/{id}/reactivate", call: (c) => routes.reactivate.POST(post(`/api/admin/users/${ids.employee}/reactivate`, {}, c), params(ids.employee)), expect: ADMIN_A_RECORD(409) },
   { name: "POST /api/admin/users/{id}/invite", call: (c) => routes.invite.POST(post(`/api/admin/users/${ids.employee}/invite`, {}, c), params(ids.employee)), expect: ADMIN_A_RECORD(201) },
+  { name: "GET /api/admin/hotel-caps", call: (c) => routes.hotelCaps.GET(get("/api/admin/hotel-caps", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PUT /api/admin/hotel-caps", call: (c) => routes.hotelCaps.PUT(post("/api/admin/hotel-caps", { defaultNightlyCapZar: 2400, seasons: [], cities: [] }, c, "PUT")), expect: ADMIN_OWN_ORG() },
   { name: "GET /api/admin/approval-policy", call: (c) => routes.approvalPolicy.GET(get("/api/admin/approval-policy", c)), expect: ADMIN_OWN_ORG() },
   {
     name: "PATCH /api/admin/approval-policy (A person)",
@@ -435,7 +462,7 @@ describe("access matrix: what each caller sees", () => {
       }
     }
     assert.deepEqual(sees, {
-      owner: true, employee: false, traveller: false, manager: true, finance: true, admin: true,
+      owner: true, employee: false, traveller: false, manager: false, finance: true, admin: true,
       bEmployee: false, bManager: false, bFinance: false, bAdmin: false,
     });
   });
@@ -475,10 +502,8 @@ describe("access matrix: what each caller sees", () => {
     assert.deepEqual(store.db.state.receipts.filter((receipt) => receipt.tripId === claim.id), [], "no fabricated receipts");
   });
 
-  it("GAP: /api/health shows store-wide counts only to administrators, never other organisations' volumes", {
-    skip: "Handed over (app/api/health/route.ts, owner: postgres/e-mail session): any signed-in user of any organisation gets user/trip/audit counts and the outbox backlog of every tenant.",
-  }, async () => {
-    for (const actor of ["employee", "bEmployee", "bAdmin"] as const) {
+  it("/api/health shows store-wide counts to nobody when the store holds several organisations", async () => {
+    for (const actor of ["employee", "admin", "bEmployee", "bAdmin"] as const) {
       const body = await json(actor, (c) => get("/api/health", c), routes.health.GET);
       assert.equal("counts" in body, false, `${actor} sees no store-wide counts`);
       assert.equal("notifications" in body, false, `${actor} sees no store-wide outbox`);

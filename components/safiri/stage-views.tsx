@@ -513,7 +513,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true 
           <div className={`approval-reason${reason ? "" : " is-missing"}`} data-testid="policy-justification">
             <div className="approval-block-label">Traveller&apos;s reason for the policy exception</div>
             {reason
-              ? <><p>&ldquo;{reason.text}&rdquo;</p><small>Given {fmtDate(reason.submittedAt)} when the request was submitted.</small></>
+              ? <><p>&ldquo;{reason.text}&rdquo;</p><small>Given {fmtDate(reason.at ?? reason.submittedAt)} when the request was submitted.</small></>
               : <p>No reason was recorded for this request.</p>}
           </div>
         )}

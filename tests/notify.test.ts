@@ -476,11 +476,12 @@ describe("admin API and health", () => {
 
     const anonymous = await (await health.GET(get("http://safiri.test/api/health"))).json() as Record<string, unknown>;
     assert.equal("notifications" in anonymous, false, "not exposed without a session");
-    const signed = await (await health.GET(get("http://safiri.test/api/health", cookie))).json() as { notifications: Record<string, unknown> };
-    assert.equal(signed.notifications.failed, 0);
-    assert.equal(signed.notifications.sent, 1);
-    assert.equal(signed.notifications.backlog, outbox().length - 1);
-    assert.equal(typeof signed.notifications.oldestBacklogAt, "string");
+    const signed = await (await health.GET(get("http://safiri.test/api/health", cookie))).json() as Record<string, unknown>;
+    assert.equal("notifications" in signed || "counts" in signed, false, "store-wide volumes are not shown when the store holds several organisations");
+    assert.equal(signed.auditChainOk, true);
+    const after = await (await list.GET(get("http://safiri.test/api/admin/notifications", cookie))).json() as { counts: Record<string, number> };
+    assert.equal(after.counts.failed, 0, "the administrator reads their own organisation's outbox instead");
+    assert.equal(after.counts.sent, 1);
   });
 });
 

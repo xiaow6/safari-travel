@@ -17,7 +17,7 @@ export type PolicyRuleResult = { ruleId: string; outcome: PolicyOutcome; overByZ
 export type PolicyEvaluation = { outcome: PolicyOutcome; results: PolicyRuleResult[]; projectedTotalZar?: number };
 
 /** The trip's policy fields the server stores (lib/policy/justification.ts). */
-export type PolicyJustification = { text: string; submittedBy: string; submittedAt: string; outcome: PolicyOutcome; ruleIds: string[]; round: number };
+export type PolicyJustification = { text: string; submittedBy: string; at: string; submittedAt?: string; outcome: PolicyOutcome; ruleIds: string[]; round: number };
 
 /** Short names for the rule ids in lib/policy/rules.ts. */
 export const RULE_NAMES: Record<string, string> = {

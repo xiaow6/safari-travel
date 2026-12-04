@@ -85,7 +85,7 @@ function trip(id: string, orgId: string, ownerId: string, costCentreId: string, 
 
 const paid = (settledAt: string, chargedZar: number) => ({ paymentRecord: { chargedZar, cardLast4: "4242", settledAt, reference: "PAY-SIM" } });
 const justification = (outcome: string, ruleIds: string[]) =>
-  ({ policyJustification: { text: "Client meeting cannot move.", submittedBy: "x", submittedAt: new Date().toISOString(), outcome, ruleIds, round: 1 } }) as Partial<Trip>;
+  ({ policyJustification: { text: "Client meeting cannot move.", submittedBy: "x", at: new Date().toISOString(), outcome, ruleIds, round: 1 } }) as unknown as Partial<Trip>;
 
 function seedFixture() {
   seed(42);
