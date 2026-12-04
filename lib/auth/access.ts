@@ -168,11 +168,15 @@ export function visibleTrips(ctx: ActorContext): Trip[] {
   return db.state.trips.filter((trip) => canViewTrip(ctx.user, trip));
 }
 
-/** Receipts carry money: full access to their trip, or admin/finance of the same organisation. */
+/**
+ * Receipts and their documents carry money and personal spending: only the
+ * claim's owner (or their delegate), finance and admins of the same
+ * organisation. A fellow traveller or an approver of the trip sees none.
+ */
 export function canViewReceipt(user: User, receipt: Receipt): boolean {
   const trip = tripOfReceipt(user, receipt);
   if (!trip) return false;
-  return isAdmin(user) || isFinance(user) || tripAccess(user, trip) === "full";
+  return isAdmin(user) || isFinance(user) || actsForOwner(user, trip);
 }
 
 export function canResolveReceipt(user: User, receipt: Receipt): boolean {

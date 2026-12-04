@@ -1,12 +1,14 @@
 /**
  * GET /api/expenses[?tripId=…]
- * Receipts and VAT claims the caller may see (unchanged keys), plus the
+ * Receipts and VAT claims the caller may see (unchanged keys; a stored
+ * document appears as file metadata plus fileUrl, never its storage key), plus the
  * exception queue: groups pending / awaitingEmployee / autoApproved /
  * handled, each item with its rule hits and suggested action.
  */
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { canViewReceipt, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
+import { publicReceipt } from "@/lib/expenses/entry";
 import { groupQueue } from "@/lib/expenses/queue";
 import type { ExpenseReceipt } from "@/lib/expenses/types";
 
@@ -23,7 +25,7 @@ export async function GET(req: Request) {
     : db.state.receipts).filter((receipt) => !tripId || receipt.tripId === tripId) as ExpenseReceipt[];
   const visible = new Set(receipts.map((receipt) => receipt.id));
   return Response.json({
-    receipts,
+    receipts: receipts.map(publicReceipt),
     vatInvoices: db.state.vatInvoices.filter((invoice) => visible.has(invoice.receiptId)),
     queue: groupQueue(receipts),
   });
