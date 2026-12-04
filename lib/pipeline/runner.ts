@@ -18,7 +18,7 @@ import { runAgentWith } from "../agents/runner";
 import { resolveCity } from "../agents/inventory-gen";
 import { callTool } from "../agents/tools";
 import { needsReservation, reserveBookings, settleTripPayment } from "../providers/fulfilment";
-import { getReservationProvider } from "../providers";
+import { getReservationProvider, providerNowMs } from "../providers";
 import { vatForBookingLeg, vatForReceipt } from "../tax/vat";
 import { approverForRole } from "./approver-roles";
 import { requireTripOwner } from "../org/approval-policy";
@@ -29,7 +29,8 @@ import { getAuthMode } from "../server/config";
 import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
 import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
 import { sampleExpenseReceipts, scenarioForSeedCart } from "./scenarios";
-import { assertSubmissionJustified, cleanJustification, evaluateTripPolicy, holdForJustification, recordJustification, recordPolicyAtSubmission, submissionNeedsJustification } from "../policy";
+import { assertDestinationAllowed, assertSubmissionJustified, cleanJustification, evaluateTripPolicy, holdForJustification, recordJustification, recordPolicyAtSubmission, refreshTripPolicy, submissionNeedsJustification } from "../policy";
+import { RequoteError, requoteExpiredLegs } from "../providers/requote";
 import { personas, safiriDslPrimer } from "../agents/prompts";
 import { parseDSL, type DSLNode } from "../parser/dsl";
 import {
@@ -385,6 +386,7 @@ export async function startTrip(
     trip.approvedCapZar = undefined;
   }
   db.state.trips.push(trip);
+  if (pipeline === "booking") refreshTripPolicy(trip);
 
   if (seedReceipts) {
     seedJoburgReceipts(trip);
@@ -425,6 +427,7 @@ export async function startTrip(
       const reason = cleanJustification(opts.justification) ?? fixtureReason;
       if (reason && submissionNeedsJustification(trip)) recordJustification(trip, reason, initiator.id, evaluateTripPolicy(trip));
     }
+    if (pipeline === "booking") refreshTripPolicy(trip);
     // Auto-cascade: PLAN succeeded with a non-empty cart → advance to APPROVE
     // so the user (or manager) opens a pre-prepared decision page instead of
     // a manual "Confirm and submit" click. The Approve-stage AI runs as part
@@ -503,7 +506,7 @@ export async function clarifyTrip(
   const trip = db.state.trips.find((t) => t.id === tripId);
   if (!trip) throw new Error(`trip not found: ${tripId}`);
   if (trip.brief?.status !== "needs-clarification") {
-    throw new Error("trip is not awaiting clarification");
+    throw new NotAwaitingClarificationError();
   }
 
   const now = new Date().toISOString();
@@ -590,6 +593,7 @@ export async function clarifyTrip(
   // Run PLAN stage AI now that we have full info.
   const firstStage = (trip.pipeline === "expense" ? EXPENSE_PIPELINE : BOOKING_PIPELINE)[0];
   await runStageSafe(trip, firstStage, trip.ownerId, opts);
+  refreshTripPolicy(trip);
 
   // Auto-cascade past PLAN → APPROVE: AI has the cart picked, run the
   // approval-stage analysis so the human opens a pre-prepared decision.
@@ -678,6 +682,44 @@ export interface AdvanceOpts {
   strict?: boolean;
 }
 
+/** clarifyTrip on a trip whose brief is not waiting for an answer. */
+export class NotAwaitingClarificationError extends Error {
+  readonly code = "not_awaiting_clarification";
+  constructor() {
+    super("trip is not awaiting clarification");
+    this.name = "NotAwaitingClarificationError";
+  }
+}
+
+/** Stages at which the owner may refresh lapsed quotes (stages.ts REQUOTE_OPERATION). */
+const REQUOTE_STAGES = new Set<StageKey>(["plan", "approve", "self-confirm", "finance-approve"]);
+
+/**
+ * The owner's "requote" operation: lapsed flight / hotel quotes are replaced
+ * with the same suppliers' current offers (lib/providers/requote.ts). The
+ * trip stays at its stage and no stage AI reruns; an approver then decides on
+ * the refreshed cart. The approved cap is not touched: a dearer re-quote is
+ * caught by the drift check before payment, as for any re-quote.
+ * Throws RequoteError (no_expired_quotes / requote_unavailable).
+ */
+async function requoteTrip(trip: Trip, stageKey: StageKey, actorId: string): Promise<Trip> {
+  if (!REQUOTE_STAGES.has(stageKey)) throw new Error(`operation "requote" not allowed on stage "${stageKey}"`);
+  if (actorId !== trip.ownerId) throw new Error("actor not allowed: only the trip's owner can refresh its quotes.");
+  const fromTotal = trip.totalZar;
+  const changes = await requoteExpiredLegs(trip);
+  if (stageKey === "plan") holdForJustification(trip);
+  refreshTripPolicy(trip);
+  appendAudit({
+    orgId: trip.orgId, actorId, actorKind: "human", action: `stage:${stageKey}:requote`,
+    subjectKind: "trip", subjectId: trip.id,
+    payload: { stage: stageKey, fromTotalZar: fromTotal, toTotalZar: trip.totalZar, legs: changes },
+  });
+  trip.updatedAt = new Date().toISOString();
+  return trip;
+}
+
+export { RequoteError };
+
 export async function advanceTrip(
   tripId: string,
   opKey: string,
@@ -698,6 +740,9 @@ export async function advanceTrip(
   if (!op) {
     throw new Error(`operation "${opKey}" not allowed on stage "${stageKey}"`);
   }
+  // The owner's re-quote is not a decision: it is allowed at an approval
+  // gate, to the trip's owner only, and leaves the trip at its stage.
+  if (opKey === "requote") return requoteTrip(trip, stageKey, opts.actorId ?? trip.ownerId);
   const gate = currentApprovalActor(trip);
   const actorId = opts.actorId ?? (getRuntimeMode().mode === "demo" ? gate?.actorId : undefined) ?? trip.ownerId;
   if (gate && actorId !== gate.actorId) {
@@ -718,11 +763,25 @@ export async function advanceTrip(
   // Out-of-policy submissions need the traveller's reason (lib/policy). Every
   // way from PLAN to approval passes here; JustificationRequiredError leaves
   // the trip unchanged at PLAN.
+  // A blocked destination (lib/policy/destinations.ts) is refused first, with
+  // DestinationBlockedError; the trip stays unchanged at PLAN.
   if (stageKey === "plan" && opKey === "confirm-plan") {
+    const destination = assertDestinationAllowed(trip);
     const { evaluation, justification } = assertSubmissionJustified(trip, opts.justification ?? opts.args?.justification);
     if (justification) recordJustification(trip, justification, actorId, evaluation);
     recordPolicyAtSubmission(trip);
     delete trip.submissionHold;
+    // A destination that needs extra approval takes the dual route whatever the amount.
+    if (destination?.level === "extra-approval" && trip.approvalWorkflow && trip.approvalWorkflow.kind !== "dual") {
+      appendAudit({
+        orgId: trip.orgId, actorId, actorKind: "human", action: "policy:destination:extra-approval",
+        subjectKind: "trip", subjectId: trip.id,
+        payload: { destination: destination.code, scope: destination.scope, requestedKind: trip.approvalWorkflow.kind, kind: "dual" },
+      });
+      trip.approvalWorkflow = { ...trip.approvalWorkflow, kind: "dual" };
+      delete trip.approvalWorkflow.selfCapZar;
+    }
+    refreshTripPolicy(trip);
   }
   // The approval route and approvers are decided at submission, from the cart
   // and the organisation's settings as they are now.
@@ -859,7 +918,7 @@ async function onEnterStage(trip: Trip) {
  * bail out of onEnterStage).
  */
 function sweepExpiredHolds(trip: Trip, opts: { quotes?: boolean } = {}): boolean {
-  const now = getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
+  const now = providerNowMs();
   const expired = trip.bookings.filter(
     (b) => b.status === "held" && b.heldUntil && Date.parse(b.heldUntil) < now,
   );
@@ -1127,6 +1186,10 @@ async function applyEffect(
 
     case "set-trip-status":
       trip.status = effect.status;
+      return;
+
+    case "requote-offers":
+      // Applied by requoteTrip, which owns the owner check and the audit.
       return;
 
     case "set-trip-stage": {

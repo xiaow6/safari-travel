@@ -3,3 +3,5 @@ export * from "./rules";
 export * from "./trip";
 export * from "./justification";
 export * from "./hotel-caps";
+export * from "./destinations";
+export * from "./state";

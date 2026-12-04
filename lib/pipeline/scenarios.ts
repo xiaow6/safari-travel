@@ -52,8 +52,8 @@ const scenarioDefinitions: ScenarioFixture[] = [
     seedTrip: {
       destination: "Durban",
       bookings: [
-        { kind: "flight", vendor: "FlySafair", reference: "FA204", amountZar: 920, metadata: { dep: "06:00", from: "JNB", to: "DUR" } },
-        { kind: "flight", vendor: "FlySafair", reference: "FA245", amountZar: 920, metadata: { dep: "19:30", from: "DUR", to: "JNB" } },
+        { kind: "flight", vendor: "FlySafair", reference: "FA204", amountZar: 920, metadata: { dep: "06:00", from: "JNB", to: "DUR", bee: 1 } },
+        { kind: "flight", vendor: "FlySafair", reference: "FA245", amountZar: 920, metadata: { dep: "19:30", from: "DUR", to: "JNB", bee: 1 } },
       ],
     },
   },
@@ -70,10 +70,10 @@ const scenarioDefinitions: ScenarioFixture[] = [
     seedTrip: {
       destination: "Lagos",
       bookings: [
-        { kind: "flight", vendor: "SAA", reference: "SA60", amountZar: 29880, metadata: { class: "biz" } },
-        { kind: "hotel", vendor: "Lagos Continental", amountZar: 8420, metadata: { nights: 2 } },
-        { kind: "visa", vendor: "SA High Commission", amountZar: 1200, metadata: { expedite: true } },
-        { kind: "ground", vendor: "Bolt Corporate", amountZar: 1740, metadata: { transfers: 3 } },
+        { kind: "flight", vendor: "SAA", reference: "SA60", amountZar: 29880, metadata: { class: "biz", bee: 1 } },
+        { kind: "hotel", vendor: "Lagos Continental", amountZar: 8420, metadata: { nights: 2, bee: 3 } },
+        { kind: "visa", vendor: "SA High Commission", amountZar: 1200, metadata: { expedite: true, bee: 2 } },
+        { kind: "ground", vendor: "Bolt Corporate", amountZar: 1740, metadata: { transfers: 3, bee: 1 } },
       ],
     },
   },
@@ -90,9 +90,9 @@ const scenarioDefinitions: ScenarioFixture[] = [
       destination: "Cape Town",
       paxCount: 5,
       bookings: [
-        { kind: "flight", vendor: "FlySafair", reference: "FA213/FA216", amountZar: 12420, metadata: { pax: 5 } },
-        { kind: "hotel", vendor: "Radisson Red V&A", amountZar: 16080, metadata: { rooms: 3, nights: 2 } },
-        { kind: "ground", vendor: "Bolt Corporate", amountZar: 1360, metadata: { transfers: 4 } },
+        { kind: "flight", vendor: "FlySafair", reference: "FA213/FA216", amountZar: 12420, metadata: { pax: 5, bee: 1 } },
+        { kind: "hotel", vendor: "Radisson Red V&A", amountZar: 16080, metadata: { rooms: 3, nights: 2, bee: 1 } },
+        { kind: "ground", vendor: "Bolt Corporate", amountZar: 1360, metadata: { transfers: 4, bee: 1 } },
       ],
     },
   },
@@ -110,9 +110,9 @@ const scenarioDefinitions: ScenarioFixture[] = [
       ownerId: "USR-mandla",
       travellerIds: ["USR-mandla"],
       bookings: [
-        { kind: "flight", vendor: "BA", reference: "BA54", amountZar: 78400, metadata: { class: "biz" } },
-        { kind: "hotel", vendor: "Claridge's", amountZar: 37200, metadata: { nights: 3 } },
-        { kind: "ground", vendor: "Heathrow Express", amountZar: 1800, metadata: { transfers: 2 } },
+        { kind: "flight", vendor: "BA", reference: "BA54", amountZar: 78400, metadata: { class: "biz", bee: 2 } },
+        { kind: "hotel", vendor: "Claridge's", amountZar: 37200, metadata: { nights: 3, bee: 1 } },
+        { kind: "ground", vendor: "Heathrow Express", amountZar: 1800, metadata: { transfers: 2, bee: 1 } },
       ],
     },
   },
@@ -128,8 +128,8 @@ const scenarioDefinitions: ScenarioFixture[] = [
     seedTrip: {
       destination: "Cape Town",
       bookings: [
-        { kind: "flight", vendor: "FlySafair", reference: "FA218", amountZar: 1480, metadata: { changeFor: "FA216" } },
-        { kind: "hotel", vendor: "Radisson Red V&A", amountZar: 5800, metadata: { extraNights: 2 } },
+        { kind: "flight", vendor: "FlySafair", reference: "FA218", amountZar: 1480, metadata: { changeFor: "FA216", bee: 1 } },
+        { kind: "hotel", vendor: "Radisson Red V&A", amountZar: 5800, metadata: { extraNights: 2, bee: 1 } },
       ],
     },
   },

@@ -10,8 +10,7 @@
  * Stored on the trip record (`Trip.issuedOffers`).
  */
 import type { IssuedOffer, Trip } from "../db/schema";
-import { businessNowMs } from "../travel/time";
-import { getInventoryProvider } from "./index";
+import { getInventoryProvider, providerNowMs } from "./index";
 import type { OfferLookup } from "./types";
 
 export type { IssuedOffer };
@@ -25,7 +24,7 @@ export function issuedOffersOf(trip: Trip): IssuedOffer[] {
 
 /** Remember offers a search returned for this trip. Drops expired entries. Call inside db.tx. */
 export function recordIssuedOffers(trip: Trip, kind: IssuedOffer["kind"], offers: ReadonlyArray<{ offerId: string; quoteExpiresAt: string }>): void {
-  const now = businessNowMs();
+  const now = providerNowMs();
   const issuedAt = new Date().toISOString();
   const kept = issuedOffersOf(trip).filter((o) => Date.parse(o.quoteExpiresAt) > now && !offers.some((n) => n.offerId === o.offerId));
   const added = offers.map((o) => ({ offerId: o.offerId, kind, issuedAt, quoteExpiresAt: o.quoteExpiresAt }));
@@ -45,7 +44,7 @@ export async function resolveIssuedOffer(trip: Trip, offerId: unknown): Promise<
   }
   const found = await getInventoryProvider().getOffer(id);
   if (!found) return { ok: false, code: "offer_unknown", message: `Offer ${id} is no longer available. ${searchAgain}` };
-  if (Date.parse(found.offer.quoteExpiresAt) <= businessNowMs()) {
+  if (Date.parse(found.offer.quoteExpiresAt) <= providerNowMs()) {
     return { ok: false, code: "offer_expired", message: `The quote for offer ${id} expired at ${found.offer.quoteExpiresAt}. ${searchAgain}` };
   }
   return { ok: true, found };

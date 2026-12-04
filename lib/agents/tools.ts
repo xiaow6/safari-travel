@@ -15,15 +15,17 @@ import { demoReference } from "./demo-reference";
 import { assertCartEditable } from "../pipeline/approval";
 import { approverForRole, type ApproverRole } from "../pipeline/approver-roles";
 import { ApprovalRoutingError } from "../org/approval-policy";
-import { getInventoryProvider, type CabinClass, type FlightOffer, type HotelOffer } from "../providers";
+import { getInventoryProvider, providerNowMs, type CabinClass, type FlightOffer, type HotelOffer } from "../providers";
 import { checkOutAfter } from "../providers/demo/inventory";
 import { reserveBookings, settleTripPayment } from "../providers/fulfilment";
 import { recordIssuedOffers } from "../providers/issued";
 import { legFromFlightOffer, legFromHotelOffer } from "../providers/offer-legs";
 import { evaluateCart, TIER_CAP_ZAR as TIER_CAP, type PolicyContext, type PolicyEvaluation, type PolicyItem, type PolicyOutcome } from "../policy/rules";
 import { evaluateOfferForTrip, itemFromFlightOffer, itemFromHotelOffer, itemFromLeg, otherLegsFor, policyContextFor } from "../policy/trip";
+import { refreshTripPolicy } from "../policy/state";
+import { destinationNotice, destinationNoticeForTrip, orgRestrictedDestinations, restrictedDestinationsForTrip } from "../policy/destinations";
 import { sumZar, vatForBookingLeg } from "../tax/vat";
-import { businessNowMs, isoDate } from "../travel/time";
+import { isoDate } from "../travel/time";
 import type {
   ApprovalFlow,
   CostCentre,
@@ -188,6 +190,16 @@ function searchPolicyContext(args: Record<string, unknown>, trip: Trip | undefin
   return typeof args.travellerId === "string" ? policyContextFor(args.travellerId, typeof args.costCentreId === "string" ? args.costCentreId : undefined) : undefined;
 }
 
+/**
+ * Restricted destinations that apply to a search: the trip's (submission copy
+ * once submitted), else the traveller's organisation's current list.
+ */
+function searchDestinations(args: Record<string, unknown>, trip: Trip | undefined) {
+  if (trip) return restrictedDestinationsForTrip(trip);
+  const traveller = typeof args.travellerId === "string" ? db.state.users.find((u) => u.id === args.travellerId) : undefined;
+  return traveller ? orgRestrictedDestinations(traveller.orgId) : null;
+}
+
 /* ============================================================ */
 /* Travel inventory tools                                        */
 /* ============================================================ */
@@ -232,8 +244,10 @@ const searchFlights: ToolDef = {
     });
     const trip = tripFor(args, ctx);
     const policyCtx = searchPolicyContext(args, trip);
+    const destinations = searchDestinations(args, trip);
     const fares = offers.map((offer) => ({
       ...offer,
+      destination: destinationNotice(destinations, offer.to),
       policy: policyCtx ? evaluateOfferForTrip(itemFromFlightOffer(offer), otherLegsFor(trip, "flight", { from: offer.from, to: offer.to }), policyCtx, trip) : null,
     }));
     if (trip) recordIssuedOffers(trip, "flight", offers);
@@ -275,8 +289,10 @@ const searchHotels: ToolDef = {
     });
     const trip = tripFor(args, ctx);
     const policyCtx = searchPolicyContext(args, trip);
+    const destinations = searchDestinations(args, trip);
     const hotels = offers.map((offer) => ({
       ...offer,
+      destination: destinationNotice(destinations, offer.city),
       policy: policyCtx ? evaluateOfferForTrip(itemFromHotelOffer(offer), otherLegsFor(trip, "hotel"), policyCtx, trip) : null,
     }));
     if (trip) recordIssuedOffers(trip, "hotel", offers);
@@ -363,6 +379,7 @@ const evaluatePolicy: ToolDef = {
       rules,
       overallVerdict: evaluation.outcome === "within" ? "pass" : "warn",
       routeFlowId: route,
+      destination: trip ? destinationNoticeForTrip(trip) : null,
     };
   },
 };
@@ -675,7 +692,7 @@ const proposeCart: ToolDef = {
     }
 
     const inventory = getInventoryProvider();
-    const now = businessNowMs();
+    const now = providerNowMs();
     const resolve = async <K extends "flight" | "hotel">(offerId: string, kind: K) => {
       const found = await inventory.getOffer(offerId);
       if (!found || found.kind !== kind) return { error: "unknown_offer", offerId };
@@ -701,6 +718,7 @@ const proposeCart: ToolDef = {
     trip.bookings = bookings;
     trip.totalZar = bookings.reduce((s, b) => s + b.amountZar, 0);
     trip.approvedCapZar ??= trip.totalZar;
+    refreshTripPolicy(trip);
     trip.updatedAt = new Date().toISOString();
 
     appendAudit({

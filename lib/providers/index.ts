@@ -14,6 +14,7 @@ import { createDemoInventoryProvider } from "./demo/inventory";
 import { createDemoPaymentProvider } from "./demo/payment";
 import { createDemoReservationProvider } from "./demo/reservation";
 import type { InventoryProvider, PaymentProvider, ReservationProvider } from "./types";
+import { businessNowMs } from "../travel/time";
 
 export type * from "./types";
 
@@ -21,9 +22,28 @@ let inventory: InventoryProvider | undefined;
 let reservation: ReservationProvider | undefined;
 let payment: PaymentProvider | undefined;
 
+let clock: (() => number) | undefined;
+
+/**
+ * The business clock offers are quoted and expired against: the demo
+ * calendar in demo mode, the real clock otherwise, unless a test replaced it.
+ */
+export function providerNowMs(): number {
+  return clock ? clock() : businessNowMs();
+}
+
+/**
+ * Tests only: replace the clock quotes are issued and expired against, for
+ * example to move past a quote's expiry under the fixed demo calendar.
+ * Pass nothing to restore the business clock.
+ */
+export function setProviderClock(now?: () => number): void {
+  clock = now;
+}
+
 /** Flight and hotel search. */
 export function getInventoryProvider(): InventoryProvider {
-  return (inventory ??= createDemoInventoryProvider());
+  return (inventory ??= createDemoInventoryProvider({ now: providerNowMs }));
 }
 
 /** Holds and cancellations. */
