@@ -115,11 +115,21 @@ const params = (id: string) => ({ params: Promise.resolve({ id }) });
 
 async function startExpenseClaim(): Promise<Trip> {
   const fixture = scenarios.find((scenario) => scenario.id === "06")!;
-  const result = await read(await startRoute.POST(request({
-    prompt: fixture.seedPrompt, pipeline: fixture.pipeline, tripSeed: structuredClone(fixture.seedTrip),
-  }, { cookie: await as("USR-sipho") })));
-  assert.ok(result.status < 300, JSON.stringify(result.body));
-  return (result.body.trip ?? result.body) as Trip;
+  // Sample receipts cannot be generated under required sign-in (that would be
+  // a way to fabricate a claim), so the fixture claim is created the way the
+  // demonstration does and everything after it runs under required sign-in.
+  const authMode = process.env.SAFIRI_AUTH_MODE;
+  process.env.SAFIRI_AUTH_MODE = "demo";
+  try {
+    const result = await read(await startRoute.POST(request({
+      prompt: fixture.seedPrompt, pipeline: fixture.pipeline, tripSeed: structuredClone(fixture.seedTrip), actorId: "USR-sipho",
+    })));
+    assert.ok(result.status < 300, JSON.stringify(result.body));
+    return (result.body.trip ?? result.body) as Trip;
+  } finally {
+    if (authMode === undefined) delete process.env.SAFIRI_AUTH_MODE;
+    else process.env.SAFIRI_AUTH_MODE = authMode;
+  }
 }
 
 const advance = async (trip: Trip, opKey: string, userId: string) =>

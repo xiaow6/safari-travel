@@ -1,4 +1,4 @@
-import { clickOp, currentStep, humanPane, rand, reviewerRow } from "../fixtures";
+import { classifyAllBusiness, clickOp, currentStep, humanPane, rand, reviewerRow } from "../fixtures";
 import {
   DURBAN_PROMPT, approvalsRow, expect, fullName, getTrip, people, planTrip, signIn, startTile, test,
 } from "./auth-fixtures";
@@ -179,7 +179,7 @@ test.describe("finance", () => {
     await expect(pane.getByText("13 receipts")).toBeVisible();
     await expect(pane.getByText(rand(7730)).first()).toBeVisible();
     await clickOp(financePage, "Review flags");
-    await clickOp(financePage, "Business");
+    await classifyAllBusiness(financePage);
     await clickOp(financePage, "Continue to VAT summary");
     await expect(pane.getByText(rand(900)).first()).toBeVisible();
     await clickOp(financePage, "Review simulated journal");

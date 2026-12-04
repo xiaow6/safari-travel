@@ -106,6 +106,23 @@ export async function clickOp(page: Page, label: string) {
   await button.click();
 }
 
+/**
+ * Classify every flagged receipt as business. A claim can hold several flagged
+ * receipts; each card leaves the list once it is resolved.
+ */
+export async function classifyAllBusiness(page: Page) {
+  const pane = humanPane(page);
+  const buttons = pane.getByRole("button", { name: "Business", exact: true });
+  const proceed = pane.getByRole("button", { name: "Continue to VAT summary", exact: true });
+  await expect(buttons.first()).toBeVisible();
+  for (let remaining = await buttons.count(); remaining > 0; remaining -= 1) {
+    await expect(buttons.first()).toBeEnabled();
+    await buttons.first().click();
+    await expect(buttons).toHaveCount(remaining - 1);
+  }
+  await expect(proceed).toBeEnabled();
+}
+
 /** Server view of the trip, for checks the page cannot express (payment absent). */
 export async function fetchTrip(page: Page, id: string) {
   const response = await page.request.get(`/api/trips/${encodeURIComponent(id)}`);

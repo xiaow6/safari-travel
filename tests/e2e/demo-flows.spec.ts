@@ -1,5 +1,5 @@
 import {
-  approvalRoute, clickOp, currentStep, expect, fetchTrip, humanPane, openHub, rand, reviewerRow, startDemo, test, tripProgress,
+  approvalRoute, classifyAllBusiness, clickOp, currentStep, expect, fetchTrip, humanPane, openHub, rand, reviewerRow, startDemo, test, tripProgress,
 } from "./fixtures";
 
 /**
@@ -139,7 +139,7 @@ test.describe("expenses", () => {
 
     await clickOp(page, "Review flags");
     await expect(pane.getByText("Truth Coffee")).toBeVisible();
-    await clickOp(page, "Business");
+    await classifyAllBusiness(page);
     await clickOp(page, "Continue to VAT summary");
 
     await expect(pane.getByText(rand(900)).first()).toBeVisible();
