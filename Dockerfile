@@ -2,8 +2,8 @@
 #
 # Safiri AI production image (Next.js standalone output).
 # Build:  docker build -t safiri-ai .
-# Run:    docker run --init -p 3000:3000 -v safiri-data:/data safiri-ai
-# See docs/DEPLOY.zh-CN.md before exposing it anywhere.
+# First deployment (create an administrator, set a password, start):
+#         see docs/DEPLOY.zh-CN.md. The image defaults to SAFIRI_AUTH_MODE=required.
 
 # Keep in step with .nvmrc.
 ARG NODE_VERSION=22.21.1
@@ -22,6 +22,12 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 # Fonts are bundled under app/fonts and the geist package: no CDN access.
 RUN npm run build
+# Operator commands (create-admin, set-password) as self-contained ESM files,
+# so the runtime image needs neither tsx nor the TypeScript sources (~50 KB).
+RUN node_modules/.bin/esbuild scripts/create-admin.ts scripts/set-password.ts \
+      --bundle --platform=node --target=node22 --format=esm \
+      --outdir=/app/ops --out-extension:.js=.mjs --log-level=warning \
+      "--banner:js=import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);"
 
 FROM node:${NODE_VERSION}-alpine AS runner
 WORKDIR /app
@@ -30,6 +36,7 @@ ENV NODE_ENV=production \
     HOSTNAME=0.0.0.0 \
     PORT=3000 \
     SAFIRI_AI_MODE=demo \
+    SAFIRI_AUTH_MODE=required \
     SAFIRI_DATA_FILE=/data/safiri.json
 
 # Data directory for the single JSON store; mount a volume here.
@@ -37,6 +44,8 @@ RUN mkdir -p /data && chown node:node /data && chmod 700 /data
 
 COPY --from=builder --chown=node:node /app/.next/standalone ./
 COPY --from=builder --chown=node:node /app/.next/static ./.next/static
+# Read-only for the app user: run with `node ops/create-admin.mjs ...`.
+COPY --from=builder /app/ops ./ops
 
 USER node
 EXPOSE 3000

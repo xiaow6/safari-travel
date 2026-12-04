@@ -8,10 +8,14 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      # Bound to loopback only: the app has no enforced login yet.
+      # Bound to loopback only: this copy runs with demo sign-in (see below).
       - "127.0.0.1:3000:3000"
     environment:
       SAFIRI_AI_MODE: demo
+      # Loopback-only review copy: demo sign-in. Any deployment reachable from
+      # another machine must use "required" (the image default) after
+      # creating an administrator; see docs/DEPLOY.zh-CN.md.
+      SAFIRI_AUTH_MODE: demo
       SAFIRI_DATA_FILE: /data/safiri.json
       # SAFIRI_DEMO_DATE: "2026-09-15"
     volumes:
