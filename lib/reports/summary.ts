@@ -13,16 +13,24 @@
  *   amount is the sum of the trip's legs that are not cancelled; the split by
  *   cost centre, department (of the trip owner) and supplier (`leg.vendor`)
  *   uses the same legs, so every split adds up to the total.
- * - Policy compliance: booking trips submitted for approval (first
- *   `stage:plan:confirm` audit entry) in the period, judged by the policy
- *   result stored at submission (`policyJustification`). Within-policy
- *   submissions need no reason, so a trip without a stored record is counted
- *   as "not recorded", never guessed.
- * - Savings: per paid trip, the owner's tier trip cap (policy rule R02) and the
- *   approved amount (`approvedCapZar`) minus what was spent.
- * - B-BBEE: share of spend with suppliers at Level 1–PREFERRED_BBEE_MAX_LEVEL,
- *   read from `leg.metadata.bee` / `leg.metadata.bbeeLevel`. When any spend
- *   lacks a level the share is null with the reason and the suppliers missing.
+ * - Policy compliance: booking trips submitted for approval in the period
+ *   (first `stage:plan:confirm` audit entry, else `policyAtSubmission.at`),
+ *   judged by the policy result recorded at submission
+ *   (`trip.policyAtSubmission`, written for every submission). Trips
+ *   submitted before that record existed fall back to the outcome stored with
+ *   their justification; with neither they count as "not recorded", never
+ *   guessed. `recordSource` says how many came from each.
+ * - Savings, per paid trip, against the caps in force at submission:
+ *   the tier trip cap (rule R02; the tier is read from the recorded R02
+ *   result, the cap amounts are the code constants TIER_CAP_ZAR), each hotel
+ *   leg's city/season cap from `policyAtSubmission.hotelCaps`, and the
+ *   approved amount (`approvedCapZar`). Trips without a record use the
+ *   owner's current tier and have no hotel caps; the counts say so.
+ * - B-BBEE: share of all spend that went to suppliers recorded at Level
+ *   1–PREFERRED_BBEE_MAX_LEVEL (`leg.metadata.bee` / `metadata.bbeeLevel`).
+ *   Spend without a level is never counted as preferred; how much there is,
+ *   and with which suppliers, is in the response. Null only when no spend in
+ *   the period has a level at all (or there is no spend).
  * - Claimable VAT: VAT on the counted legs whose category is deductible input
  *   tax (lib/tax/vat.ts), plus VAT on SARS-valid tax invoices of business
  *   expense receipts dated in the period. Reported separately and summed.
@@ -30,10 +38,13 @@
 import type { DBState } from "../db/store";
 import type { BookingLeg, Trip, User } from "../db/schema";
 import { PREFERRED_BBEE_MAX_LEVEL, TIER_CAP_ZAR } from "../policy/rules";
-import type { PolicyJustification } from "../policy/justification";
+import { stayCap } from "../policy/hotel-caps";
+import { itemFromLeg } from "../policy/trip";
 import { VAT_RULES, type VatCategory } from "../tax/vat";
 
 export const REPORT_TIME_ZONE = "Africa/Johannesburg";
+/** South Africa has kept UTC+02:00 all year (no daylight saving) since 1944. */
+export const REPORT_UTC_OFFSET = "+02:00";
 const SA_OFFSET_MS = 2 * 60 * 60 * 1000;
 export const MAX_REPORT_MONTHS = 36;
 
@@ -83,6 +94,11 @@ export function makePeriod(from: string, to: string): ReportPeriod | string {
   return { from, to, months };
 }
 
+/** Start of a month in South African time, as a UTC instant. */
+export function monthStartUtc(month: string): string {
+  return new Date(Date.parse(`${month}-01T00:00:00.000Z`) - SA_OFFSET_MS).toISOString();
+}
+
 /** Twelve months ending with the current South African month. */
 export function defaultPeriod(now = Date.now()): ReportPeriod {
   const to = saMonth(new Date(now).toISOString())!;
@@ -116,7 +132,12 @@ export function legBbeeLevel(leg: BookingLeg): number | undefined {
   return finite(m.bee) ? m.bee : finite(m.bbeeLevel) ? m.bbeeLevel : undefined;
 }
 
-const justificationOf = (trip: Trip) => (trip as Trip & { policyJustification?: PolicyJustification }).policyJustification;
+/** Tier recorded in the R02 result at submission ("… Tier 3 trip cap …"). */
+function recordedTier(trip: Trip): number | undefined {
+  const r02 = trip.policyAtSubmission?.results?.find((r) => r.ruleId === "R02-tier-cap");
+  const match = r02?.message?.match(/\bTier (\d)\b/);
+  return match ? Number(match[1]) : undefined;
+}
 
 /** Legs that count as spend: not cancelled, with a finite amount. */
 export function countedLegs(trip: Trip): BookingLeg[] {
@@ -150,7 +171,13 @@ export interface SummaryReport {
   orgId: string;
   generatedAt: string;
   dataBasis: typeof DATA_BASIS;
-  period: ReportPeriod & { timeZone: string; spendBasis: "payment-settled-month" };
+  period: ReportPeriod & {
+    timeZone: string;
+    utcOffset: string;
+    /** Each month runs from 00:00 on the 1st in timeZone; given as UTC instants, end exclusive. */
+    monthBoundaries: Array<{ month: string; startUtc: string; endUtc: string }>;
+    spendBasis: "payment-settled-month";
+  };
   currency: "ZAR";
   spend: {
     simulated: true;
@@ -166,6 +193,8 @@ export interface SummaryReport {
     simulated: true;
     basis: "policy-result-stored-at-submission";
     submittedTrips: number;
+    /** Where each submitted trip's outcome came from; `none` equals byOutcome.notRecorded. */
+    recordSource: { policyAtSubmission: number; justificationOnly: number; none: number };
     withoutOverPolicy: { count: number; share: number | null };
     withJustification: { count: number; share: number | null };
     byOutcome: { within: number; "approval-required": number; over: number; notRecorded: number };
@@ -173,7 +202,19 @@ export interface SummaryReport {
   };
   savings: {
     simulated: true;
-    vsTripCap: { savedZar: number; tripsUnderCap: number; overCapZar: number; tripsOverCap: number; tripsWithoutCap: number };
+    vsTripCap: {
+      savedZar: number; tripsUnderCap: number; overCapZar: number; tripsOverCap: number; tripsWithoutCap: number;
+      /** Trips whose tier came from the submission record vs. the owner's current tier (no record). */
+      capSource: { recordedAtSubmission: number; currentTier: number };
+    };
+    vsHotelCap: {
+      basis: "hotel-caps-recorded-at-submission";
+      savedZar: number; legsUnderCap: number; overCapZar: number; legsOverCap: number;
+      /** Hotel legs whose stay had no cap in the recorded caps (or no caps were configured then). */
+      legsWithoutCap: number;
+      /** Hotel legs of trips submitted before caps were recorded. */
+      legsWithoutRecord: number;
+    };
     vsApprovedAmount: { savedZar: number; tripsUnderApproved: number; exceededZar: number; tripsOverApproved: number; tripsWithoutApprovedAmount: number };
   };
   bbee: {
@@ -187,6 +228,8 @@ export interface SummaryReport {
     knownLevelSpendZar: number;
     unknownLevelSpendZar: number;
     knownLevelShare: number | null;
+    /** Share of spend with no supplier level (counted as not preferred). */
+    unknownLevelShare: number | null;
     byLevel: Array<{ level: number; amountZar: number; legCount: number }>;
     suppliersWithoutLevel: Array<{ supplier: string; amountZar: number; legCount: number }>;
   };
@@ -244,7 +287,8 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
   let legCount = 0;
   let preferredCents = 0;
   let knownLevelCents = 0;
-  const savings = { savedCents: 0, under: 0, overCents: 0, over: 0, noCap: 0 };
+  const savings = { savedCents: 0, under: 0, overCents: 0, over: 0, noCap: 0, recorded: 0, current: 0 };
+  const hotel = { savedCents: 0, under: 0, overCents: 0, over: 0, noCap: 0, noRecord: 0 };
   const approved = { savedCents: 0, under: 0, overCents: 0, over: 0, none: 0 };
 
   for (const trip of trips) {
@@ -280,6 +324,18 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
         b.cents += c;
         b.legs += 1;
       }
+      if (leg.kind === "hotel") {
+        if (!trip.policyAtSubmission) hotel.noRecord += 1;
+        else {
+          const item = itemFromLeg(leg, trip);
+          const cap = item.city && item.checkIn && item.nights
+            ? stayCap(trip.policyAtSubmission.hotelCaps, { city: item.city, checkIn: item.checkIn, nights: item.nights, rooms: item.rooms ?? 1 })
+            : undefined;
+          if (!cap) hotel.noCap += 1;
+          else if (cents(cap.allowedZar) >= c) { hotel.savedCents += cents(cap.allowedZar) - c; hotel.under += 1; }
+          else { hotel.overCents += c - cents(cap.allowedZar); hotel.over += 1; }
+        }
+      }
       const category = leg.vatCategory && leg.vatCategory in VAT_RULES ? (leg.vatCategory as VatCategory) : undefined;
       const key = category ?? "(not classified)";
       const row = vatByCategory.get(key) ?? { category: key, deductible: category ? VAT_RULES[category].inputTaxDeductible : "unknown" as const, cents: 0, legs: 0 };
@@ -289,7 +345,13 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
     }
     totalCents += tripCents;
 
-    const cap = owner ? TIER_CAP_ZAR[owner.tier] : undefined;
+    const tierAtSubmission = recordedTier(trip);
+    const tier = tierAtSubmission ?? owner?.tier;
+    if (tier !== undefined) {
+      if (tierAtSubmission !== undefined) savings.recorded += 1;
+      else savings.current += 1;
+    }
+    const cap = tier !== undefined ? TIER_CAP_ZAR[tier] : undefined;
     if (cap === undefined || !Number.isFinite(cap)) savings.noCap += 1;
     else if (cents(cap) >= tripCents) { savings.savedCents += cents(cap) - tripCents; savings.under += 1; }
     else { savings.overCents += tripCents - cents(cap); savings.over += 1; }
@@ -312,20 +374,34 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
     }
   }
   const outcomes = { within: 0, "approval-required": 0, over: 0, notRecorded: 0 };
+  const recordSource = { policyAtSubmission: 0, justificationOnly: 0, none: 0 };
   const ruleTrips = new Map<string, number>();
   let submitted = 0;
   let justified = 0;
   for (const trip of state.trips) {
     if (trip.orgId !== orgId || (trip.pipeline ?? "booking") !== "booking") continue;
-    const at = firstSubmission.get(trip.id);
+    const at = firstSubmission.get(trip.id) ?? trip.policyAtSubmission?.at;
     if (!at || !months.has(saMonth(at) ?? "")) continue;
     submitted += 1;
-    const record = justificationOf(trip);
-    if (!record) { outcomes.notRecorded += 1; continue; }
-    if (record.text?.trim()) justified += 1;
-    if (record.outcome in outcomes) outcomes[record.outcome] += 1;
+    if (trip.policyJustification?.text?.trim()) justified += 1;
+    const record = trip.policyAtSubmission;
+    const legacy = trip.policyJustification;
+    let outcome: string | undefined;
+    let ruleIds: string[] = [];
+    if (record) {
+      recordSource.policyAtSubmission += 1;
+      outcome = record.outcome;
+      ruleIds = (record.results ?? []).filter((r) => r.outcome !== "within").map((r) => r.ruleId);
+    } else if (legacy) {
+      recordSource.justificationOnly += 1;
+      outcome = legacy.outcome;
+      ruleIds = legacy.ruleIds ?? [];
+    } else {
+      recordSource.none += 1;
+    }
+    if (outcome === "within" || outcome === "approval-required" || outcome === "over") outcomes[outcome] += 1;
     else outcomes.notRecorded += 1;
-    for (const ruleId of new Set(record.ruleIds ?? [])) ruleTrips.set(ruleId, (ruleTrips.get(ruleId) ?? 0) + 1);
+    for (const ruleId of new Set(ruleIds)) ruleTrips.set(ruleId, (ruleTrips.get(ruleId) ?? 0) + 1);
   }
   const withoutOver = submitted - outcomes.over;
 
@@ -350,9 +426,13 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
     .map((b) => ({ supplier: b.label, amountZar: zar(b.cents), legCount: b.legs }))
     .sort((a, b) => b.amountZar - a.amountZar || a.supplier.localeCompare(b.supplier));
   let bbeeReason: string | null = null;
+  let bbeeShare: number | null = null;
+  const missingText = () => `Supplier B-BBEE level is not recorded for ${suppliersWithoutLevel.length} supplier(s) carrying ZAR ${zar(unknownCents).toFixed(2)} of ZAR ${zar(totalCents).toFixed(2)} spend in the period (their booked legs have neither metadata.bee nor metadata.bbeeLevel).`;
   if (totalCents === 0) bbeeReason = "No spend in the period.";
-  else if (unknownCents > 0) {
-    bbeeReason = `Supplier B-BBEE level is not recorded for ${suppliersWithoutLevel.length} supplier(s) carrying ZAR ${zar(unknownCents).toFixed(2)} of ZAR ${zar(totalCents).toFixed(2)} spend in the period: their booked legs have neither metadata.bee nor metadata.bbeeLevel. Only legs built from search offers that carry a rating have one. The share is not computed rather than guessed.`;
+  else if (knownLevelCents === 0) bbeeReason = `${missingText()} No spend in the period has a supplier level, so the share is not computed rather than guessed.`;
+  else {
+    bbeeShare = ratio(preferredCents, totalCents);
+    if (unknownCents > 0) bbeeReason = `${missingText()} That spend is counted as not preferred, so the share is a lower bound.`;
   }
 
   const report: Omit<SummaryReport, "rows"> = {
@@ -360,7 +440,13 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
     orgId,
     generatedAt: now.toISOString(),
     dataBasis: DATA_BASIS,
-    period: { ...period, timeZone: REPORT_TIME_ZONE, spendBasis: "payment-settled-month" },
+    period: {
+      ...period,
+      timeZone: REPORT_TIME_ZONE,
+      utcOffset: REPORT_UTC_OFFSET,
+      monthBoundaries: period.months.map((m) => ({ month: m, startUtc: monthStartUtc(m), endUtc: monthStartUtc(addMonths(m, 1)) })),
+      spendBasis: "payment-settled-month",
+    },
     currency: "ZAR",
     spend: {
       simulated: true,
@@ -379,6 +465,7 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
       simulated: true,
       basis: "policy-result-stored-at-submission",
       submittedTrips: submitted,
+      recordSource,
       withoutOverPolicy: { count: withoutOver, share: ratio(withoutOver, submitted) },
       withJustification: { count: justified, share: ratio(justified, submitted) },
       byOutcome: outcomes,
@@ -386,19 +473,28 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
     },
     savings: {
       simulated: true,
-      vsTripCap: { savedZar: zar(savings.savedCents), tripsUnderCap: savings.under, overCapZar: zar(savings.overCents), tripsOverCap: savings.over, tripsWithoutCap: savings.noCap },
+      vsTripCap: {
+        savedZar: zar(savings.savedCents), tripsUnderCap: savings.under, overCapZar: zar(savings.overCents), tripsOverCap: savings.over, tripsWithoutCap: savings.noCap,
+        capSource: { recordedAtSubmission: savings.recorded, currentTier: savings.current },
+      },
+      vsHotelCap: {
+        basis: "hotel-caps-recorded-at-submission",
+        savedZar: zar(hotel.savedCents), legsUnderCap: hotel.under, overCapZar: zar(hotel.overCents), legsOverCap: hotel.over,
+        legsWithoutCap: hotel.noCap, legsWithoutRecord: hotel.noRecord,
+      },
       vsApprovedAmount: { savedZar: zar(approved.savedCents), tripsUnderApproved: approved.under, exceededZar: zar(approved.overCents), tripsOverApproved: approved.over, tripsWithoutApprovedAmount: approved.none },
     },
     bbee: {
       simulated: true,
       preferredMaxLevel: PREFERRED_BBEE_MAX_LEVEL,
-      preferredSpendShare: bbeeReason ? null : ratio(preferredCents, totalCents),
+      preferredSpendShare: bbeeShare,
       reason: bbeeReason,
       missingField: unknownCents > 0 ? "BookingLeg.metadata.bee (or metadata.bbeeLevel): supplier B-BBEE level" : null,
       preferredSpendZar: zar(preferredCents),
       knownLevelSpendZar: zar(knownLevelCents),
       unknownLevelSpendZar: zar(unknownCents),
       knownLevelShare: ratio(knownLevelCents, totalCents),
+      unknownLevelShare: ratio(unknownCents, totalCents),
       byLevel: [...byLevel.values()].map((b) => ({ level: Number(b.key), amountZar: zar(b.cents), legCount: b.legs })).sort((a, b) => a.level - b.level),
       suppliersWithoutLevel,
     },
@@ -433,6 +529,7 @@ function summaryRows(r: Omit<SummaryReport, "rows">): ReportRow[] {
   const add = (section: string, key: string, label: string, v: { month?: string; amountZar?: number | null; count?: number | null; share?: number | null; note?: string }) =>
     rows.push({ section, key, label, month: v.month ?? "", amountZar: v.amountZar ?? null, count: v.count ?? null, share: v.share ?? null, note: v.note ?? "", simulated: true });
 
+  add("period", "time-zone", `Months cut at 00:00 ${r.period.timeZone} (UTC${r.period.utcOffset})`, { note: `${r.period.from} to ${r.period.to}` });
   add("spend", "total", "Total spend", { amountZar: r.spend.totalZar, count: r.spend.tripCount, note: `${r.period.from} to ${r.period.to}; trips` });
   for (const m of r.spend.byMonth) add("spend-by-month", m.month, m.month, { month: m.month, amountZar: m.amountZar, count: m.tripCount, note: "trips" });
   const splits: Array<[string, SplitRow[]]> = [["spend-by-cost-centre", r.spend.byCostCentre], ["spend-by-department", r.spend.byDepartment], ["spend-by-supplier", r.spend.bySupplier]];
@@ -441,17 +538,18 @@ function summaryRows(r: Omit<SummaryReport, "rows">): ReportRow[] {
   }
   const c = r.compliance;
   add("compliance", "submitted", "Trips submitted", { count: c.submittedTrips });
-  add("compliance", "without-over-policy", "Submitted with no over-policy result", { count: c.withoutOverPolicy.count, share: c.withoutOverPolicy.share, note: `${c.byOutcome.notRecorded} without a stored result` });
+  add("compliance", "without-over-policy", "Submitted with no over-policy result", { count: c.withoutOverPolicy.count, share: c.withoutOverPolicy.share, note: `${c.byOutcome.notRecorded} submitted before results were recorded, without one` });
   add("compliance", "with-justification", "Submitted with a justification", { count: c.withJustification.count, share: c.withJustification.share });
   for (const [outcome, n] of Object.entries(c.byOutcome)) add("compliance-by-outcome", outcome, outcome, { count: n });
   for (const e of c.exceptionsByRule) add("compliance-by-rule", e.ruleId, e.ruleId, { count: e.trips, note: "trips" });
   const s = r.savings;
   add("savings", "vs-trip-cap", "Saved against tier trip cap", { amountZar: s.vsTripCap.savedZar, count: s.vsTripCap.tripsUnderCap, note: `over cap ZAR ${s.vsTripCap.overCapZar.toFixed(2)} on ${s.vsTripCap.tripsOverCap} trips; ${s.vsTripCap.tripsWithoutCap} without a cap` });
+  add("savings", "vs-hotel-cap", "Saved against hotel caps at submission", { amountZar: s.vsHotelCap.savedZar, count: s.vsHotelCap.legsUnderCap, note: `over cap ZAR ${s.vsHotelCap.overCapZar.toFixed(2)} on ${s.vsHotelCap.legsOverCap} hotel legs; ${s.vsHotelCap.legsWithoutCap} without a cap; ${s.vsHotelCap.legsWithoutRecord} submitted before caps were recorded` });
   add("savings", "vs-approved-amount", "Saved against approved amount", { amountZar: s.vsApprovedAmount.savedZar, count: s.vsApprovedAmount.tripsUnderApproved, note: `exceeded ZAR ${s.vsApprovedAmount.exceededZar.toFixed(2)} on ${s.vsApprovedAmount.tripsOverApproved} trips; ${s.vsApprovedAmount.tripsWithoutApprovedAmount} without an approved amount` });
   const b = r.bbee;
   add("bbee", "preferred-spend-share", `Spend with B-BBEE Level 1–${b.preferredMaxLevel} suppliers`, { amountZar: b.preferredSpendZar, share: b.preferredSpendShare, note: b.reason ?? "" });
   add("bbee", "known-level", "Spend with a recorded supplier level", { amountZar: b.knownLevelSpendZar, share: b.knownLevelShare });
-  add("bbee", "unknown-level", "Spend without a recorded supplier level", { amountZar: b.unknownLevelSpendZar, note: b.missingField ?? "" });
+  add("bbee", "unknown-level", "Spend without a recorded supplier level", { amountZar: b.unknownLevelSpendZar, share: b.unknownLevelShare, note: b.missingField ?? "" });
   for (const l of b.byLevel) add("bbee-by-level", String(l.level), `Level ${l.level}`, { amountZar: l.amountZar, count: l.legCount, note: "legs" });
   for (const m of b.suppliersWithoutLevel) add("bbee-missing-level", m.supplier, m.supplier, { amountZar: m.amountZar, count: m.legCount, note: "legs" });
   const v = r.vat;

@@ -87,6 +87,17 @@ const paid = (settledAt: string, chargedZar: number) => ({ paymentRecord: { char
 const justification = (outcome: string, ruleIds: string[]) =>
   ({ policyJustification: { text: "Client meeting cannot move.", submittedBy: "x", at: new Date().toISOString(), outcome, ruleIds, round: 1 } }) as unknown as Partial<Trip>;
 
+/** policyAtSubmission as lib/policy records it: the R02 result names the tier. */
+const submission = (outcome: string, tier: number, extra: Array<{ ruleId: string; outcome: string }>, hotelCaps: unknown) => ({
+  policyAtSubmission: {
+    round: 1, at: new Date().toISOString(), outcome, hotelCaps,
+    results: [
+      { ruleId: "R02-tier-cap", outcome: "within", overByZar: null, message: `Within the Tier ${tier} trip cap of R 1.` },
+      ...extra.map((r) => ({ ...r, overByZar: null, message: r.ruleId })),
+    ],
+  },
+}) as unknown as Partial<Trip>;
+
 function seedFixture() {
   seed(42);
   store.db.bootstrapped = true;
@@ -96,7 +107,11 @@ function seedFixture() {
   const M3 = reports.addMonths(CUR, -3);
   const M4 = reports.addMonths(CUR, -4);
   const s = store.db.state;
-  s.organizations.push({ id: A, name: "Report A", country: "ZA" } as never, { id: B, name: "Report B", country: "KE" } as never);
+  // Today's caps differ from those recorded at submission: the report must use the recorded ones.
+  s.organizations.push(
+    { id: A, name: "Report A", country: "ZA", hotelCaps: { defaultNightlyCapZar: 5000, seasons: [], cities: [] } } as never,
+    { id: B, name: "Report B", country: "KE" } as never,
+  );
   s.costCentres.push(
     { id: "CC-A1", orgId: A, legalEntityId: "LE", code: "SAL-100", ownerId: EMP_A1, budgetZarFy: 1e6, spentZarFy: 0, fiscalYear: 2026 },
     { id: "CC-A2", orgId: A, legalEntityId: "LE", code: "ENG-200", ownerId: EMP_A2, budgetZarFy: 1e6, spentZarFy: 0, fiscalYear: 2026 },
@@ -111,11 +126,17 @@ function seedFixture() {
     person(EMP_B, B, "employee", 2, "Leakage", "CC-B1"),
   );
   s.trips.push(
-    // In period (M2). Cap 12 000 → saved 5 000; approved 7 000 → saved 0.
+    // In period (M2). Submitted as Tier 2 (cap 18 000; the owner is Tier 1 today) → saved 11 000.
+    // Hotel: CPT cap recorded at submission 1 000/night × 2 nights = 2 000 → over by 1 000
+    // (today's default cap of 5 000 would have said "saved"). Approved 7 000 → saved 0.
     trip("TRP-R1", A, EMP_A1, "CC-A1", {
       ...paid(`${M2}-10T10:00:00.000Z`, 7000), approvedCapZar: 7000, totalZar: 7000,
-      bookings: [leg("FlySafair", "flight", 4000, 521.74, "air-domestic", 1), leg("Protea", "hotel", 3000, 391.3, "accommodation-domestic", 4)],
+      bookings: [
+        leg("FlySafair", "flight", 4000, 521.74, "air-domestic", 1),
+        { ...leg("Protea", "hotel", 3000, 391.3, "accommodation-domestic", 4), metadata: { bee: 4, city: "CPT", checkIn: "2026-09-20", nights: 2 } },
+      ],
       ...justification("approval-required", ["R04-bee"]),
+      ...submission("approval-required", 2, [{ ruleId: "R04-bee", outcome: "approval-required" }], { defaultNightlyCapZar: null, seasons: [], cities: [{ city: "CPT", caps: { standard: 1000 } }] }),
     }),
     // Settled 23:30 UTC on the last day of M2 = 01:30 on the 1st of M1 in South Africa → M1.
     // Cap 35 000 → over by 3 000; approved 37 000 → exceeded by 1 000. The cancelled leg is not spend.
@@ -132,8 +153,10 @@ function seedFixture() {
     trip("TRP-R3", A, EMP_A1, "CC-A1", { ...paid(`${lastDay(M3)}T21:59:00.000Z`, 1000), bookings: [leg("Early Air", "flight", 1000, 130.43, "air-domestic", 1)] }),
     // Paid then cancelled: not spend.
     trip("TRP-R4", A, EMP_A1, "CC-A1", { ...paid(`${M2}-12T10:00:00.000Z`, 5000), status: "cancelled", stage: "cancelled", bookings: [leg("Gone Air", "flight", 5000, 652.17, "air-domestic", 1)] }),
-    // Submitted, not yet paid, no stored policy result.
-    trip("TRP-R5", A, EMP_A1, "CC-A1", { status: "awaiting-approval", stage: "approve", bookings: [leg("Pending Air", "flight", 2500, 326.09, "air-domestic")] }),
+    // Submitted within policy, not yet paid.
+    trip("TRP-R5", A, EMP_A1, "CC-A1", { status: "awaiting-approval", stage: "approve", bookings: [leg("Pending Air", "flight", 2500, 326.09, "air-domestic")], ...submission("within", 1, [], null) }),
+    // Submitted before results were recorded, no justification: "not recorded".
+    trip("TRP-R8", A, EMP_A2, "CC-A2", { status: "awaiting-approval", stage: "approve", bookings: [leg("Old Air", "flight", 1000, 130.43, "air-domestic")] }),
     // Expense claim of organisation A.
     trip("TRP-R6", A, EMP_A1, "CC-A1", { pipeline: "expense", status: "completed", bookings: [] }),
     // Organisation B: must never appear in A's report.
@@ -163,7 +186,7 @@ function seedFixture() {
     invoice("RC-B", "TRP-RB2", 77, true),
   );
   // Submissions (audit timestamps are real: the current month).
-  for (const [tripId, orgId] of [["TRP-R1", A], ["TRP-R2", A], ["TRP-R5", A], ["TRP-RB1", B]]) {
+  for (const [tripId, orgId] of [["TRP-R1", A], ["TRP-R2", A], ["TRP-R5", A], ["TRP-R8", A], ["TRP-RB1", B]]) {
     store.appendAudit({ orgId, actorId: "x", actorKind: "human", action: "stage:plan:confirm", subjectKind: "trip", subjectId: tripId, payload: {} });
   }
   // A second confirm of the same trip is not a second submission.
@@ -225,19 +248,28 @@ describe("reports summary: seeded reconciliation (required sign-in)", () => {
     }
 
     // Compliance: R1 (approval-required, justified), R2 (over, justified), R5 (no stored result). Not B's submission.
-    assert.equal(r.compliance.submittedTrips, 3);
-    assert.deepEqual(r.compliance.byOutcome, { within: 0, "approval-required": 1, over: 1, notRecorded: 1 });
-    assert.deepEqual(r.compliance.withoutOverPolicy, { count: 2, share: 0.6667 });
-    assert.deepEqual(r.compliance.withJustification, { count: 2, share: 0.6667 });
+    // R1 and R5 from policyAtSubmission, R2 from its justification only (older record), R8 none.
+    assert.equal(r.compliance.submittedTrips, 4);
+    assert.deepEqual(r.compliance.recordSource, { policyAtSubmission: 2, justificationOnly: 1, none: 1 });
+    assert.deepEqual(r.compliance.byOutcome, { within: 1, "approval-required": 1, over: 1, notRecorded: 1 });
+    assert.deepEqual(r.compliance.withoutOverPolicy, { count: 3, share: 0.75 });
+    assert.deepEqual(r.compliance.withJustification, { count: 2, share: 0.5 });
     assert.deepEqual(r.compliance.exceptionsByRule, [{ ruleId: "R02-tier-cap", trips: 1 }, { ruleId: "R04-bee", trips: 1 }]);
 
     // Savings: R1 12 000 − 7 000; R2 over its 35 000 cap by 3 000. Approved: R1 0, R2 exceeded by 1 000.
-    assert.deepEqual(r.savings.vsTripCap, { savedZar: 5000, tripsUnderCap: 1, overCapZar: 3000, tripsOverCap: 1, tripsWithoutCap: 0 });
+    assert.deepEqual(r.savings.vsTripCap, {
+      savedZar: 11000, tripsUnderCap: 1, overCapZar: 3000, tripsOverCap: 1, tripsWithoutCap: 0,
+      capSource: { recordedAtSubmission: 1, currentTier: 1 },
+    });
+    assert.deepEqual(r.savings.vsHotelCap, {
+      basis: "hotel-caps-recorded-at-submission", savedZar: 0, legsUnderCap: 0, overCapZar: 1000, legsOverCap: 1, legsWithoutCap: 0, legsWithoutRecord: 1,
+    });
     assert.deepEqual(r.savings.vsApprovedAmount, { savedZar: 0, tripsUnderApproved: 1, exceededZar: 1000, tripsOverApproved: 1, tripsWithoutApprovedAmount: 0 });
 
-    // B-BBEE: Airlink (20 000) has no level → null with the reason and the supplier named.
-    assert.equal(r.bbee.preferredSpendShare, null);
-    assert.match(r.bbee.reason!, /not recorded for 1 supplier\(s\) carrying ZAR 20000\.00 of ZAR 45000\.00/);
+    // B-BBEE: Airlink (20 000) has no level → share of all spend, unrated counted as not preferred, said so.
+    assert.equal(r.bbee.preferredSpendShare, 0.0889);
+    assert.match(r.bbee.reason!, /not recorded for 1 supplier\(s\) carrying ZAR 20000\.00 of ZAR 45000\.00.*lower bound/);
+    assert.equal(r.bbee.unknownLevelShare, 0.4444);
     assert.match(r.bbee.missingField!, /metadata\.bee/);
     assert.deepEqual(r.bbee.suppliersWithoutLevel, [{ supplier: "Airlink", amountZar: 20000, legCount: 1 }]);
     assert.equal(r.bbee.preferredSpendZar, 4000);
@@ -348,7 +380,8 @@ describe("reports summary: seeded reconciliation (required sign-in)", () => {
       + `${M2} to ${CUR}; trips,true`));
     assert.ok(lines.includes("spend-by-supplier,Protea,Protea,,21000.00,2,0.4667,legs,true"));
     assert.ok(lines.includes("vat,claimable,Claimable VAT,,671.74,,,,true"));
-    assert.ok(lines.some((line) => line.startsWith("bbee,preferred-spend-share,") && line.includes(",45000.00") === false && /,4000\.00,,,"?Supplier B-BBEE level is not recorded/.test(line)));
+    assert.ok(lines.some((line) => /^bbee,preferred-spend-share,.*,4000\.00,,0\.0889,"?Supplier B-BBEE level is not recorded/.test(line)));
+    assert.ok(lines.includes(`period,time-zone,Months cut at 00:00 Africa/Johannesburg (UTC+02:00),,,,,${M2} to ${CUR},true`));
     assert.ok(!lines.join("\n").includes("Leak Air"));
   });
 
@@ -357,6 +390,97 @@ describe("reports summary: seeded reconciliation (required sign-in)", () => {
     r.rows = [{ section: "spend-by-supplier", key: "=HYPERLINK(\"x\")", label: "+cmd, \"quoted\"", month: "", amountZar: -5, count: null, share: null, note: "@x", simulated: true }];
     const [, line] = reports.summaryCsv(r).trimEnd().split("\r\n");
     assert.equal(line, `spend-by-supplier,"'=HYPERLINK(""x"")","'+cmd, ""quoted""",,-5.00,,,'@x,true`);
+  });
+});
+
+describe("reports summary: partial supplier levels, empty organisations, month boundaries", () => {
+  beforeEach(() => {
+    process.env.SAFIRI_AUTH_MODE = "required";
+    seedFixture();
+    // Only organisation C's data matters here.
+    const s = store.db.state;
+    s.organizations.push({ id: "ORG-report-c", name: "Report C", country: "ZA" } as never);
+    s.costCentres.push({ id: "CC-C1", orgId: "ORG-report-c", legalEntityId: "LE", code: "OPS-300", ownerId: "USR-rep-c", budgetZarFy: 1e6, spentZarFy: 0, fiscalYear: 2026 });
+    s.users.push(person("USR-rep-c", "ORG-report-c", "employee", 3, "Ops", "CC-C1"), person("USR-rep-fin-c", "ORG-report-c", "finance", 3, "Finance", "CC-C1"));
+  });
+
+  const cTrip = (id: string, settledAt: string, bookings: BookingLeg[], extra: Partial<Trip> = {}) =>
+    trip(id, "ORG-report-c", "USR-rep-c", "CC-C1", { ...paid(settledAt, bookings.reduce((a, l) => a + l.amountZar, 0)), bookings, ...extra });
+
+  it("levels on only some suppliers: share of all spend, the unrated amount stated", async () => {
+    store.db.state.trips.push(
+      cTrip("TRP-C1", `${M2}-05T08:00:00.000Z`, [
+        leg("Rated One", "flight", 6000, 0, "air-domestic", 1),   // preferred
+        leg("Rated Four", "flight", 1000, 0, "air-domestic", 4),  // rated, not preferred
+        { ...leg("No Level Inn", "hotel", 3000, 0, "accommodation-domestic"), metadata: { city: "CPT", checkIn: "2026-09-20", nights: 2 } },
+      ], submission("within", 3, [], { defaultNightlyCapZar: 2000, seasons: [], cities: [] })),
+    );
+    const r = await report(`?from=${M2}&to=${M2}`, "USR-rep-fin-c");
+    assert.equal(r.spend.totalZar, 10000);
+    assert.equal(r.bbee.preferredSpendShare, 0.6);
+    assert.equal(r.bbee.preferredSpendZar, 6000);
+    assert.equal(r.bbee.knownLevelSpendZar, 7000);
+    assert.equal(r.bbee.unknownLevelSpendZar, 3000);
+    assert.equal(r.bbee.unknownLevelShare, 0.3);
+    assert.deepEqual(r.bbee.suppliersWithoutLevel, [{ supplier: "No Level Inn", amountZar: 3000, legCount: 1 }]);
+    assert.match(r.bbee.reason!, /1 supplier\(s\) carrying ZAR 3000\.00 of ZAR 10000\.00.*not preferred.*lower bound/);
+    // Hotel under the recorded default cap: 2 nights × 2 000 = 4 000 allowed, 3 000 spent.
+    assert.deepEqual(r.savings.vsHotelCap, { basis: "hotel-caps-recorded-at-submission", savedZar: 1000, legsUnderCap: 1, overCapZar: 0, legsOverCap: 0, legsWithoutCap: 0, legsWithoutRecord: 0 });
+    // Tier 3 at submission: 35 000 − 10 000.
+    assert.equal(r.savings.vsTripCap.savedZar, 25000);
+  });
+
+  it("no supplier level at all: null, with the amount and suppliers", async () => {
+    store.db.state.trips.push(cTrip("TRP-C2", `${M2}-05T08:00:00.000Z`, [leg("Unrated Air", "flight", 2000, 0, "air-domestic")]));
+    const r = await report(`?from=${M2}&to=${M2}`, "USR-rep-fin-c");
+    assert.equal(r.bbee.preferredSpendShare, null);
+    assert.equal(r.bbee.unknownLevelShare, 1);
+    assert.match(r.bbee.reason!, /No spend in the period has a supplier level/);
+    assert.equal(r.savings.vsTripCap.capSource.currentTier, 1, "no record: today's tier, and said so");
+    assert.equal(r.savings.vsHotelCap.legsWithoutRecord, 0);
+  });
+
+  it("a real organisation with no data gets an empty report, not an error", async () => {
+    const r = await report(`?from=${M2}&to=${CUR}`, "USR-rep-fin-c");
+    assert.equal(r.orgId, "ORG-report-c");
+    assert.equal(r.spend.totalZar, 0);
+    assert.deepEqual(r.spend.byMonth.map((m) => m.amountZar), [0, 0, 0]);
+    assert.deepEqual([r.spend.byCostCentre, r.spend.byDepartment, r.spend.bySupplier], [[], [], []]);
+    assert.equal(r.compliance.submittedTrips, 0);
+    assert.deepEqual(r.compliance.recordSource, { policyAtSubmission: 0, justificationOnly: 0, none: 0 });
+    assert.equal(r.compliance.withoutOverPolicy.share, null);
+    assert.equal(r.savings.vsTripCap.savedZar, 0);
+    assert.equal(r.bbee.preferredSpendShare, null);
+    assert.equal(r.bbee.reason, "No spend in the period.");
+    assert.equal(r.vat.claimableZar, 0);
+    const csv = await route.GET(get(`?from=${M2}&to=${CUR}&format=csv`, signIn("USR-rep-fin-c")));
+    assert.equal(csv.status, 200);
+    assert.ok((await csv.text()).includes("spend,total,Total spend,,0.00,0,,"));
+    // An organisation with no cost centre or other people at all.
+    store.db.state.organizations.push({ id: "ORG-report-d", name: "Bare", country: "ZA" } as never);
+    store.db.state.users.push(person("USR-rep-admin-d", "ORG-report-d", "admin", 3, "IT", "CC-none"));
+    const bare = await report("", "USR-rep-admin-d");
+    assert.equal(bare.orgId, "ORG-report-d");
+    assert.equal(bare.spend.totalZar, 0);
+  });
+
+  it("months are cut at 00:00 Africa/Johannesburg (UTC+02:00), and the response says so", async () => {
+    const boundary = reports.monthStartUtc(M1); // 22:00 UTC on the last day of M2
+    assert.equal(boundary, `${lastDay(M2)}T22:00:00.000Z`);
+    store.db.state.trips.push(
+      cTrip("TRP-C-before", `${lastDay(M2)}T21:59:59.999Z`, [leg("Edge Air", "flight", 100, 0, "air-domestic")]),
+      cTrip("TRP-C-at", boundary, [leg("Edge Air", "flight", 200, 0, "air-domestic")]),
+      cTrip("TRP-C-utc-month", `${M1}-01T00:30:00.000Z`, [leg("Edge Air", "flight", 400, 0, "air-domestic")]),
+    );
+    const r = await report(`?from=${M2}&to=${M1}`, "USR-rep-fin-c");
+    assert.equal(r.period.timeZone, "Africa/Johannesburg");
+    assert.equal(r.period.utcOffset, "+02:00");
+    assert.deepEqual(r.period.monthBoundaries, [
+      { month: M2, startUtc: reports.monthStartUtc(M2), endUtc: boundary },
+      { month: M1, startUtc: boundary, endUtc: reports.monthStartUtc(CUR) },
+    ]);
+    assert.match(r.period.monthBoundaries[0].startUtc, /T22:00:00\.000Z$/);
+    assert.deepEqual(r.spend.byMonth.map((m) => [m.month, m.amountZar]), [[M2, 100], [M1, 600]]);
   });
 });
 
@@ -432,10 +556,13 @@ describe("reports summary: a real scenario run, reconciled item by item against 
     assert.equal(r.vat.bookings.claimableZar, sum(legs.filter((x) => deductible(x.leg) === "yes").map((x) => x.leg.vatZar)));
     assert.equal(r.vat.bookings.pendingFinanceZar, sum(legs.filter((x) => deductible(x.leg) === "pending-finance").map((x) => x.leg.vatZar)));
 
-    // The scenario legs carry no supplier B-BBEE level: the headline is null, never invented.
-    const unrated = legs.filter((x) => x.leg.metadata?.bee === undefined && x.leg.metadata?.bbeeLevel === undefined);
-    assert.ok(unrated.length > 0);
-    assert.equal(r.bbee.preferredSpendShare, null);
+    // B-BBEE: preferred (Level 1–2) spend over all spend; null only when no leg has a level.
+    const level = (l: BookingLeg) => (typeof l.metadata?.bee === "number" ? l.metadata.bee as number : typeof l.metadata?.bbeeLevel === "number" ? l.metadata.bbeeLevel as number : undefined);
+    const unrated = legs.filter((x) => level(x.leg) === undefined);
+    const preferred = sum(legs.filter((x) => (level(x.leg) ?? 99) <= 2).map((x) => x.leg.amountZar));
+    if (unrated.length === legs.length) assert.equal(r.bbee.preferredSpendShare, null);
+    else assert.equal(r.bbee.preferredSpendShare, Math.round((preferred / r.spend.totalZar) * 10_000) / 10_000);
+    assert.equal(r.bbee.preferredSpendZar, preferred);
     assert.deepEqual(new Set(r.bbee.suppliersWithoutLevel.map((x) => x.supplier)), new Set(unrated.map((x) => x.leg.vendor)));
     assert.equal(r.bbee.unknownLevelSpendZar, sum(unrated.map((x) => x.leg.amountZar)));
 
@@ -444,5 +571,9 @@ describe("reports summary: a real scenario run, reconciled item by item against 
     const submitted = s.trips.filter((t) => submittedIds.has(t.id) && (t.pipeline ?? "booking") === "booking");
     assert.equal(r.compliance.submittedTrips, submitted.length);
     assert.ok(r.compliance.submittedTrips >= 1);
+    // Every submission now records its policy result, so nothing is "not recorded".
+    assert.equal(r.compliance.recordSource.policyAtSubmission, submitted.filter((t) => t.policyAtSubmission).length);
+    assert.equal(r.compliance.byOutcome.notRecorded, 0);
+    assert.ok(booked.id && s.trips.find((t) => t.id === booked.id)!.policyAtSubmission, "scenario 03 recorded its policy result");
   });
 });

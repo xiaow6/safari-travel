@@ -7,7 +7,8 @@
  * and public/ only from inside that folder. So the launcher (1) loads the
  * project's .env files itself, with the same loader and precedence as
  * `next start`, (2) resolves a relative SAFIRI_DATA_FILE (and the default
- * .local/safiri-demo.json) against the project root, and (3) copies
+ * .local/safiri-demo.json) and the receipt-document directory (default
+ * .local/receipt-files) against the project root, and (3) copies
  * .next/static and public/ next to server.js.
  */
 import { spawn } from "node:child_process";
@@ -36,6 +37,12 @@ export function productionEnv(overrides = {}) {
     if (env.DATABASE_URL?.trim()) env.SAFIRI_DATA_FILE = "";
     else env.SAFIRI_DATA_FILE = join(projectRoot, ".local", "safiri-demo.json");
   } else if (dataFile !== ":memory:" && !isAbsolute(dataFile)) env.SAFIRI_DATA_FILE = resolve(projectRoot, dataFile);
+  // Receipt documents (lib/expenses/storage.ts) default to <cwd>/.local/receipt-files;
+  // server.js runs inside .next/standalone, which the next build replaces, so
+  // pin the directory to the project root as well. ":memory:" keeps them in memory.
+  const receiptDir = env.SAFIRI_RECEIPT_FILE_DIR?.trim();
+  if (receiptDir) env.SAFIRI_RECEIPT_FILE_DIR = isAbsolute(receiptDir) ? receiptDir : resolve(projectRoot, receiptDir);
+  else if (env.SAFIRI_DATA_FILE?.trim() !== ":memory:") env.SAFIRI_RECEIPT_FILE_DIR = join(projectRoot, ".local", "receipt-files");
   return env;
 }
 

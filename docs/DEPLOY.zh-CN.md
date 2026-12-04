@@ -72,7 +72,7 @@ npm start -- --port 3100 --hostname 0.0.0.0    # 监听所有网卡（必须配�
 3. **创建管理员并取得一次性设置密码链接：**
 
    ```bash
-   docker run --rm -v safiri-data:/data safiri-ai node ops/create-admin.mjs --email admin@example.com --org ORG-stdbank --first-name Ayanda --last-name Admin --origin https://travel.example.com
+   docker run --rm -v safiri-data:/data -v safiri-receipts:/receipts safiri-ai node ops/create-admin.mjs --email admin@example.com --org ORG-stdbank --first-name Ayanda --last-name Admin --origin https://travel.example.com
    ```
 
    - 邮箱已存在：把这个人提升为管理员（组织取自该用户，`--org` 可省略，给了就必须一致）。
@@ -88,7 +88,7 @@ npm start -- --port 3100 --hostname 0.0.0.0    # 监听所有网卡（必须配�
 4. **以 required 模式启动**（镜像默认就是 `required`，这里写出来是为了明确）：
 
    ```bash
-   docker run --init -d --name safiri -p 127.0.0.1:3000:3000 -v safiri-data:/data -e SAFIRI_AUTH_MODE=required safiri-ai
+   docker run --init -d --name safiri -p 127.0.0.1:3000:3000 -v safiri-data:/data -v safiri-receipts:/receipts -e SAFIRI_AUTH_MODE=required safiri-ai
    ```
 
    在它前面放一个提供 HTTPS 的反向代理（见第 7 节）。
@@ -103,6 +103,8 @@ npm start -- --port 3100 --hostname 0.0.0.0    # 监听所有网卡（必须配�
      ```
 
    - 生产模式下登录 Cookie 带 `Secure`：除 `localhost`/`127.0.0.1` 外，必须经 HTTPS 访问才能登录。
+     应用不看请求本身的协议（TLS 在代理处终止时它看到的是 http）；`SAFIRI_PUBLIC_URL` 是运营方声明的对外地址，
+     为 `https://` 时开发模式（`next dev`）下 Cookie 也带 `Secure`。
 
 不用容器时等价的命令是 `npx tsx scripts/create-admin.ts …` 和 `npx tsx scripts/set-password.ts …`，
 同样要先停掉 `npm run demo` / `npm start`。
@@ -124,7 +126,10 @@ esbuild 打包后的 `ops/create-admin.mjs` 同样可用；链接设置密码后
 | `SAFIRI_DATA_FILE` | `/data/safiri.json` | JSON 数据文件路径。`:memory:` 表示不落盘（重启即丢）。 |
 | `SAFIRI_DEMO_DATE` | 未设置（应用内默认 `2026-09-15`） | 演示业务日历，严格校验 `YYYY-MM-DD`。 |
 | `PORT` | `3000` | 监听端口。 |
-| `HOSTNAME` | `0.0.0.0` | 监听地址（容器内需要 0.0.0.0）。 |
+| `HOSTNAME` | `0.0.0.0` | 监听地址（容器内需要 0.0.0.0）。不用容器时 `npm start` 不读它，用 `--hostname`，默认 `127.0.0.1`。 |
+| `SAFIRI_RECEIPT_FILE_DIR` | `/receipts` | 收据文件（照片、PDF）目录，请挂卷；不在 JSON 文件或数据库里。不用容器时默认项目下 `.local/receipt-files`（`npm start` / `npm run demo` 把它固定解析到项目根目录，不会落进会被构建覆盖的 `.next/standalone`）。`SAFIRI_DATA_FILE=:memory:` 且未设置时只存内存。 |
+| `SAFIRI_PUBLIC_URL` | 未设置 | 对外地址：邮件链接；`https://` 时开发模式下登录 Cookie 也带 `Secure`（生产构建始终带）。 |
+| `SAFIRI_TRUSTED_PROXY_HOPS` | 未设置（=1） | 应用前面由你运营的代理层数（1–10）。登录的按客户端限流取 `X-Forwarded-For` 从右数第 N 个地址；反向代理前再有 CDN 时设 2。设得比实际多，客户端就能自己填写限流键；没有代理时客户端控制整个头，只有按账号限流仍然有效。非法值会让登录报错。 |
 | `NODE_ENV` | `production` | 不要修改。 |
 | `NEXT_TELEMETRY_DISABLED` | `1` | 关闭 Next 遥测。 |
 | `ZHIPU_API_KEY` | 未设置 | 仅 `live` 模式需要。**不要**写进镜像或 compose 文件，由运行平台的密钥机制注入。 |
@@ -133,6 +138,12 @@ esbuild 打包后的 `ops/create-admin.mjs` 同样可用；链接设置密码后
 `.env.local` 不会进入镜像；容器只读取运行时注入的环境变量。
 
 ## 4. 数据卷
+
+镜像有两个需要持久化的目录：`/data`（JSON 数据文件；用 Postgres 时不需要）和 `/receipts`（收据文件）。
+`compose.yaml` 给 `app` 挂 `safiri-data` + `safiri-receipts`，给 `app-postgres` 挂 `safiri-pg-receipts`。
+空的命名卷第一次挂载时继承镜像里的属主 `node` 和权限 0700；用 bind mount 时宿主目录需要对 uid 1000 可写。
+收据文件按服务器生成的 UUID 存放（`/receipts/<前两位>/<uuid>`，0600），数据文件或数据库里只记文件键：
+备份和恢复时两者必须成对，否则会出现“记录在、文件丢”（下载返回 404）。
 
 - 应用把全部业务数据（用户、行程、审批、审计链等）保存在 **一个 JSON 文件** 中，
   通过“写临时文件 + rename”原子替换，文件权限 0600。

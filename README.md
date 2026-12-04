@@ -28,6 +28,10 @@ npm run demo
 npm run dev:demo
 ```
 
+生产方式启动：`npm run build && npm start`。`npm start` 运行 standalone 服务，默认只监听 `127.0.0.1:3000`；需要其他地址或端口时用 `npm start -- --hostname 0.0.0.0 --port 3100`（对外监听必须配合 `SAFIRI_AUTH_MODE=required`），见 `docs/DEPLOY.zh-CN.md`。
+
+容器：`docker compose up --build`（JSON 文件，本机 127.0.0.1:3000）或 `--profile postgres`（见 `compose.yaml` 顶部）。若拉取基础镜像卡住并报 `error getting credentials`，是本机 Docker 凭据助手挂起而不是 Docker Hub 不可达；公共镜像不需要凭据，可临时换一个不含 `credsStore` 的 `DOCKER_CONFIG`，详见 `docs/DEPLOY.zh-CN.md`。
+
 不要同时在同一数据文件上运行多份应用实例。当前持久化适合单进程本地演示。配置 `DATABASE_URL` 后改用 Postgres（同样只允许单实例，由咨询锁强制），见 `docs/DATABASE.zh-CN.md`。
 
 纯演示无需配置密钥。`.env.example` 提供可选配置模板；真实密钥保存在本机 `.env.local`。运行数据、生成的文档、内部客户方案和本地备份副本不纳入 Git。
@@ -42,7 +46,9 @@ npm run dev:demo
 | `SAFIRI_DATA_FILE=:memory:` | 仅内存，用于隔离测试 |
 | `DATABASE_URL` | 设置后使用 Postgres（先 `npm run db:migrate`）；与 `SAFIRI_DATA_FILE` 同时设置会拒绝启动 |
 | `SMTP_URL` / `SMTP_FROM` | 设置后真实发送邮件通知；未设置时（包括演示模式）只记录、不发任何网络请求，见 `docs/NOTIFICATIONS.zh-CN.md` |
-| `SAFIRI_PUBLIC_URL` | 邮件里的直达链接；未设置时邮件不带链接 |
+| `SAFIRI_PUBLIC_URL` | 站点对外地址：邮件里的直达链接（未设置时不带链接）；为 `https://` 时开发模式下登录 Cookie 也带 `Secure`（生产构建始终带） |
+| `SAFIRI_TRUSTED_PROXY_HOPS` | 应用前面的代理层数，默认 1；登录限流按 `X-Forwarded-For` 从右数这一层的地址计数 |
+| `SAFIRI_RECEIPT_FILE_DIR` | 收据文件（照片、PDF）目录，默认 `.local/receipt-files`（镜像内 `/receipts`）；不在数据文件或数据库里，需一起备份 |
 | `ZHIPU_API_KEY` | 仅 live 模式需要，保存在未跟踪的 `.env.local` |
 | `ZHIPU_BASE_URL` / `ZHIPU_MODEL` | 沿用现有 GLM client 配置 |
 

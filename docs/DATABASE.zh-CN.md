@@ -133,6 +133,8 @@ pg_restore --no-owner --single-transaction --dbname=postgres://…/safiri_restor
 
 JSON 文件模式的备份方式不变：停应用后复制数据文件。
 
+**收据文件不在数据库里。** 收据的照片和 PDF 存放在 `SAFIRI_RECEIPT_FILE_DIR`（镜像内 `/receipts`，compose 里是卷 `safiri-pg-receipts`；不用容器时默认项目下 `.local/receipt-files`），数据库的收据记录只保存文件键、类型和大小。`pg_dump` 不包含这些文件，请同时备份该目录（如 `tar czf receipts-$(date +%F).tgz -C /receipts .`），并与同一时间点的数据库备份一起恢复。只恢复数据库时记录仍在但下载返回 404；只恢复文件时，多出的文件不会被引用。
+
 ## 8. 单实例限制
 
 **现在只能运行一个应用实例写同一个库**，启动时的咨询锁会强制这一点（第二个实例、`db:migrate`、`db:import` 都会被拒绝）。
