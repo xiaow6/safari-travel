@@ -31,6 +31,17 @@ Notifications: the required-auth server gets `SMTP_URL=smtp://…@127.0.0.1:9`
 manager's mail is attempted and fails, the rest are "Not sent". Nothing leaves
 the machine.
 
+## Accounts (required-auth)
+
+`auth/prepare-data.ts` seeds the example tenant and adds, in the temporary
+file only: an administrator (a promoted generated employee), `assistant`
+(Naledi, holding the CFO's on-behalf grant), `companion` (the first colleague
+the guided Cape Town trip adds as a traveller), and `freshAdmin`, the first
+administrator of a brand-new organisation made with the same functions as
+`scripts/create-org.ts` and `scripts/create-admin.ts`. Specs that need that
+organisation empty (`auth/first-run.spec.ts`) sort before the one that starts a
+trip in it (`auth/known-defects.spec.ts`).
+
 ## Conventions
 
 - Selectors are roles, labels and visible text; the few test ids are listed in
@@ -53,6 +64,10 @@ the test to the spec for its area, as was done for the over-policy reason box
 
 ## Not covered
 
+- Expired quotes and "Refresh prices": the quote clock (`setProviderClock` in
+  `lib/providers/index.ts`) is test-only and the e2e servers expose no way to
+  move it past the 24 h validity; `auth/requote.spec.ts` covers the
+  current-quote state only.
 - Real e-mail delivery, real suppliers, payments and model calls (none exist in
   this build).
 - Visual regressions (no screenshot comparison) and browsers other than Chromium.

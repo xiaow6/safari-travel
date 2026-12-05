@@ -18,6 +18,9 @@ import { ensureBooted } from "../../../lib/server/bootstrap";
 import { hashPassword } from "../../../lib/auth/password";
 import type { User } from "../../../lib/db/schema";
 import type { AccountKey, AccountMap } from "./accounts";
+import { createOrg } from "../../../scripts/create-org";
+import { createAdmin } from "../../../scripts/create-admin";
+import { travelCompanions } from "../../../lib/pipeline/approval";
 
 async function main() {
   const file = process.env.SAFIRI_DATA_FILE;
@@ -56,6 +59,14 @@ async function main() {
   // real installations create administrators through a supported path.
   adminCandidate.role = "admin";
 
+  // A brand-new organisation and its first administrator, made by the same
+  // functions as scripts/create-org.ts and scripts/create-admin.ts: nothing
+  // else exists in it (no trips, no claims, no other people).
+  const fresh = await createOrg({ name: "Kopano Freight", country: "ZA", id: "ORG-e2e-fresh" });
+  const freshAdmin = (await createAdmin({
+    email: "first.admin@kopano-freight.example", orgId: fresh.organization.id, firstName: "Ayanda", lastName: "Mokoena-Fresh", department: "Operations",
+  })).user;
+
   const accounts: Record<AccountKey, User> = {
     employee: byId("USR-sipho"),
     manager: byId("USR-tshabalala"),
@@ -66,6 +77,9 @@ async function main() {
     lockout,
     // Executive assistant with the seed's on-behalf grant from the CFO.
     assistant: byId("USR-naledi"),
+    freshAdmin,
+    // First colleague the guided Cape Town trip adds as a traveller for Sipho.
+    companion: byId(travelCompanions(byId("USR-sipho"), 4)[0]),
   };
 
   db.state.credentials = (db.state.credentials ?? []).filter((credential) => !Object.values(accounts).some((user) => user.id === credential.userId));
