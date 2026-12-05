@@ -228,11 +228,13 @@ describe("reports summary: seeded reconciliation (required sign-in)", () => {
     assert.equal(r.spend.totalZar, 45000);
     assert.equal(r.spend.tripCount, 2);
     assert.equal(r.spend.legCount, 4);
+    // R4 was paid and cancelled before refunds were recorded: left out, counted.
+    assert.deepEqual([r.spend.grossZar, r.spend.refundedZar, r.spend.netZar, r.spend.unattributedZar, r.spend.cancelledWithoutRefundRecord], [45000, 0, 45000, 0, 1]);
     assert.deepEqual(r.spend.byMonth, [
       // Month on month: M2 against the month before (R3, 1 000), then each against the one before.
-      { month: M2, amountZar: 7000, tripCount: 1, legCount: 2, previousMonth: reports.addMonths(M2, -1), changeZar: 6000, changeShare: 6 },
-      { month: M1, amountZar: 38000, tripCount: 1, legCount: 2, previousMonth: M2, changeZar: 31000, changeShare: 4.4286 },
-      { month: CUR, amountZar: 0, tripCount: 0, legCount: 0, previousMonth: M1, changeZar: -38000, changeShare: -1 },
+      { month: M2, amountZar: 7000, grossZar: 7000, refundedZar: 0, tripCount: 1, legCount: 2, previousMonth: reports.addMonths(M2, -1), changeZar: 6000, changeShare: 6 },
+      { month: M1, amountZar: 38000, grossZar: 38000, refundedZar: 0, tripCount: 1, legCount: 2, previousMonth: M2, changeZar: 31000, changeShare: 4.4286 },
+      { month: CUR, amountZar: 0, grossZar: 0, refundedZar: 0, tripCount: 0, legCount: 0, previousMonth: M1, changeZar: -38000, changeShare: -1 },
     ]);
     assert.deepEqual(r.spend.monthOnMonth, { month: CUR, previousMonth: M1, amountZar: 0, previousAmountZar: 38000, changeZar: -38000, changeShare: -1, partialMonth: true });
     // Top lists over the same spend; R1 and R2 have one traveller each.
@@ -248,7 +250,7 @@ describe("reports summary: seeded reconciliation (required sign-in)", () => {
       ["Airlink", 20000, 1, 1, 0.4444],
       ["FlySafair", 4000, 1, 1, 0.0889],
     ]);
-    for (const split of [r.spend.byMonth, r.spend.byCostCentre, r.spend.byDepartment, r.spend.bySupplier]) {
+    for (const split of [r.spend.byMonth, r.spend.byCostCentre, r.spend.byDepartment, r.spend.bySupplier] as Array<Array<{ amountZar: number }>>) {
       assert.equal(split.reduce((sum, s) => sum + s.amountZar, 0), r.spend.totalZar, "each split adds up to the total");
     }
 
@@ -264,7 +266,7 @@ describe("reports summary: seeded reconciliation (required sign-in)", () => {
     // Savings: R1 12 000 − 7 000; R2 over its 35 000 cap by 3 000. Approved: R1 0, R2 exceeded by 1 000.
     assert.deepEqual(r.savings.vsTripCap, {
       savedZar: 11000, tripsUnderCap: 1, overCapZar: 3000, tripsOverCap: 1, tripsWithoutCap: 0,
-      capSource: { recordedAtSubmission: 1, currentTier: 1 }, capAmountSource: { recorded: 0, codeConstant: 2 },
+      capSource: { recordedAtSubmission: 1, currentTier: 1 }, capAmountSource: { recorded: 0, codeConstant: 2 }, recordedFrom: { capRecord: 0, ruleMessage: 1 },
     });
     assert.deepEqual(r.savings.vsHotelCap, {
       basis: "hotel-caps-recorded-at-submission", savedZar: 0, legsUnderCap: 0, overCapZar: 1000, legsOverCap: 1, legsWithoutCap: 0, legsWithoutRecord: 1,

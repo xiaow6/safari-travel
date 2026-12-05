@@ -33,6 +33,17 @@
  * checked: audit hash chain intact, row counts and last audit hash as in the
  * manifest, every referenced receipt document present with its sha256.
  *
+ * The data key. Protected profile fields (document number, date of birth,
+ * emergency contact) are stored encrypted under SAFIRI_DATA_KEY
+ * (lib/profile/crypto.ts). A backup holds only the ciphertext: it neither
+ * needs nor contains the key, and is unreadable in those fields without it.
+ * Keep the key separately (a password manager or secret store, not next to
+ * the backups). The manifest lists the key ids (a hash prefix that names a
+ * key without revealing it) the stored values were encrypted under; after a
+ * restore one value per key id is read with the configured keys
+ * (SAFIRI_DATA_KEY, SAFIRI_DATA_KEYS_PREVIOUS) and a warning names any key
+ * id that cannot be read. No value is printed.
+ *
  * pg_dump / pg_restore: from PATH, or the commands in SAFIRI_PG_DUMP /
  * SAFIRI_PG_RESTORE (split on spaces, e.g. "docker exec -i -e PGPASSWORD
  * db pg_dump"). The connection is passed as PG* environment variables,
@@ -66,6 +77,8 @@ export interface Manifest {
   missingReceiptFiles: string[];
   /** In the directory but referenced by no receipt (saved anyway). */
   unreferencedReceiptFiles: number;
+  /** Protected profile values by the id of the data key they are encrypted under (absent in older backups). */
+  protectedValues?: { byKeyId: Record<string, number> };
 }
 
 type Log = (line: string) => void;
@@ -173,6 +186,27 @@ interface StoreFacts {
   counts: Record<string, number>;
   audit: { entries: number; lastHash: string | null };
   referenced: Map<string, string | null>; // key → sha256 in the receipt record
+  /** One protected value per data key id (for the readability check) and how many there are. */
+  protectedValues: Map<string, { count: number; sample: { userId: string; field: string; envelope: string } }>;
+}
+
+type ProfileDoc = { document?: { numberEnc?: string }; dateOfBirthEnc?: string; emergencyContactEnc?: string } | null | undefined;
+
+function collectProtected(rows: Iterable<{ id: string; profile: ProfileDoc }>): StoreFacts["protectedValues"] {
+  const out: StoreFacts["protectedValues"] = new Map();
+  for (const { id, profile } of rows) {
+    if (!profile) continue;
+    const slots: Array<[string, string | undefined]> = [["document.number", profile.document?.numberEnc], ["dateOfBirth", profile.dateOfBirthEnc], ["emergencyContact", profile.emergencyContactEnc]];
+    for (const [field, envelope] of slots) {
+      if (typeof envelope !== "string") continue;
+      const parts = envelope.split(".");
+      const keyId = parts.length === 5 && parts[0] === "sfe1" ? parts[1] : "(not an encrypted value)";
+      const entry = out.get(keyId);
+      if (entry) entry.count += 1;
+      else out.set(keyId, { count: 1, sample: { userId: id, field, envelope } });
+    }
+  }
+  return out;
 }
 
 function factsFromState(state: Record<string, unknown[]>): StoreFacts {
@@ -183,7 +217,8 @@ function factsFromState(state: Record<string, unknown[]>): StoreFacts {
   for (const receipt of (state.receipts ?? []) as Array<{ file?: { key?: string; sha256?: string } }>) {
     if (receipt.file?.key) referenced.set(receipt.file.key, receipt.file.sha256 ?? null);
   }
-  return { counts, audit: { entries: audit.length, lastHash: audit.at(-1)?.hash ?? null }, referenced };
+  const users = (state.users ?? []) as Array<{ id: string; profile?: ProfileDoc }>;
+  return { counts, audit: { entries: audit.length, lastHash: audit.at(-1)?.hash ?? null }, referenced, protectedValues: collectProtected(users.map((u) => ({ id: u.id, profile: u.profile }))) };
 }
 
 type Sql = Awaited<ReturnType<typeof import("../lib/db/postgres/client").connectPg>>;
@@ -201,7 +236,8 @@ async function factsFromDatabase(client: Sql): Promise<StoreFacts & { schemaVers
     if (row.key) referenced.set(row.key, row.sha256);
   }
   const version = (await client.query<{ value: unknown }>("select value from safiri_meta where key = 'schema_version'")).rows[0]?.value;
-  return { counts, audit: { entries: counts.auditLog ?? 0, lastHash: last?.hash ?? null }, referenced, schemaVersion: typeof version === "number" ? version : Number(version ?? NaN) || null };
+  const profiles = (await client.query<{ id: string; profile: ProfileDoc }>("select doc->>'id' as id, doc->'profile' as profile from users where doc->'profile' is not null")).rows;
+  return { counts, audit: { entries: counts.auditLog ?? 0, lastHash: last?.hash ?? null }, referenced, protectedValues: collectProtected(profiles), schemaVersion: typeof version === "number" ? version : Number(version ?? NaN) || null };
 }
 
 async function tryLock(client: Sql): Promise<boolean> {
@@ -273,9 +309,12 @@ export async function backup(options: BackupOptions): Promise<{ dir: string; man
       format: FORMAT, version: FORMAT_VERSION, createdAt: new Date().toISOString(), store: config.kind, schemaVersion,
       online: !!options.online && config.kind === "postgres", counts: facts.counts, audit: facts.audit, receiptFiles,
       missingReceiptFiles: missing, unreferencedReceiptFiles: keys.filter((key) => !facts.referenced.has(key)).length,
+      protectedValues: { byKeyId: Object.fromEntries([...facts.protectedValues].map(([id, v]) => [id, v.count])) },
     };
     await writeFile(join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
     if (missing.length) log(`Warning: ${missing.length} receipt document(s) referenced by the store were not in ${receipts}.`);
+    const protectedCount = [...facts.protectedValues.values()].reduce((sum, v) => sum + v.count, 0);
+    if (protectedCount) log(`${protectedCount} protected profile value(s) under data key id(s) ${[...facts.protectedValues.keys()].join(", ")}: the backup cannot be read in those fields without that key; keep the key separately.`);
     return { dir, manifest };
   } catch (error) {
     // Nothing half-written is left behind as if it were a backup.
@@ -297,6 +336,8 @@ export interface RestoreReport {
   auditEntries: number;
   receiptFilesVerified: number;
   counts: Record<string, number>;
+  /** Protected profile values by key id, and the key ids the configured keys cannot read. */
+  protectedValues: { byKeyId: Record<string, number>; unreadableKeyIds: string[] };
 }
 
 async function readManifest(dir: string): Promise<Manifest> {
@@ -384,7 +425,18 @@ async function verifyRestored(manifest: Manifest, log: Log): Promise<RestoreRepo
     }
     log(`Verified: audit chain intact (${facts.audit.entries} entries), row counts and last audit hash as in the backup, ${verified} receipt document(s) readable with matching sha256.`);
     if (manifest.missingReceiptFiles.length) log(`Note: ${manifest.missingReceiptFiles.length} receipt document(s) were already missing when the backup was taken.`);
-    return { store: manifest.store, auditEntries: facts.audit.entries, receiptFilesVerified: verified, counts: facts.counts };
+    // Protected profile fields: one value per key id, read with the configured keys (never printed).
+    const { decryptField } = await import("../lib/profile/crypto");
+    const unreadable: string[] = [];
+    for (const [keyId, { sample }] of facts.protectedValues) {
+      try { decryptField(sample.userId, sample.field, sample.envelope); } catch { unreadable.push(keyId); }
+    }
+    const byKeyId = Object.fromEntries([...facts.protectedValues].map(([id, v]) => [id, v.count]));
+    if (facts.protectedValues.size && !unreadable.length) log(`Protected profile fields readable with the configured data key(s) (key id(s) ${Object.keys(byKeyId).join(", ")}).`);
+    for (const keyId of unreadable) {
+      log(`WARNING: ${byKeyId[keyId]} protected profile value(s) under data key id ${keyId} cannot be read with the configured keys. Set SAFIRI_DATA_KEY (or SAFIRI_DATA_KEYS_PREVIOUS) to the key used when the backup was taken; without it those fields are lost. Everything else was restored.`);
+    }
+    return { store: manifest.store, auditEntries: facts.audit.entries, receiptFilesVerified: verified, counts: facts.counts, protectedValues: { byKeyId, unreadableKeyIds: unreadable } };
   } finally {
     await shutdownStore();
   }

@@ -11,7 +11,8 @@ import type { BookingLeg, Trip, User } from "../db/schema";
 import type { PlannedNotification } from "./rules";
 
 export interface RenderContext {
-  trip: Trip;
+  /** Absent only for notices about a person (profile-incomplete, delegation) that name no trip. */
+  trip: Trip | undefined;
   recipient: User;
   users: User[];
   /** SAFIRI_PUBLIC_URL without trailing slash, or null for no links. */
@@ -27,8 +28,15 @@ export interface RenderedEmail {
 const SIMULATED_NOTICE =
   "This is a SIMULATED booking: no real flight tickets or hotel rooms were reserved and no card was charged. References below are demonstration references.";
 
+const SIMULATED_CHANGE_NOTICE =
+  "This change is SIMULATED: no real reservation was changed and no card was charged or refunded. References below are demonstration references.";
+const SIMULATED_CANCEL_NOTICE =
+  "This cancellation is SIMULATED: no real reservation was cancelled and no card was refunded. References below are demonstration references.";
+
 export function renderNotification(planned: PlannedNotification, ctx: RenderContext): RenderedEmail {
-  const { trip } = ctx;
+  if (planned.detail.kind === "profile-incomplete" || planned.detail.kind === "delegation") return renderPersonNotice(planned.detail, ctx);
+  const trip = ctx.trip;
+  if (!trip) throw new Error(`A ${planned.kind} notification needs its trip.`);
   const name = (id: string | undefined) => {
     const user = ctx.users.find((candidate) => candidate.id === id);
     return user ? fullName(user) : "a colleague";
@@ -86,6 +94,58 @@ export function renderNotification(planned: PlannedNotification, ctx: RenderCont
       if (showAmounts && detail.chargedZar !== undefined) facts.push(["Charged (simulated)", zar(detail.chargedZar)]);
       break;
     }
+    case "approval-overdue": {
+      subject = `Overdue approval: ${headline} (${trip.id})`;
+      const due = detail.dueAt ? saTime(detail.dueAt) : null;
+      intro.push(due
+        ? `${name(trip.ownerId)}'s trip has been waiting for your approval as ${detail.roleLabel} and was due by ${due}.`
+        : `${name(trip.ownerId)}'s trip has been waiting for your approval as ${detail.roleLabel} beyond the organisation's due time.`);
+      intro.push("This is a reminder only: nothing happens automatically, the trip is not approved, declined or passed to anyone else. It waits for your decision.");
+      if (detail.workingHoursWaited !== null) facts.push(["Waiting", `${detail.workingHoursWaited} working hours`]);
+      if (detail.round > 1) facts.push(["Approval round", String(detail.round)]);
+      if (showAmounts && totalZar) facts.push(["Total", zar(totalZar)]);
+      closing.push("Sign in to Safiri to approve or decline. You get one reminder per approval.");
+      break;
+    }
+    case "change-request": {
+      const cancel = detail.changeType === "cancellation";
+      subject = `${cancel ? "Cancellation" : "Change"} to approve: ${headline} (${trip.id})`;
+      intro.push(cancel
+        ? `${name(trip.ownerId)} asks to cancel a booked trip. As ${detail.roleLabel}, your approval is needed before anything is cancelled or refunded.`
+        : `${name(trip.ownerId)} asks to change a booked trip. As ${detail.roleLabel}, your approval is needed before anything is rebooked or charged.`);
+      facts.push(["Request", detail.changeRequestId]);
+      facts.push(["Reason", detail.reason]);
+      if (detail.newStartDate || detail.newEndDate) facts.push(["New dates", dateRange(detail.newStartDate ?? trip.startDate, detail.newEndDate ?? trip.endDate)]);
+      if (showAmounts && detail.currentTotalZar !== null) facts.push(["Current total", zar(detail.currentTotalZar)]);
+      if (showAmounts && !cancel && detail.proposedTotalZar !== null) facts.push(["Proposed total", zar(detail.proposedTotalZar)]);
+      if (showAmounts && detail.deltaZar !== null && detail.deltaZar !== 0) {
+        facts.push([detail.deltaZar > 0 ? "Additional charge (simulated)" : "Refund (simulated)", zar(Math.abs(detail.deltaZar))]);
+      }
+      closing.push("Sign in to Safiri to approve or decline the request. For security this e-mail has no approve button.");
+      break;
+    }
+    case "change-result": {
+      const cancel = detail.changeType === "cancellation";
+      const what = cancel ? "cancellation" : "change";
+      if (detail.outcome === "declined") {
+        subject = `${cancel ? "Cancellation" : "Change"} declined: ${headline} (${trip.id})`;
+        intro.push(`${name(detail.approverId)} declined your ${what} request. Your booking stays as it was; nothing was cancelled, rebooked or charged.`);
+      } else {
+        subject = `[Simulated] ${cancel ? "Trip cancelled" : "Trip changed"}: ${headline} (${trip.id})`;
+        intro.push(cancel ? SIMULATED_CANCEL_NOTICE : SIMULATED_CHANGE_NOTICE);
+        intro.push(cancel
+          ? `${name(detail.approverId)} approved your cancellation. The reservations are cancelled.`
+          : `${name(detail.approverId)} approved your change and the trip was rebooked.`);
+        if (showAmounts && detail.paymentDeltaZar !== undefined && detail.paymentDeltaZar !== 0) {
+          facts.push([detail.paymentDeltaZar > 0 ? "Additional charge (simulated)" : "Refund (simulated)", zar(Math.abs(detail.paymentDeltaZar))]);
+        }
+        if (detail.paymentReference) facts.push(["Payment reference (simulated)", detail.paymentReference]);
+        if (!cancel) legs = (trip.bookings ?? []).filter((leg) => leg.status === "confirmed" || leg.reference);
+      }
+      facts.push(["Request", detail.changeRequestId]);
+      if (detail.note) facts.push(["Note from approver", detail.note]);
+      break;
+    }
     case "action-needed": {
       if (detail.reason === "price-change") {
         subject = `Action needed: price changed for ${headline} (${trip.id})`;
@@ -138,6 +198,79 @@ export function renderNotification(planned: PlannedNotification, ctx: RenderCont
   ].join("\n");
 
   return { subject: oneLine(subject), text, html };
+}
+
+/** Profile and delegation notices: about a person, with or without a trip. */
+function renderPersonNotice(detail: Extract<PlannedNotification["detail"], { kind: "profile-incomplete" | "delegation" }>, ctx: RenderContext): RenderedEmail {
+  const name = (id: string | undefined) => {
+    const user = ctx.users.find((candidate) => candidate.id === id);
+    return user ? fullName(user) : "a colleague";
+  };
+  let subject: string;
+  const intro: string[] = [];
+  const facts: Array<[string, string]> = [];
+  let link: string | null = null;
+  if (detail.kind === "profile-incomplete") {
+    const trip = ctx.trip;
+    subject = trip ? `Profile details needed before booking (${trip.id})` : "Your traveller profile is incomplete";
+    intro.push(trip
+      ? `Your traveller profile is missing details that are needed before ${trip.destination} can be booked.`
+      : "Your traveller profile is missing details that bookings need.");
+    if (detail.missing.length) facts.push(["Missing", detail.missing.map((item) => PROFILE_ITEMS[item] ?? item).join(", ")]);
+    if (trip) facts.push(["Trip", trip.id]);
+    intro.push("Add them yourself in Safiri under My profile. Nobody else can see your document number or date of birth, and this e-mail never contains them.");
+    link = ctx.publicUrl ? `${ctx.publicUrl}/#profile` : null;
+  } else {
+    const period = [detail.from ? `from ${day(detail.from) || detail.from}` : "", detail.until ? `until ${day(detail.until) || detail.until}` : ""].filter(Boolean).join(" ");
+    if (detail.ended) {
+      subject = "Approval stand-in ended";
+      intro.push(detail.role === "delegate"
+        ? `You no longer approve on behalf of ${name(detail.delegatorId)}. Approvals go to them again.`
+        : `${name(detail.delegateId)} no longer approves on your behalf. Approvals come to you again.`);
+    } else {
+      subject = detail.role === "delegate" ? `You are standing in for ${name(detail.delegatorId)}` : `${name(detail.delegateId)} is standing in for you`;
+      intro.push(detail.role === "delegate"
+        ? `${name(detail.delegatorId)}'s approvals come to you${period ? ` ${period}` : ""}. Decisions you make are recorded under your own name, as their stand-in.`
+        : `Your approvals go to ${name(detail.delegateId)}${period ? ` ${period}` : ""}. Their decisions are recorded under their own name, as your stand-in.`);
+    }
+    intro.push("If you did not expect this, tell your administrator.");
+    link = ctx.publicUrl ? `${ctx.publicUrl}/#approvals` : null;
+  }
+  const footer = "Automated message from Safiri. Replies to this address are not read.";
+  const text = [
+    `Hello ${ctx.recipient.firstName},`, "",
+    ...intro.flatMap((line) => [line, ""]),
+    ...facts.map(([label, value]) => `${label}: ${value}`),
+    ...(facts.length ? [""] : []),
+    link ? `Open Safiri: ${link}` : "Open Safiri to see the details.",
+    "", "-- ", footer,
+  ].join("\n");
+  const html = [
+    "<!doctype html><html><body style=\"font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1d2433;line-height:1.5\">",
+    `<p>Hello ${esc(ctx.recipient.firstName)},</p>`,
+    ...intro.map((line) => `<p>${esc(line)}</p>`),
+    ...(facts.length ? ["<table cellpadding=\"4\" style=\"border-collapse:collapse\">", ...facts.map(([label, value]) => `<tr><td style="color:#5b6475">${esc(label)}</td><td>${esc(value)}</td></tr>`), "</table>"] : []),
+    link ? `<p><a href="${esc(link)}">Open Safiri</a></p>` : "<p>Open Safiri to see the details.</p>",
+    `<p style="color:#8a93a5;font-size:12px">${esc(footer)}</p>`,
+    "</body></html>",
+  ].join("\n");
+  return { subject: oneLine(subject), text, html };
+}
+
+const PROFILE_ITEMS: Record<string, string> = {
+  "legal-name": "legal name as in the travel document",
+  "travel-document": "travel document",
+  "document-expired": "a travel document that is still valid",
+  "date-of-birth": "date of birth",
+  nationality: "nationality",
+};
+
+/** "5 Dec 2026 14:30 SAST" (UTC+2, no daylight saving). */
+function saTime(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  const sa = new Date(ms + 2 * 3_600_000).toISOString();
+  return `${day(sa.slice(0, 10))} ${sa.slice(11, 16)} SAST`;
 }
 
 const fullName = (user: User) => `${user.firstName} ${user.lastName}`.trim();

@@ -50,6 +50,7 @@ import type { CostCentre, Trip, User } from "../lib/db/schema";
 import { bootStore, shutdownStore } from "../lib/server/bootstrap";
 import { createOrg } from "./create-org";
 import { createAdmin } from "./create-admin";
+import { sendOverdueReminders } from "../lib/org/approval-sla";
 
 /* ------------------------------------------------------------------ */
 /* Virtual clock (this process only)                                    */
@@ -80,15 +81,33 @@ function uninstallVirtualClock() {
   virtualMs = null;
 }
 
-/** Set business date (SAFIRI_DEMO_DATE) and the clock to a South African local time. */
+/**
+ * The one place the seeder moves time: the business calendar
+ * (SAFIRI_DEMO_DATE) and this process's virtual clock. When the application
+ * gets an injectable business clock for settlement, decisions and
+ * submissions, set it here as well; the virtual clock is then needed only for
+ * the stamps that clock does not cover (audit entries, record created/updated
+ * times, receipt review history, notification outbox rows).
+ */
+function setClock(ms: number) {
+  virtualMs = ms;
+  process.env.SAFIRI_DEMO_DATE = new RealDate(ms + 2 * 3600_000).toISOString().slice(0, 10);
+}
+
+/** Set business date and clock to a South African local time. */
 function at(day: string, hhmm = "09:00") {
-  virtualMs = RealDate.parse(`${day}T${hhmm}:00.000+02:00`);
-  process.env.SAFIRI_DEMO_DATE = day;
+  setClock(RealDate.parse(`${day}T${hhmm}:00.000+02:00`));
 }
 
 function atMs(ms: number) {
-  virtualMs = ms;
-  process.env.SAFIRI_DEMO_DATE = new RealDate(ms + 2 * 3600_000).toISOString().slice(0, 10);
+  setClock(ms);
+}
+
+/** 10:00 SA time `days` calendar days after `ms`, moved past a weekend. */
+function morningAfter(ms: number, days: number): number {
+  let date = new RealDate(ms + 2 * 3600_000 + days * 86_400_000).toISOString().slice(0, 10);
+  while ([0, 6].includes(new RealDate(`${date}T00:00:00Z`).getUTCDay())) date = addDays(date, 1);
+  return RealDate.parse(`${date}T10:00:00.000+02:00`);
 }
 
 /** `minutes` later, moved to 08:30 the next weekday if that falls outside 08:00–17:00 SA time. */
@@ -180,6 +199,9 @@ async function loadRoutes() {
     users: await import("../app/api/admin/users/route"),
     policy: await import("../app/api/admin/approval-policy/route"),
     hotelCaps: await import("../app/api/admin/hotel-caps/route"),
+    approvalSla: await import("../app/api/admin/approval-sla/route"),
+    allowanceRates: await import("../app/api/admin/allowances/route"),
+    allowances: await import("../app/api/expenses/allowances/route"),
     start: await import("../app/api/trips/start/route"),
     advance: await import("../app/api/trips/[id]/advance/route"),
     receipts: await import("../app/api/expenses/receipts/route"),
@@ -389,6 +411,8 @@ const weekday = (date: string) => {
   const dow = new RealDate(`${date}T00:00:00Z`).getUTCDay();
   return dow === 6 ? addDays(date, 2) : dow === 0 ? addDays(date, 1) : date;
 };
+const saMonthOf = (iso: string) => new RealDate(RealDate.parse(iso) + 2 * 3600_000).toISOString().slice(0, 7);
+const daysBetween = (from: string, to: string) => Math.round((RealDate.parse(`${to}T00:00:00Z`) - RealDate.parse(`${from}T00:00:00Z`)) / 86_400_000);
 const addDays = (date: string, days: number) => new RealDate(RealDate.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
 /* ------------------------------------------------------------------ */
@@ -401,8 +425,14 @@ export interface SeedSampleResult {
   trips: { total: number; booked: number; declined: number; cancelled: number; pending: number; byRoute: Record<Route, number> };
   expenseClaims: number;
   receipts: number;
+  allowanceLines: number;
+  changes: { requested: number; completed: number; declined: number; pending: number; cancellations: number };
+  overdueReminders: number;
   months: string[];
 }
+
+/** Approval due time for the sample: 8 working hours, 08:00–17:00 SA time, one reminder. */
+export const SAMPLE_SLA = { workingHours: 8, dayStartHour: 8, dayEndHour: 17, remind: true } as const;
 
 /** Call after bootStore(). */
 export async function seedSample(options: SeedSampleOptions): Promise<SeedSampleResult> {
@@ -484,6 +514,18 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
         cookie, method: "PUT", path: "/api/admin/hotel-caps",
         body: { defaultNightlyCapZar: 2400, seasons: [], cities: [] },
       }), "hotel caps");
+      expectOk(await call(routes.approvalSla.PATCH, { cookie, method: "PATCH", path: "/api/admin/approval-sla", body: SAMPLE_SLA }), "approval due time");
+      const effectiveFrom = process.env.SAFIRI_DEMO_DATE!;
+      expectOk(await call(routes.allowanceRates.PATCH, {
+        cookie, method: "PATCH", path: "/api/admin/allowances",
+        body: {
+          perDiem: {
+            domestic: [{ effectiveFrom, amountZarPerDay: 450, note: "Sample rate" }],
+            international: [{ effectiveFrom, amountZarPerDay: 1200, note: "Sample rate" }],
+          },
+          mileage: [{ effectiveFrom, ratePerKmZar: 4.84, note: "Sample rate" }],
+        },
+      }), "allowance rates");
     });
     await db.tx(() => {
       for (const dept of DEPARTMENTS) {
@@ -497,6 +539,9 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
     const plan = planTrips(r, options.endMonth);
     const counts = { total: 0, booked: 0, declined: 0, cancelled: 0, pending: 0, byRoute: { self: 0, single: 0, dual: 0 } as Record<Route, number> };
     const forExpenses: Array<{ trip: Trip; kind: "full" | "light" }> = [];
+    const overdueMonth = shiftMonth(options.endMonth, -2);
+    let overdueReminders = 0;
+    let overdueDone = false;
     for (const item of plan) {
       const template = TEMPLATES[item.template];
       const ownerId = ids[item.owner];
@@ -550,6 +595,14 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
         else if (trip.stage === "distribute") { opKey = "finish"; actorId = ownerId; }
         else break;
         cursor = officeHoursAfter(cursor, r.int(45, 300));
+        if (!overdueDone && trip.stage === "approve" && item.month === overdueMonth && item.ending === "booked" && item.route === "single") {
+          // One approval left waiting two days: past its due time, the reminder pass sends the
+          // approver an overdue e-mail (as the notification worker's timer would), then they decide.
+          overdueDone = true;
+          atMs(morningAfter(cursor, 2));
+          overdueReminders += (await db.tx(() => sendOverdueReminders(SAMPLE_ORG_ID, new Date()))).length;
+          cursor = virtualMs! + 30 * 60_000;
+        }
         atMs(cursor);
         trip = expectOk(await asDemo(() => call(routes.advance.POST, {
           id: trip.id, path: `/api/trips/${trip.id}/advance`,
@@ -565,13 +618,14 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
 
     /* Expense claims with manual receipts, signed in as the owner and as finance */
     let receiptCount = 0;
+    let allowanceLines = 0;
     let claimIndex = 0;
     for (const { trip, kind } of forExpenses) {
       const claimDay = addDays(trip.endDate.slice(0, 10), 2);
       at(claimDay, "08:30");
       const claim = await asSignedIn(routes, trip.ownerId, async (cookie) => expectOk(await call(routes.start.POST, {
         cookie, path: "/api/trips/start",
-        body: { prompt: `Reconcile expenses from ${trip.destination} (${trip.id}) (sample).`, pipeline: "expense", tripSeed: { sourceTripId: trip.id } },
+        body: { prompt: `Reconcile expenses from ${trip.destination} (${trip.id}) (sample).`, pipeline: "expense", tripSeed: { sourceTripId: trip.id, startDate: trip.startDate, endDate: trip.endDate } },
       }), "start claim").trip as Trip);
       const tripDay = trip.startDate.slice(0, 10);
       const dinner = r.vary(1450, 0.2);
@@ -601,6 +655,19 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
           receiptIds.push(expectOk(result, `receipt ${line.body.vendor}`).receipt.id);
           receiptCount += 1;
         }
+        // Allowance lines (no receipt, no VAT) at the organisation's rates.
+        if (claimIndex % 2 === 0) {
+          // Dates default to every day of the claim's trip (given the source trip's dates when it started).
+          receiptIds.push(expectOk(await call(routes.allowances.POST, { cookie, path: "/api/expenses/allowances", body: { tripId: claim.id, kind: "per-diem", region: ["Durban", "Cape Town", "Port Elizabeth"].includes(trip.destination ?? "") ? "domestic" : "international", description: "Per diem for the trip days (sample)." } }), "per diem").receipt.id);
+          allowanceLines += 1;
+        }
+        if (claimIndex % 3 === 0) {
+          receiptIds.push(expectOk(await call(routes.allowances.POST, {
+            cookie, path: "/api/expenses/allowances",
+            body: { tripId: claim.id, kind: "mileage", date: tripDay, distanceKm: 38 + claimIndex * 7, route: "Home – OR Tambo and back (sample)", vehicle: "Own car" },
+          }), "mileage").receipt.id);
+          allowanceLines += 1;
+        }
       });
       // Finance works the queue: some items decided, some sent back, some left pending.
       at(addDays(claimDay, 1), "11:00");
@@ -617,10 +684,15 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
       });
       claimIndex += 1;
     }
-    log(`${forExpenses.length} expense claims with ${receiptCount} manual receipts.`);
+    log(`${forExpenses.length} expense claims with ${receiptCount} manual receipts and ${allowanceLines} allowance lines.`);
+
+    /* Changes and cancellations, requested by the owner and decided by the approvers */
+    const changes = await seedChanges(routes, options.endMonth, new Set(forExpenses.map((f) => f.trip.id)));
+    log(`${changes.requested} change or cancellation requests: ${changes.completed} carried out (${changes.cancellations} cancellation), ${changes.declined} declined, ${changes.pending} pending; ${overdueReminders} overdue approval reminder(s).`);
 
     return {
       orgId: SAMPLE_ORG_ID, adminEmail, trips: counts, expenseClaims: forExpenses.length, receipts: receiptCount,
+      allowanceLines, changes, overdueReminders,
       months: Array.from({ length: 6 }, (_, i) => shiftMonth(options.endMonth, i - 5)),
     };
   } finally {
@@ -628,6 +700,77 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
     if (previousAiMode === undefined) delete process.env.SAFIRI_AI_MODE; else process.env.SAFIRI_AI_MODE = previousAiMode;
     if (previousDemoDate === undefined) delete process.env.SAFIRI_DEMO_DATE; else process.env.SAFIRI_DEMO_DATE = previousDemoDate;
   }
+}
+
+/**
+ * Change and cancellation requests on booked trips that have no expense
+ * claim, single approval only, picked by settlement order (no random draws,
+ * so the trip figures above do not move):
+ *   one night longer (additional charge), one night shorter (refund),
+ *   a change that is declined, a cancellation (full refund), and a change
+ *   still pending in the last month.
+ */
+async function seedChanges(routes: Routes, endMonth: string, withClaims: Set<string>) {
+  const out = { requested: 0, completed: 0, declined: 0, pending: 0, cancellations: 0 };
+  const candidates = db.state.trips
+    .filter((t) => t.orgId === SAMPLE_ORG_ID && t.status === "booked" && t.stage === "done" && t.paymentRecord && !withClaims.has(t.id) && t.approvalWorkflow?.kind !== "dual")
+    .sort((a, b) => RealDate.parse(a.paymentRecord!.settledAt) - RealDate.parse(b.paymentRecord!.settledAt));
+  const settledMonth = (t: Trip) => new RealDate(RealDate.parse(t.paymentRecord!.settledAt) + 2 * 3600_000).toISOString().slice(0, 7);
+  const used = new Set<string>();
+  const pick = (month: string, test: (t: Trip) => boolean = () => true) => {
+    const found = candidates.find((t) => !used.has(t.id) && settledMonth(t) === month && test(t))
+      ?? candidates.find((t) => !used.has(t.id) && settledMonth(t) <= month && test(t));
+    if (found) used.add(found.id);
+    return found;
+  };
+  const nights = (t: Trip) => daysBetween(t.startDate.slice(0, 10), t.endDate.slice(0, 10));
+  const hasHotel = (t: Trip) => t.bookings.some((leg) => leg.kind === "hotel" && leg.status !== "cancelled");
+  const firstWorkdayOf = (month: string) => morningAfter(RealDate.parse(`${month}-01T10:00:00.000+02:00`), 0);
+  const plan: Array<{ trip: Trip | undefined; op: "request-change" | "request-cancellation"; args: (t: Trip) => Record<string, unknown>; decide: "approve" | "decline" | null; after: number; when?: (t: Trip) => number }> = [
+    { trip: pick(shiftMonth(endMonth, -4), hasHotel), op: "request-change", decide: "approve", after: 3,
+      args: (t) => ({ reason: "The client workshop runs a day longer (sample).", endDate: addDays(t.endDate.slice(0, 10), 1) }) },
+    { trip: pick(shiftMonth(endMonth, -3), (t) => hasHotel(t) && nights(t) >= 2), op: "request-change", decide: "approve", after: 2,
+      args: (t) => ({ reason: "Second workshop day cancelled by the client (sample).", endDate: addDays(t.endDate.slice(0, 10), -1) }) },
+    { trip: pick(shiftMonth(endMonth, -2), hasHotel), op: "request-change", decide: "decline", after: 2,
+      args: (t) => ({ reason: "Would like to stay over the weekend (sample).", endDate: addDays(t.endDate.slice(0, 10), 2) }) },
+    // Paid late in one month, travelling in the next: cancelled on the next month's first working day,
+    // so the refund settles in a later month than the charge.
+    { trip: pick(shiftMonth(endMonth, -2), (t) => t.startDate.slice(0, 10) > new RealDate(firstWorkdayOf(shiftMonth(endMonth, -1)) + 2 * 3600_000).toISOString().slice(0, 10)) ?? pick(shiftMonth(endMonth, -1)),
+      op: "request-cancellation", decide: "approve", after: 4,
+      when: (t) => (saMonthOf(t.paymentRecord!.settledAt) === shiftMonth(endMonth, -2) ? firstWorkdayOf(shiftMonth(endMonth, -1)) : NaN),
+      args: () => ({ reason: "The customer postponed the meeting indefinitely (sample)." }) },
+    { trip: pick(endMonth, hasHotel), op: "request-change", decide: null, after: 1,
+      args: (t) => ({ reason: "Customer asked to move the visit by a day (sample).", startDate: addDays(t.startDate.slice(0, 10), 1), endDate: addDays(t.endDate.slice(0, 10), 1) }) },
+  ];
+  for (const step of plan) {
+    let trip = step.trip;
+    if (!trip) continue;
+    // Requested in office hours a few days after payment, before travel.
+    const planned = step.when?.(trip);
+    let cursor = planned !== undefined && Number.isFinite(planned) ? planned : officeHoursAfter(morningAfter(RealDate.parse(trip.paymentRecord!.settledAt), Math.min(step.after, Math.max(0, daysBetween(new RealDate(RealDate.parse(trip.paymentRecord!.settledAt) + 2 * 3600_000).toISOString().slice(0, 10), trip.startDate.slice(0, 10)) - 1))), 0);
+    atMs(cursor);
+    trip = expectOk(await asDemo(() => call(routes.advance.POST, {
+      id: trip!.id, path: `/api/trips/${trip!.id}/advance`,
+      body: { opKey: step.op, actorId: trip!.ownerId, expectedStage: trip!.stage, args: step.args(trip!) },
+    })), `${step.op} ${trip.id}`).trip as Trip;
+    out.requested += 1;
+    if (!step.decide) { out.pending += 1; continue; }
+    for (let guard = 0; guard < 4 && (trip.stage === "approve" || trip.stage === "finance-approve"); guard += 1) {
+      const gate = trip.approvalWorkflow?.steps?.find((s) => s.key === trip!.stage);
+      const decline = step.decide === "decline";
+      const opKey = trip.stage === "approve" ? (decline ? "decline" : "approve") : (decline ? "finance-decline" : "finance-approve");
+      cursor = officeHoursAfter(cursor, 90);
+      atMs(cursor);
+      trip = expectOk(await asDemo(() => call(routes.advance.POST, {
+        id: trip!.id, path: `/api/trips/${trip!.id}/advance`,
+        body: { opKey, actorId: gate?.actorId, expectedStage: trip!.stage, ...(decline ? { note: "Please keep the original dates (sample)." } : {}) },
+      })), `${opKey} change ${trip.id}`).trip as Trip;
+    }
+    const request = trip.changeRequests?.at(-1);
+    if (request?.status === "completed") { out.completed += 1; if (request.type === "cancellation") out.cancellations += 1; }
+    else if (request?.status === "declined") out.declined += 1;
+  }
+  return out;
 }
 
 async function main() {
