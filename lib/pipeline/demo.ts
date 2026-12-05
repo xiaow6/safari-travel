@@ -4,7 +4,7 @@ import { callTool } from "../agents/tools";
 import { db } from "../db/store";
 import { getDemoNow } from "../server/config";
 import { needsReservation } from "../providers/fulfilment";
-import { businessNowMs } from "../travel/time";
+import { businessNowMs } from "./clock";
 import { approvalKind } from "./approval";
 import { justificationOf } from "../policy/justification";
 import type { AiToolCall, Trip } from "../db/schema";

@@ -2,6 +2,7 @@
  * Bridges stored records (trips, cart legs, search offers) to the pure policy
  * rules in ./rules. Reads the store; changes nothing.
  */
+import { businessNowIso } from "../pipeline/clock";
 import { db } from "../db/store";
 import type { BookingLeg, HotelCapPolicy, PolicyCapCheck, Trip } from "../db/schema";
 import { resolveCity } from "../agents/inventory-gen";
@@ -117,7 +118,7 @@ export function recordPolicyAtSubmission(trip: Trip): void {
   if (!evaluation) return;
   trip.policyAtSubmission = {
     round: trip.approvalWorkflow?.round ?? 1,
-    at: new Date().toISOString(),
+    at: businessNowIso(),
     outcome: evaluation.outcome,
     results: evaluation.results,
     hotelCaps: structuredClone(hotelCapsForTrip(trip)),

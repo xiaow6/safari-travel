@@ -46,7 +46,7 @@ export function createDemoReservationProvider(options: DemoReservationProviderOp
     },
 
     async cancel(request: CancellationRequest): Promise<CancellationResult> {
-      return { reference: request.reference, status: "cancelled", cancelledAt: new Date().toISOString() };
+      return { reference: request.reference, status: "cancelled", cancelledAt: new Date(now()).toISOString() };
     },
   };
 }

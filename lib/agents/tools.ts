@@ -10,6 +10,9 @@
  * Tools intentionally small + composable. Cost-of-failure is logged to audit.
  */
 
+import { flightTargetPrice, hotelTargetPrice } from "../policy/target-price";
+import { hotelCapsForTrip } from "../policy/trip";
+import { businessNowIso } from "../pipeline/clock";
 import { appendAudit, db, newId } from "../db/store";
 import { demoReference } from "./demo-reference";
 import { assertCartEditable } from "../pipeline/approval";
@@ -251,7 +254,7 @@ const searchFlights: ToolDef = {
       policy: policyCtx ? evaluateOfferForTrip(itemFromFlightOffer(offer), otherLegsFor(trip, "flight", { from: offer.from, to: offer.to }), policyCtx, trip) : null,
     }));
     if (trip) recordIssuedOffers(trip, "flight", offers);
-    return { count: fares.length, fares };
+    return { count: fares.length, fares, targetPrice: flightTargetPrice(offers) };
   },
 };
 
@@ -296,7 +299,7 @@ const searchHotels: ToolDef = {
       policy: policyCtx ? evaluateOfferForTrip(itemFromHotelOffer(offer), otherLegsFor(trip, "hotel"), policyCtx, trip) : null,
     }));
     if (trip) recordIssuedOffers(trip, "hotel", offers);
-    return { count: hotels.length, hotels };
+    return { count: hotels.length, hotels, targetPrice: hotelTargetPrice(offers, policyCtx?.hotelCaps ?? (trip ? hotelCapsForTrip(trip) : null)) };
   },
 };
 
@@ -854,7 +857,7 @@ const notify: ToolDef = {
     return {
       travellerId: String(args.travellerId),
       delivered: channels,
-      deliveredAt: new Date().toISOString(),
+      deliveredAt: businessNowIso(),
     };
   },
 };
