@@ -17,12 +17,14 @@ export function createSession(userId: string, now = Date.now()): { token: string
   db.state.authSessions = (db.state.authSessions ?? []).filter((session) => Date.parse(session.expiresAt) > now);
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(now + SESSION_TTL_MS);
+  const role = db.state.users.find((user) => user.id === userId)?.role;
   db.state.authSessions.push({
     id: `SES-${randomUUID()}`,
     userId,
     tokenHash: hashToken(token),
     createdAt: new Date(now).toISOString(),
     expiresAt: expiresAt.toISOString(),
+    ...(role ? { role } : {}),
   });
   return { token, expiresAt };
 }
@@ -33,9 +35,15 @@ export function revokeSession(token: string): void {
   db.state.authSessions = (db.state.authSessions ?? []).filter((session) => session.tokenHash !== tokenHash);
 }
 
-/** Must run inside db.tx. Used after a password change. */
-export function revokeUserSessions(userId: string): void {
+/**
+ * Must run inside db.tx. Ends every session of the person: after a password
+ * change, deactivation, a new setup link, or "sign out everywhere".
+ * Returns how many were ended.
+ */
+export function revokeUserSessions(userId: string): number {
+  const before = (db.state.authSessions ?? []).length;
   db.state.authSessions = (db.state.authSessions ?? []).filter((session) => session.userId !== userId);
+  return before - db.state.authSessions.length;
 }
 
 export function userForToken(token: string | undefined, now = Date.now()): User | undefined {
@@ -45,7 +53,11 @@ export function userForToken(token: string | undefined, now = Date.now()): User 
   if (!session || !(Date.parse(session.expiresAt) > now)) return undefined;
   const user = db.state.users.find((candidate) => candidate.id === session.userId);
   // A deactivated account has no session, even one issued before deactivation.
-  return user && !user.deactivatedAt ? user : undefined;
+  if (!user || user.deactivatedAt) return undefined;
+  // A role change ends the sessions opened under the old role (sessions from
+  // before this check carry no role and run to their expiry).
+  if (session.role && session.role !== user.role) return undefined;
+  return user;
 }
 
 export function readCookie(req: Request, name: string): string | undefined {

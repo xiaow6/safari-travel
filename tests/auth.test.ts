@@ -326,6 +326,52 @@ describe("login, sessions and logout", () => {
     assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie })))).status, 401, "the old cookie no longer works");
   });
 
+  it("sign out everywhere ends every session of the person, and only theirs", async () => {
+    const one = await login("USR-sipho");
+    const two = await login("USR-sipho");
+    const other = await login("USR-mandla");
+    const response = await logoutRoute.POST(request({ everywhere: true }, { cookie: one.cookie }));
+    assert.match(response.headers.get("set-cookie") ?? "", /safiri_session=; .*Max-Age=0/);
+    const result = await read(response);
+    assert.deepEqual([result.status, result.body], [200, { ok: true, ended: 2 }]);
+    assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie: one.cookie })))).status, 401);
+    assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie: two.cookie })))).status, 401, "the other browser is signed out too");
+    assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie: other.cookie })))).status, 200, "other people stay signed in");
+    const entry = store.db.state.auditLog.find((item) => item.action === "auth:logout-everywhere")!;
+    assert.deepEqual([entry.actorId, entry.payload], ["USR-sipho", { sessionsEnded: 2 }]);
+    // Without a session there is nobody to sign out everywhere.
+    const anonymous = await read(await logoutRoute.POST(request({ everywhere: true })));
+    assert.deepEqual([anonymous.status, anonymous.body], [200, { ok: true, ended: 0 }]);
+  });
+
+  it("a new setup link from an administrator, or a role change, ends the person's sessions", async () => {
+    const sipho = userOf("USR-sipho");
+    const adminId = "USR-auth-admin";
+    store.db.state.users.push({ ...structuredClone(sipho), id: adminId, email: "auth-admin@safiri.test", role: "admin", managerId: undefined, onBehalfGrants: undefined });
+    const secret = randomBytes(18).toString("base64url");
+    passwords.set(adminId, secret);
+    store.db.state.credentials.push({ userId: adminId, passwordHash: await password.hashPassword(secret), updatedAt: new Date().toISOString() });
+    const admin = await login(adminId);
+
+    const before = await login("USR-sipho");
+    const other = await login("USR-mandla");
+    const invited = await read(await inviteRoute.POST(request({}, { cookie: admin.cookie }), params("USR-sipho")));
+    assert.equal(invited.status, 201, JSON.stringify(invited.body));
+    assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie: before.cookie })))).status, 401, "a new setup link signs the person out");
+    assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie: other.cookie })))).status, 200);
+    assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie: admin.cookie })))).status, 200, "the administrator stays signed in");
+
+    const mandla = await login("USR-mandla");
+    const changed = await read(await adminUserRoute.PATCH(request({ role: "manager" }, { cookie: admin.cookie, method: "PATCH" }), params("USR-mandla")));
+    assert.equal(changed.status, 200, JSON.stringify(changed.body));
+    assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie: mandla.cookie })))).status, 401, "a session opened under the old role ends");
+    const again = await login("USR-mandla");
+    assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie: again.cookie })))).status, 200, "signing in again works under the new role");
+    const unchanged = await read(await adminUserRoute.PATCH(request({ department: "Treasury" }, { cookie: admin.cookie, method: "PATCH" }), params("USR-mandla")));
+    assert.equal(unchanged.status, 200);
+    assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie: again.cookie })))).status, 200, "other changes keep the session");
+  });
+
   it("a forged cookie value is not a session", async () => {
     assert.equal((await read(await tripsRoute.GET(request(undefined, { cookie: `safiri_session=${randomBytes(32).toString("base64url")}` })))).status, 401);
   });

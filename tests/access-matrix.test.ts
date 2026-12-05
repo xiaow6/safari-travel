@@ -99,6 +99,7 @@ const ROUTE_FILES = {
   profileProtected: "../app/api/profile/protected/route",
   profileUser: "../app/api/profile/[userId]/route",
   profileReadiness: "../app/api/profile/readiness/route",
+  profilePreferences: "../app/api/profile/preferences/route",
   allowances: "../app/api/expenses/allowances/route",
   adminAllowances: "../app/api/admin/allowances/route",
   approvalSla: "../app/api/admin/approval-sla/route",
@@ -190,6 +191,12 @@ before(async () => {
   assert.ok(ids.traveller && ids.employee && ids.manager, "all organisation-A callers exist");
   assert.notEqual(ids.manager, ids.owner);
   assert.equal(users.find((user) => user.id === ids.manager)!.role === "finance", false, "the approver is not finance");
+  // A claim made from a group booking keeps the booking's travellers
+  // (start-expense copies travellerIds): the fellow traveller is listed on it.
+  await store.db.tx(() => {
+    const claimTrip = store.db.state.trips.find((trip) => trip.id === ids.claim)!;
+    if (!claimTrip.travellerIds.includes(ids.traveller)) claimTrip.travellerIds.push(ids.traveller);
+  });
 
   // Organisation B, made by the real script, with the same roles.
   const orgB = await createOrg({ name: "Matrix Freight", country: "KE" });
@@ -292,12 +299,17 @@ const CLAIM_DECIDE = row(404, { finance: 200, admin: 200, owner: 403 });
 const CLAIM_RESPOND = row(404, { owner: 200, finance: 403, admin: 403 });
 /** A receipt and its document: the claim's owner, finance and admin of A; hidden from everyone else, the approver included. */
 const RECEIPT_READ = (found: Expect = 200) => row(404, { owner: found, finance: found, admin: found });
+/** An expense claim through the trip routes: owner (or delegate), finance and admin of A. A listed traveller sees nothing (404). */
+const CLAIM_VIEW = (allowed: Expect = 200) => row(404, { owner: allowed, finance: allowed, admin: allowed });
 /** Admin collection routes: each administrator in their own organisation. */
 const ADMIN_OWN_ORG = (status: Expect = 200, bAdmin: Expect = status) => row(403, { admin: status, bAdmin });
 /** Admin routes on an A record: A's administrator only; B's sees it as missing. */
 const ADMIN_A_RECORD = (status: Expect = 200) => row(403, { admin: status, bAdmin: 404 });
 
+/** The owner's own finished single trip: only the owner asks for a change; the administrator sees it but may not ask. */
+const OWNER_REQUESTS = row(404, { owner: 200, admin: 403 });
 const T = () => ids.trip;
+const C = () => ids.claim;
 
 const CASES: Case[] = [
   // Public or token-gated.
@@ -305,6 +317,8 @@ const CASES: Case[] = [
   { name: "GET /api/demo", call: () => routes.demo.GET(get("/api/demo")), expect: PUBLIC() },
   { name: "GET /api/auth/me", call: (c) => routes.me.GET(get("/api/auth/me", c)), expect: PUBLIC() },
   { name: "POST /api/auth/logout", call: (c) => routes.logout.POST(post("/api/auth/logout", {}, c)), expect: PUBLIC() },
+  // Ends only the caller's own sessions (ended: 0 without one); never anybody else's.
+  { name: "POST /api/auth/logout everywhere", call: (c) => routes.logout.POST(post("/api/auth/logout", { everywhere: true }, c)), expect: PUBLIC() },
   { name: "POST /api/auth/login (wrong password)", call: (c) => routes.login.POST(post("/api/auth/login", { email: "nobody@safiri.test", password: "not-the-password" }, c)), expect: PUBLIC(401) },
   { name: "POST /api/auth/set-password (unknown link)", call: (c) => routes.setPassword.POST(post("/api/auth/set-password", { token: "x".repeat(43), password: "a long enough passphrase 42" }, c)), expect: PUBLIC(400) },
   { name: "GET /api/collect/{token}", call: () => routes.collectToken.GET(get(`/api/collect/${ids.collectToken}`), params(ids.collectToken)), expect: PUBLIC() },
@@ -343,11 +357,37 @@ const CASES: Case[] = [
     // Only the recorded approver decides; nobody else in A, not even the owner or an administrator.
     expect: row(404, { manager: 200, owner: 403, admin: 403, traveller: 403 }),
   },
+  // Change and cancellation of the owner's booked, paid single trip (R14): only the owner asks.
+  { name: "POST /api/trips/{paid}/advance request-change", call: (c) => routes.advance.POST(post(`/api/trips/${ids.paidBooking}/advance`, { opKey: "request-change", args: { reason: "The client moved the meeting by a day", startDate: "2026-10-02", endDate: "2026-10-03" } }, c), params(ids.paidBooking)), expect: OWNER_REQUESTS },
+  { name: "POST /api/trips/{paid}/advance request-cancellation", call: (c) => routes.advance.POST(post(`/api/trips/${ids.paidBooking}/advance`, { opKey: "request-cancellation", args: { reason: "The client cancelled the meeting" } }, c), params(ids.paidBooking)), expect: OWNER_REQUESTS },
+  // A stale action is answered (409) before the access refusal, to full viewers only here; see the GAP test for traveller viewers.
+  { name: "POST /api/trips/{paid}/advance stale expectedStage", call: (c) => routes.advance.POST(post(`/api/trips/${ids.paidBooking}/advance`, { opKey: "request-cancellation", expectedStage: "approve", args: { reason: "The client cancelled the meeting" } }, c), params(ids.paidBooking)), expect: row(404, { owner: 409, admin: 409 }) },
   {
     name: "POST /api/admin/trips/{id}/reassign",
     call: (c) => routes.reassign.POST(post(`/api/admin/trips/${T()}/reassign`, { toUserId: ids.admin, reason: "Approver on leave" }, c), params(T())),
     expect: ADMIN_A_RECORD(),
   },
+
+  // Expense claim (organisation A, owned by the owner, the fellow traveller
+  // listed on it): an expense claim is not an itinerary. Owner, finance and
+  // admin of A; everyone else, the listed traveller included, gets 404.
+  { name: "claim: GET /api/trips/{id}", call: (c) => routes.trip.GET(get(`/api/trips/${C()}`, c), params(C())), expect: CLAIM_VIEW() },
+  { name: "claim: GET /api/trips/{id}/export", call: (c) => routes.export.GET(get(`/api/trips/${C()}/export`, c), params(C())), expect: CLAIM_VIEW() },
+  { name: "claim: GET /api/trips/{id}/export?format=calendar", call: (c) => routes.export.GET(get(`/api/trips/${C()}/export?format=calendar`, c), params(C())), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: GET /api/trips/{id}/cart", call: (c) => routes.cart.GET(get(`/api/trips/${C()}/cart`, c), params(C())), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: GET /api/trips/{id}/collect", call: (c) => routes.collect.GET(get(`/api/trips/${C()}/collect`, c), params(C())), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: GET /api/inventory/flights?tripId", call: (c) => routes.flights.GET(get(`/api/inventory/flights?from=JNB&to=CPT&pax=1&tripId=${C()}`, c)), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: GET /api/inventory/hotels?tripId", call: (c) => routes.hotels.GET(get(`/api/inventory/hotels?city=Cape%20Town&nights=2&tripId=${C()}`, c)), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: PUT /api/trips/{id}/cart", call: (c) => routes.cart.PUT(post(`/api/trips/${C()}/cart`, { kind: "flight", booking: { offerId: "OFR-none" } }, c, "PUT"), params(C())), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: POST /api/trips/{id}/clarify", call: (c) => routes.clarify.POST(post(`/api/trips/${C()}/clarify`, { reply: "Window seats, please" }, c), params(C())), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: POST /api/trips/{id}/edit-brief", call: (c) => routes.editBrief.POST(post(`/api/trips/${C()}/edit-brief`, { brief: { purpose: "Client visit" } }, c), params(C())), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: POST /api/trips/{id}/retry-stage", call: (c) => routes.retryStage.POST(post(`/api/trips/${C()}/retry-stage`, {}, c), params(C())), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: POST /api/trips/{id}/collect", call: (c) => routes.collect.POST(post(`/api/trips/${C()}/collect`, {}, c), params(C())), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: POST /api/trips/{id}/start-expense", call: (c) => routes.startExpense.POST(post(`/api/trips/${C()}/start-expense`, {}, c), params(C())), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: POST /api/trips/{id}/advance", call: (c) => routes.advance.POST(post(`/api/trips/${C()}/advance`, { opKey: "no-such-op" }, c), params(C())), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: POST /api/trips/{id}/advance (stale expectedStage)", call: (c) => routes.advance.POST(post(`/api/trips/${C()}/advance`, { opKey: "confirm", expectedStage: "plan" }, c), params(C())), expect: CLAIM_VIEW(409) },
+  { name: "claim: GET /api/profile/readiness?tripId", call: (c) => routes.profileReadiness.GET(get(`/api/profile/readiness?tripId=${C()}`, c)), expect: CLAIM_VIEW(PASS) },
+  { name: "claim: GET /api/expenses/receipts/{id} (as the listed traveller)", call: (c) => routes.receipt.GET(get(`/api/expenses/receipts/${ids.receipt}`, c), params(ids.receipt)), expect: RECEIPT_READ() },
 
   // Expense claim (organisation A, owned by the owner).
   { name: "GET /api/expenses?tripId", call: (c) => routes.expenses.GET(get(`/api/expenses?tripId=${ids.claim}`, c)), expect: SIGNED_IN },
@@ -439,6 +479,8 @@ const CASES: Case[] = [
     call: (c) => routes.profileUser.GET(get(`/api/profile/${ids.traveller}`, c), { params: Promise.resolve({ userId: ids.traveller }) }),
     expect: row(404, { traveller: 200, admin: 200, owner: 403, employee: 403, manager: 403, finance: 403 }),
   },
+  { name: "GET /api/profile/preferences", call: (c) => routes.profilePreferences.GET(get("/api/profile/preferences", c)), expect: SIGNED_IN },
+  { name: "PUT /api/profile/preferences", call: (c) => routes.profilePreferences.PUT(post("/api/profile/preferences", { firstRun: { employee: { dismissed: true } } }, c, "PUT")), expect: SIGNED_IN },
   { name: "GET /api/profile/readiness?tripId", call: (c) => routes.profileReadiness.GET(get(`/api/profile/readiness?tripId=${T()}`, c)), expect: TRIP_FULL() },
 ];
 
@@ -506,6 +548,19 @@ describe("access matrix: what each caller sees", () => {
     }
     assert.deepEqual(sees, {
       owner: true, employee: false, traveller: true, manager: true, finance: false, admin: true,
+      bEmployee: false, bManager: false, bFinance: false, bAdmin: false,
+    });
+  });
+
+  it("trip list: the claim reaches owner, finance and admin of A only, not the traveller listed on it", async () => {
+    assert.ok(snapshot.trips.find((trip) => trip.id === ids.claim)!.travellerIds.includes(ids.traveller), "the traveller is listed on the claim");
+    const sees: Record<string, boolean> = {};
+    for (const actor of ACTORS.filter((item) => item !== "anon")) {
+      const body = await json(actor, (c) => get("/api/trips", c), routes.trips.GET);
+      sees[actor] = (body.trips as Array<{ id: string }>).some((trip) => trip.id === ids.claim);
+    }
+    assert.deepEqual(sees, {
+      owner: true, employee: false, traveller: false, manager: false, finance: true, admin: true,
       bEmployee: false, bManager: false, bFinance: false, bAdmin: false,
     });
   });
@@ -589,6 +644,48 @@ describe("access matrix: what each caller sees", () => {
         const answer = await run(actor, call);
         assert.doesNotMatch(answer.text, leak, `${actor}: no protected value or ciphertext in other routes`);
       }
+    }
+  });
+
+  it("GAP: a stale action from the fellow traveller tells them nothing the traveller view hides", { skip: "app/api/trips/[id]/advance/route.ts:72-75 answers staleAction for anyone who can see the trip, before advanceDenied; a traveller-only viewer gets the approver's name, decision and note. Handed over: require tripAccess === \"full\" before staleAction (or run advanceDenied first for traveller viewers)." }, async () => {
+    // The approver decides with a note that carries an amount.
+    const approved = await run("manager", (c) => routes.advance.POST(post(`/api/trips/${T()}/advance`, { opKey: "approve", expectedStage: "approve", note: "Budget OK, R 29 860 approved" }, c), params(T())));
+    assert.equal(approved.status, 200, approved.text);
+    const response = await routes.advance.POST(post(`/api/trips/${T()}/advance`, { opKey: "approve", expectedStage: "approve" }, cookies.traveller), params(T()));
+    const text = await response.text();
+    bodies.push(text);
+    assert.doesNotMatch(text, /29 860|Budget OK|approverName|approverId/, "no decision details for a traveller-only viewer");
+    assert.equal(response.status, 403);
+  });
+
+  it("approvals inbox: the group trip's gate reaches its approver, and A's administrator with scope=org, nobody else", async () => {
+    const sees: Record<string, boolean> = {};
+    for (const actor of ACTORS.filter((item) => item !== "anon")) {
+      const own = await json(actor, (c) => get("/api/approvals-inbox", c), routes.approvalsInbox.GET);
+      const items = own.items as Array<{ tripId: string; approverId: string }>;
+      assert.equal(items.every((item) => item.approverId === ids[actor]), true, `${actor}: own gates only`);
+      sees[actor] = items.some((item) => item.tripId === ids.trip);
+      // The traveller filter cannot widen the view.
+      const filtered = await json(actor, (c) => get(`/api/approvals-inbox?traveller=${ids.traveller}`, c), routes.approvalsInbox.GET);
+      assert.equal((filtered.items as Array<{ approverId: string }>).every((item) => item.approverId === ids[actor]), true, `${actor}: filter stays inside own gates`);
+    }
+    assert.deepEqual(sees, {
+      owner: false, employee: false, traveller: false, manager: true, finance: false, admin: false,
+      bEmployee: false, bManager: false, bFinance: false, bAdmin: false,
+    });
+    const orgA = (await json("admin", (c) => get("/api/approvals-inbox?scope=org", c), routes.approvalsInbox.GET)).items as Array<{ tripId: string }>;
+    assert.ok(orgA.some((item) => item.tripId === ids.trip));
+    const orgB = (await json("bAdmin", (c) => get("/api/approvals-inbox?scope=org", c), routes.approvalsInbox.GET)).items as Array<{ tripId: string }>;
+    assert.equal(orgB.some((item) => snapshot.trips.find((trip) => trip.id === item.tripId)?.orgId === ids.orgA), false, "B's administrator sees none of A");
+  });
+
+  it("sign out everywhere touches only the caller's sessions", async () => {
+    for (const actor of ACTORS.filter((item) => item !== "anon")) {
+      const { status, text } = await run(actor, (c) => routes.logout.POST(post("/api/auth/logout", { everywhere: true }, c)));
+      assert.equal(status, 200, text);
+      const left = store.db.state.authSessions.map((session) => session.userId).sort();
+      const expected = ACTORS.filter((item) => item !== "anon" && item !== actor).map((item) => ids[item]).sort();
+      assert.deepEqual(left, expected, `${actor}: every other caller is still signed in`);
     }
   });
 

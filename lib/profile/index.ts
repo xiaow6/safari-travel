@@ -373,9 +373,16 @@ export function eraseProtectedFields(actorId: string, subject: User): { erased: 
   delete subject.passportEnc;
   let collectionCopies = 0;
   for (const session of db.state.collectionSessions) {
-    if (session.travellerId !== subject.id || !session.extracted) continue;
-    const { passportNumber: _number, dateOfBirth: _dob, sex: _sex, ...rest } = session.extracted;
-    session.extracted = rest;
+    if (session.travellerId !== subject.id || (!session.extracted && !session.extractedEnc)) continue;
+    if (session.extracted) {
+      const { passportNumber: _number, dateOfBirth: _dob, sex: _sex, ...rest } = session.extracted;
+      session.extracted = rest;
+    }
+    // An unconfirmed scan is dropped whole; the link starts again.
+    if (session.extractedEnc) {
+      delete session.extractedEnc;
+      if (session.status === "review") session.status = "pending";
+    }
     collectionCopies += 1;
   }
   audit(actorId, "human", subject, "profile:erase-protected", { fields: erased, consentWithdrawn: true, collectionCopiesCleared: collectionCopies });
