@@ -42,6 +42,7 @@ const APPROVAL_STAGES = new Set(["approve", "finance-approve"]);
 
 /** Actions after which the trip may be waiting for a (new) approver. */
 const REQUEST_TRIGGERS = new Set([
+  "trip:change:requested",
   "pipeline:start:booking",
   "stage:plan:confirm",
   "stage:approve:approve",

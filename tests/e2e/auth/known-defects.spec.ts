@@ -138,7 +138,6 @@ test.describe("round 7 defects", () => {
     // form: the assistant still says "0 of 0 sample receipts matched; 0 need your
     // review" beside the list showing the new receipt. Likely: lib/pipeline/demo.ts
     // (match-stage narrative written once from the sample set, never refreshed).
-    test.fail();
     const employee = await signInAs("employee");
     await soloClaim(employee);
     await addReceipt(employee, { supplier: "Truth Coffee", amount: "76" });

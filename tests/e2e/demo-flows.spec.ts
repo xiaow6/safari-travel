@@ -33,7 +33,9 @@ test.describe("guided demo · 5 travellers to Cape Town", () => {
     await expect(pane.getByText(/Payment reference CHG-/)).toBeVisible();
     await expect(pane.getByText(/PNR-/)).toBeVisible();
     await expect(pane.getByText(rand(29860)).first()).toBeVisible();
-    for (const traveller of ["Sipho van Rooyen", "Lerato Tshabalala", "Naledi Mthembu", "Palesa Dlamini", "Sandile Adams"]) {
+    // The approving manager is not one of the travellers (conflict of interest).
+    await expect(page.getByTestId("trip-itinerary").getByText("Lerato Tshabalala", { exact: true })).toHaveCount(0);
+    for (const traveller of ["Sipho van Rooyen", "Naledi Mthembu", "Palesa Dlamini", "Sandile Adams", "Kgosi Zuma"]) {
       await expect(page.getByTestId("trip-itinerary").getByText(traveller, { exact: true })).toBeVisible();
     }
     await expect(pane.getByRole("link", { name: "Download itinerary" })).toBeVisible();

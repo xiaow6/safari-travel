@@ -8,6 +8,7 @@
  * Reading: owner or delegate, finance, administrators of the same
  * organisation; everyone else gets 404.
  */
+import { refreshExpenseNarrative } from "@/lib/pipeline/runner";
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { actorIdFor, canViewReceipt, forbidden, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
@@ -80,13 +81,14 @@ export async function PATCH(req: Request, { params }: Params) {
     const checked = file ? await checkFile(file) : null;
     const actorId = actorIdFor(ctx, bodyActor) ?? found.trip.ownerId;
     if (checked) key = await receiptFileStore().put(checked.bytes);
-    const result = await db.tx(() => {
+    const result = await db.tx(async () => {
       const again = find(ctx, id);
       if (!again) throw new EntryError("receipt not found", 404);
       const dropped = editReceipt(again.trip, again.receipt, fields, {
         ...(checked && key ? { replace: { key, name: checked.name, contentType: checked.contentType, size: checked.size, sha256: checked.sha256 } } : {}),
         ...(removeFile ? { remove: true } : {}),
       }, actorId);
+      await refreshExpenseNarrative(again.trip, actorId);
       return { receipt: again.receipt, trip: again.trip, dropped };
     });
     key = null;
@@ -110,10 +112,12 @@ export async function DELETE(req: Request, { params }: Params) {
     if (!found) return notFound();
     if (ctx.required && !canEnterReceipts(ctx.user, found.trip)) return forbidden("Only the claim's owner, finance or an administrator can remove receipts.");
     const actorId = actorIdFor(ctx, undefined) ?? found.trip.ownerId;
-    const result = await db.tx(() => {
+    const result = await db.tx(async () => {
       const again = find(ctx, id);
       if (!again) throw new EntryError("receipt not found", 404);
-      return { ...removeReceipt(again.trip, again.receipt, actorId), trip: again.trip };
+      const removed = removeReceipt(again.trip, again.receipt, actorId);
+      await refreshExpenseNarrative(again.trip, actorId);
+      return { ...removed, trip: again.trip };
     });
     if (result.key) await receiptFileStore().delete(result.key).catch(() => undefined);
     return json({ removed: id, tripTotalZar: result.trip.totalZar, rechecked: result.rechecked });

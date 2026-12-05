@@ -709,10 +709,11 @@ describe("approval route is decided at submission", () => {
   it("with real sign-in nobody is routed to approve their own trip; demonstration sign-in keeps the old behaviour", async () => {
     // Lerato has no manager and is the configured approver for people without one.
     const lerato = await cookieFor("USR-tshabalala");
+    // Her own trip goes to her manager, else the finance approver (conflict of interest).
     const own = await startScenario("03", lerato);
-    assert.equal(own.status, 409);
-    assert.equal(own.body.code, "approval_routing_unresolved");
-    assert.match(own.body.error, /nobody may approve their own trip/);
+    assert.equal(own.status, 200, JSON.stringify(own.body));
+    assert.deepEqual(stepsOf(own.body.trip as Trip), ["approve:USR-mandla"]);
+    assert.deepEqual((own.body.trip as Trip).approvalWorkflow!.steps[0].conflict, { originalActorId: "USR-tshabalala", reason: "owner", via: "finance-approver" });
     // Two-step approval naming the CFO for her own trip is refused too.
     const mandlaOwn = await startScenario("02", await cookieFor("USR-mandla"));
     assert.equal(mandlaOwn.status, 409);

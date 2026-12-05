@@ -8,6 +8,7 @@
  * Who: the claim's owner or delegate, finance or an administrator of the
  * same organisation.
  */
+import { refreshExpenseNarrative } from "@/lib/pipeline/runner";
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { actorIdFor, canViewTrip, forbidden, orgTrip, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
@@ -38,12 +39,14 @@ export async function POST(req: Request) {
     const actorId = actorIdFor(ctx, body.actorId) ?? trip.ownerId;
     if (checked) key = await receiptFileStore().put(checked.bytes);
     const tripId = trip.id;
-    const receipt = await db.tx(() => {
+    const receipt = await db.tx(async () => {
       const current = db.state.trips.find((candidate) => candidate.id === tripId);
       if (!current) throw new EntryError("claim not found", 404);
-      return addReceipt(current, fields, checked && key
+      const added = addReceipt(current, fields, checked && key
         ? { key, name: checked.name, contentType: checked.contentType, size: checked.size, sha256: checked.sha256 }
         : null, actorId);
+      await refreshExpenseNarrative(current, actorId);
+      return added;
     });
     key = null;
     const current = db.state.trips.find((candidate) => candidate.id === tripId);

@@ -1,3 +1,4 @@
+import { travelCompanions } from "../pipeline/approval";
 /**
  * Required-mode whitelist for the client-supplied `tripSeed` of
  * POST /api/trips/start. Demo mode does not call this: the presentation keeps
@@ -111,12 +112,9 @@ export function sanitiseTripSeed(actor: User, pipeline: PipelineKind, raw: unkno
     if (invalid.length) return badRequest(`Unknown or deactivated travellers: ${invalid.join(", ")}`);
     seed.travellerIds = [...ids];
   } else if (typeof seed.paxCount === "number" && seed.paxCount > 1) {
-    // Same selection the runner makes (actor's department), limited to active colleagues.
-    const peers = db.state.users
-      .filter((user) => user.department === actor.department && user.id !== actor.id && isActiveMember(user, actor.orgId))
-      .slice(0, seed.paxCount - 1)
-      .map((user) => user.id);
-    seed.travellerIds = [actor.id, ...peers];
+    // Same selection the runner makes: active colleagues of the actor's
+    // department, people who would approve the trip last (conflict of interest).
+    seed.travellerIds = [actor.id, ...travelCompanions(actor, seed.paxCount - 1)];
   } else if (owner.id !== actor.id && seed.paxCount === undefined) {
     // Booking or claiming for someone else: they travel, not the delegate.
     seed.travellerIds = [owner.id];

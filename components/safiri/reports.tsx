@@ -212,7 +212,13 @@ export const ReportsPage = () => {
   // The demonstration runs on a fixed business date: its twelve months end
   // there, so paid demo trips appear without changing the period.
   const { businessMonth } = useBusinessCalendar();
-  const defaultPeriod = businessMonth ? { from: addMonths(businessMonth, -11), to: businessMonth } : null;
+  // Payments in the demonstration settle on the real clock while the business
+  // calendar is fixed, so the default period runs from the business year up to
+  // whichever month is later; otherwise a trip paid a minute ago is left out.
+  const realMonth = new Date().toISOString().slice(0, 7);
+  const defaultPeriod = businessMonth
+    ? { from: addMonths(businessMonth, -11), to: realMonth > businessMonth ? realMonth : businessMonth }
+    : null;
   const query = useMemo(() => {
     const q = new URLSearchParams();
     const chosen = period ?? defaultPeriod;

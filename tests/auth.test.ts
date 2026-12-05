@@ -883,8 +883,8 @@ describe("required mode: tightened entries", () => {
     assert.equal(result.status, 200, JSON.stringify(result.body));
     const trip = result.body.trip as Trip;
     assert.equal(trip.travellerIds.length, 5, "the party size is kept");
-    assert.ok(store.db.state.auditLog.some((entry) => entry.subjectId === trip.id && entry.action === "trip:travellers:replaced-unavailable"),
-      "the runner did pick an unusable colleague and the route replaced it");
+    // The runner's own choice (travelCompanions) skips unusable colleagues, so nothing needs replacing.
+    assert.ok(!store.db.state.auditLog.some((entry) => entry.subjectId === trip.id && entry.action === "trip:travellers:replaced-unavailable"));
     for (const id of trip.travellerIds) {
       const user = store.db.state.users.find((candidate) => candidate.id === id)!;
       assert.equal(user.orgId, sipho.orgId, `${id} is in the organisation`);

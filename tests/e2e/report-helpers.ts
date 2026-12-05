@@ -77,7 +77,8 @@ export async function checkReportAgainstApi(page: Page, extraQuery = ""): Promis
 
   // The CSV download: file name, columns, and the same rows as the API.
   const link = page.getByRole("link", { name: "Download CSV" });
-  await expect(link).toHaveAttribute("href", new RegExp(`format=csv&from=${from}&to=${to}`));
+  const href = new URL((await link.getAttribute("href")) ?? "", "http://safiri.test");
+  expect(Object.fromEntries(href.searchParams)).toMatchObject({ format: "csv", from, to });
   const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
   expect(download.suggestedFilename()).toBe(`safiri-travel-summary-${from}-to-${to}-simulated.csv`);
   const [header, ...lines] = parseCsv(readFileSync((await download.path())!, "utf8")).filter((line) => line.some((cell) => cell !== ""));

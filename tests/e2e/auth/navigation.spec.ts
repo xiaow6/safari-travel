@@ -17,7 +17,7 @@ const EXPECTED: Record<AccountKey, string[]> = {
   assistant: [...WORK, "Product reference"],
   lockout: [...WORK, "Product reference"],
   finance: [...WORK, "Expense review", "Reports", "Product reference"],
-  admin: [...WORK, "Expense review", "Users", "Approval policy", "Hotel caps", "Expense rules", "Reports", "Notifications", "Product reference"],
+  admin: [...WORK, "Expense review", "Users", "Approval policy", "Hotel caps", "Destinations", "Expense rules", "Reports", "Notifications", "Product reference"],
 };
 const REFERENCE = ["Product blueprint", "Onboarding", "Budget"];
 

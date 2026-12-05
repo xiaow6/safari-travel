@@ -9,6 +9,7 @@
  * Same access and open-claim rules as adding a receipt. Remove a line with
  * DELETE /api/expenses/receipts/{id}; to change one, remove and add again.
  */
+import { refreshExpenseNarrative } from "@/lib/pipeline/runner";
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { actorIdFor, canViewTrip, forbidden, orgTrip, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
@@ -42,10 +43,12 @@ export async function POST(req: Request) {
     if (ctx.required && !canEnterReceipts(ctx.user, trip)) return forbidden("Only the claim's owner, finance or an administrator can add allowances.");
     const actorId = actorIdFor(ctx, body.actorId) ?? trip.ownerId;
     const tripId = trip.id;
-    const result = await db.tx(() => {
+    const result = await db.tx(async () => {
       const current = db.state.trips.find((candidate) => candidate.id === tripId);
       if (!current) throw new EntryError("claim not found", 404);
-      return kind === "per-diem" ? addPerDiem(current, body, actorId) : { ...addMileage(current, body, actorId), rechecked: [] as string[] };
+      const added = kind === "per-diem" ? addPerDiem(current, body, actorId) : { ...addMileage(current, body, actorId), rechecked: [] as string[] };
+      await refreshExpenseNarrative(current, actorId);
+      return added;
     });
     const current = db.state.trips.find((candidate) => candidate.id === tripId);
     return json({
