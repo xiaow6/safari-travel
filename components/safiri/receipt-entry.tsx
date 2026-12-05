@@ -13,16 +13,17 @@ import { Chip, Icon, RunDot } from "./atoms";
 import { useAuth } from "./auth-context";
 import { useBusinessNow } from "./policy-display";
 import type { QueueItem } from "./expense-review";
+import { AllowanceForm, allowanceSummary, type AllowanceDetails } from "./allowance-entry";
 
 export type EntryReceipt = {
   id: string; tripId: string; vendor: string; date: string; amountZar: number; vatZar: number; category: string;
-  currency?: string; amountOriginal?: number; description?: string; source?: "manual";
+  currency?: string; amountOriginal?: number; description?: string; source?: "manual" | "allowance"; allowance?: AllowanceDetails;
   invoice?: { kind?: "full" | "abridged" | "none"; supplierVatNumber?: string; invoiceNumber?: string; recipientName?: string; recipientVatNumber?: string; sample?: boolean };
   review?: { state?: string };
   file?: { name: string; contentType: string; size: number } | null;
   fileUrl?: string;
 };
-type EntryTrip = { id: string; pipeline?: string; stage?: string; status?: string; ownerId?: string };
+type EntryTrip = { id: string; pipeline?: string; stage?: string; status?: string; ownerId?: string; startDate?: string | null; endDate?: string | null };
 
 export const ENTRY_NOTE = "Receipt details are typed in by hand. Nothing is read from an attached document; finance compares it with what you enter.";
 export const CURRENCIES = ["ZAR", "USD", "EUR", "GBP", "KES", "NGN", "GHS", "BWP", "NAD", "LSL", "SZL", "MUR", "MZN", "ZMW", "TZS", "UGX", "RWF", "EGP", "MAD", "AED"] as const;
@@ -38,15 +39,23 @@ export const receiptEditable = (trip: EntryTrip, receipt: EntryReceipt) =>
   trip.pipeline === "expense" && trip.stage === "match" && trip.status !== "cancelled" &&
   receipt.review?.state !== "approved" && receipt.review?.state !== "rejected";
 
-/** Who may enter receipts: the owner, finance and administrators (a delegate is checked by the server). */
+/** Who may enter receipts: the owner, their delegates (on-behalf grant), finance and administrators. */
 export function useCanEnterReceipts(trip: EntryTrip): boolean {
-  const { sessionRequired, user, isCurrentUser } = useAuth();
+  const { sessionRequired, user, isCurrentUser, me } = useAuth();
   if (!isOpenForAdd(trip)) return false;
   if (!sessionRequired) return true;
-  return isCurrentUser(trip.ownerId) || user?.role === "finance" || user?.role === "admin";
+  // A delegate holding the owner's on-behalf grant (/me actsFor) may enter receipts too.
+  const delegate = me.actsFor.some((grant) => grant.userId === trip.ownerId);
+  return isCurrentUser(trip.ownerId) || delegate || user?.role === "finance" || user?.role === "admin";
 }
 
 const sizeText = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+/** Over the limit: enough precision that the size is visibly larger than 5 MB (5.0 MB would read as allowed). */
+const overLimitText = (bytes: number) => {
+  const mb = bytes / 1024 / 1024;
+  for (const places of [1, 2, 3]) { const shown = mb.toFixed(places); if (Number(shown) > MAX_FILE_BYTES / 1024 / 1024) return `${shown} MB`; }
+  return `${bytes.toLocaleString("en-ZA")} bytes, more than ${MAX_FILE_BYTES.toLocaleString("en-ZA")} bytes`;
+};
 
 export function ReceiptDocLink({ receipt }: { receipt: EntryReceipt }) {
   if (!receipt.file || !receipt.fileUrl) return null;
@@ -157,7 +166,7 @@ export function ReceiptForm({ trip, receipt, onSaved, onCancel, onClosed }: {
   const pickFile = (picked: File | null) => {
     setErrors((e) => { const { file: _gone, ...rest } = e; return rest; });
     if (!picked) { setFile(null); return; }
-    if (picked.size > MAX_FILE_BYTES) { setFile(null); setErrors((e) => ({ ...e, file: `The document is ${sizeText(picked.size)}; the limit is 5 MB.` })); if (fileRef.current) fileRef.current.value = ""; return; }
+    if (picked.size > MAX_FILE_BYTES) { setFile(null); setErrors((e) => ({ ...e, file: `The document is ${overLimitText(picked.size)}; the limit is 5 MB.` })); if (fileRef.current) fileRef.current.value = ""; return; }
     if (picked.type && !FILE_TYPES.includes(picked.type)) { setFile(null); setErrors((e) => ({ ...e, file: "Attach a PDF, JPEG or PNG." })); if (fileRef.current) fileRef.current.value = ""; return; }
     setFile(picked);
     setRemoveFile(false);
@@ -191,7 +200,7 @@ export function ReceiptForm({ trip, receipt, onSaved, onCancel, onClosed }: {
       const json = await response.json().catch(() => null);
       if (response.ok && json?.receipt) { onSaved(json as Saved); return; }
       const message: string = json?.error ?? `The receipt could not be saved (${response.status}).`;
-      if (response.status === 409 && (json?.code === "claim_closed" || json?.code === "already_decided" || json?.code === "not_expense_claim")) {
+      if (response.status === 409 && (json?.code === "claim_closed" || json?.code === "already_decided" || json?.code === "not_expense_claim" || json?.code === "allowance_line")) {
         onClosed(json.code, message);
         return;
       }
@@ -359,6 +368,7 @@ const CLOSED_TEXT: Record<string, string> = {
   claim_closed: "This claim has moved past review, so receipts can no longer be added or changed here. Ask finance if something is missing.",
   already_decided: "Finance has already decided this receipt, so it can no longer be changed or removed.",
   not_expense_claim: "Receipts can only be added to an expense claim.",
+  allowance_line: "A per diem or mileage line cannot be changed. Remove it and add it again.",
 };
 
 /**
@@ -372,7 +382,7 @@ export function ReceiptEntryPanel({ trip, editing, onEdit, onChanged, closed, se
   closed: ClosedState; setClosed: (closed: ClosedState) => void;
 }) {
   const canEnter = useCanEnterReceipts(trip);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<false | "receipt" | "allowance">(false);
   const [last, setLast] = useState<{ text: string; tone: "savanna" | "amber"; note?: string } | null>(null);
   useEffect(() => { if (editing) { setAdding(false); setLast(null); } }, [editing]);
 
@@ -398,7 +408,7 @@ export function ReceiptEntryPanel({ trip, editing, onEdit, onChanged, closed, se
         <div className="entry-closed" role="alert" data-testid="receipt-entry-closed">
           <Icon name="lock" size={13}/>
           <div><strong>{CLOSED_TEXT[closed.code] ?? closed.message}</strong>{CLOSED_TEXT[closed.code] && <small>{closed.message}</small>}</div>
-          {closed.code === "already_decided" && <button type="button" className="btn btn--ghost entry-row-btn" onClick={() => setClosed(null)}>Dismiss</button>}
+          {(closed.code === "already_decided" || closed.code === "allowance_line") && <button type="button" className="btn btn--ghost entry-row-btn" onClick={() => setClosed(null)}>Dismiss</button>}
         </div>
       )}
       {last && (
@@ -412,13 +422,18 @@ export function ReceiptEntryPanel({ trip, editing, onEdit, onChanged, closed, se
         <ReceiptForm key={editing.id} trip={trip} receipt={editing} onCancel={() => onEdit(null)} onClosed={closedState}
           onSaved={(s) => saved(s, "Changed")}/>
       )}
-      {!editing && adding && openForAdd && (
+      {!editing && adding === "allowance" && openForAdd && (
+        <AllowanceForm trip={trip} onCancel={() => setAdding(false)} onClosed={closedState}
+          onSaved={(s) => saved(s as Saved, "Added")}/>
+      )}
+      {!editing && adding === "receipt" && openForAdd && (
         <ReceiptForm trip={trip} onCancel={() => setAdding(false)} onClosed={closedState} onSaved={(s) => saved(s, "Added")}/>
       )}
       {!editing && !adding && openForAdd && canEnter && (
         <div className="entry-start">
-          <button type="button" className="btn btn--secondary" onClick={() => { setAdding(true); setLast(null); }}><Icon name="plus" size={12}/> Add a receipt</button>
-          <span className="entry-help">You type the details; a document can be attached as evidence.</span>
+          <button type="button" className="btn btn--secondary" onClick={() => { setAdding("receipt"); setLast(null); }}><Icon name="plus" size={12}/> Add a receipt</button>
+          <button type="button" className="btn btn--secondary" onClick={() => { setAdding("allowance"); setLast(null); }}><Icon name="plus" size={12}/> Add per diem or mileage</button>
+          <span className="entry-help">You type a receipt&apos;s details; a document can be attached as evidence. Per diem and mileage need no receipt.</span>
         </div>
       )}
     </section>
@@ -431,6 +446,15 @@ export function ReceiptRowExtras({ trip, receipt, onEdit, onChanged, onClosed }:
 }) {
   const canEnter = useCanEnterReceipts(trip);
   const editable = canEnter && receiptEditable(trip, receipt);
+  if (receipt.source === "allowance") {
+    return (
+      <span className="entry-row-extras" data-testid="allowance-line">
+        <span className="entry-tag">{receipt.allowance?.kind === "mileage" ? "Mileage" : "Per diem"} · no receipt</span>
+        {receipt.allowance && <span className="allowance-summary">{allowanceSummary(receipt.allowance)}</span>}
+        {editable && <RemoveReceipt receipt={receipt} onRemoved={onChanged} onClosed={onClosed}/>}
+      </span>
+    );
+  }
   return (
     <span className="entry-row-extras">
       {receipt.source === "manual" && <span className="entry-tag">Typed in</span>}

@@ -13,6 +13,7 @@ import { Avatar, Chip, Icon, RunDot } from "./atoms";
 import { ApiError, apiJson } from "./demo-context";
 import { roleLabel, useAuth } from "./auth-context";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
+import { MISSING_TEXT } from "./my-profile";
 import {
   FieldError, PersonPicker, ROLES, formatDateTime, fullName, rememberUsers, useUsersById,
   type AdminUser, type UserPage,
@@ -364,6 +365,33 @@ const Suggestions = ({ seen }: { seen: { departments: string[]; costCentres: str
 
 // ── Details, edit, access ────────────────────────────────────────────────
 
+/**
+ * Whether this person's traveller profile is complete (GET /api/profile/{id},
+ * read as an administrator: audited, no protected value). Only completeness
+ * is shown here, never the document details.
+ */
+function ProfileCompleteness({ userId, firstName }: { userId: string; firstName: string }) {
+  const [state, setState] = useState<{ complete: boolean; missing: string[] } | null | "error">(null);
+  useEffect(() => {
+    let dead = false;
+    setState(null);
+    apiJson<{ profile: { complete: boolean; missing: string[] } }>(`/api/profile/${encodeURIComponent(userId)}`)
+      .then((j) => { if (!dead) setState({ complete: j.profile.complete, missing: j.profile.missing ?? [] }); })
+      .catch(() => { if (!dead) setState("error"); });
+    return () => { dead = true; };
+  }, [userId]);
+  return (
+    <section className="admin-section" aria-label="Traveller profile" data-testid="admin-profile-completeness">
+      <div className="section-label">Traveller profile</div>
+      {state === null && <p className="admin-help"><RunDot/> Checking…</p>}
+      {state === "error" && <p className="admin-help">The profile status could not be read.</p>}
+      {state && state !== "error" && (state.complete
+        ? <p className="admin-help"><Chip tone="savanna" dot>Complete</Chip> {firstName}&apos;s profile has what a booking needs.</p>
+        : <p className="admin-help"><Chip tone="amber" dot>Incomplete</Chip> Still needed: {state.missing.map((m) => (MISSING_TEXT[m] ?? m).toLowerCase()).join("; ")}. Only {firstName} can enter these details.</p>)}
+    </section>
+  );
+}
+
 function UserPanel({ user, seen, onClose, onUpdated, onStatusChanged, onOpenUser, onNavigate }: {
   user: AdminUser;
   seen: { departments: string[]; costCentres: string[] };
@@ -607,6 +635,8 @@ function UserPanel({ user, seen, onClose, onUpdated, onStatusChanged, onOpenUser
           {inviteError && <div role="alert" className="login-alert"><Icon name="alert" size={14}/><div><strong>{inviteError}</strong></div></div>}
         </section>
       )}
+
+      <ProfileCompleteness userId={user.id} firstName={user.firstName}/>
 
       <section className="admin-section" aria-label="Access">
         <div className="section-label">Access</div>

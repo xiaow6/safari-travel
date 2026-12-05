@@ -24,6 +24,8 @@ interface Ctx {
   trip: { id: string; destination: string; startDate: string; endDate: string };
   orgName?: string;
   organizerName?: string;
+  privacyNotice?: { version: string; reviewStatus?: string; text: string };
+  consentRequired?: boolean;
 }
 
 const fieldRows: Array<{ key: keyof Fields; label: string; placeholder: string }> = [
@@ -46,6 +48,7 @@ export default function CollectPage() {
   const [dietary, setDietary] = useState("");
   const [seat, setSeat] = useState<"window" | "aisle" | "no-preference">("no-preference");
   const [error, setError] = useState<string | null>(null);
+  const [accepted, setAccepted] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -115,15 +118,23 @@ export default function CollectPage() {
       const r = await fetch(`/api/collect/${token}/submit`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ fields, dietary: dietary || undefined, seatPreference: seat }),
+        body: JSON.stringify({
+          fields, dietary: dietary || undefined, seatPreference: seat,
+          ...(accepted && ctx?.privacyNotice ? { acceptNotice: ctx.privacyNotice.version } : {}),
+        }),
       });
       const j = await r.json();
-      if (!r.ok) return setError(j.error || "Couldn't save");
+      if (!r.ok) {
+        if (j.code === "consent_required") return setError("Tick the box to accept the privacy notice above, then send again.");
+        if (j.code === "notice_version_mismatch") return setError("The privacy notice has changed. Reload this page to read the current one.");
+        if (j.code === "data_key_missing") return setError("Your details cannot be stored right now: the service is not yet set up to encrypt them. Please let your organiser know; nothing was saved.");
+        return setError(j.error || "Couldn't save");
+      }
       setStep("done");
     } catch {
       setError("Network hiccup — try again");
     }
-  }, [token, fields, dietary, seat]);
+  }, [token, fields, dietary, seat, accepted, ctx]);
 
   return (
     <div style={shell}>
@@ -225,8 +236,25 @@ export default function CollectPage() {
                 ))}
               </div>
             </div>
-            {error && <p style={errBox}>{error}</p>}
-            <button style={{ ...primaryBtn, marginTop: 20 }} onClick={submit}>
+            {ctx?.privacyNotice && (
+              <section aria-labelledby="privacy-notice-title" data-testid="collect-privacy-notice" style={noticeBox}>
+                <strong id="privacy-notice-title" style={{ display: "block", fontSize: 13, marginBottom: 6 }}>How your details are kept</strong>
+                <div style={noticeText}>
+                  {ctx.privacyNotice.text.split("\n\n").map((para, i) => <p key={i} style={{ margin: "0 0 8px" }}>{para}</p>)}
+                </div>
+                <span style={{ fontSize: 11, color: "var(--text-3)" }}>Notice version {ctx.privacyNotice.version}</span>
+                {ctx.consentRequired ? (
+                  <label style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 10, fontSize: 13 }}>
+                    <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} style={{ marginTop: 3 }}/>
+                    <span>I have read this notice and agree that my passport details, date of birth and seat and meal preferences are stored for my organisation&apos;s travel bookings.</span>
+                  </label>
+                ) : (
+                  <p style={{ margin: "8px 0 0", fontSize: 12, color: "var(--text-2)" }}>You have already accepted this notice.</p>
+                )}
+              </section>
+            )}
+            {error && <p style={errBox} role="alert">{error}</p>}
+            <button style={{ ...primaryBtn, marginTop: 20, ...(ctx?.consentRequired && !accepted ? { opacity: 0.55, cursor: "not-allowed" } : {}) }} onClick={submit} disabled={Boolean(ctx?.consentRequired && !accepted)}>
               Confirm &amp; send →
             </button>
             <button style={ghostBtn} onClick={() => { setPhoto(null); setStep("intro"); }}>
@@ -323,6 +351,8 @@ const ghostBtn: React.CSSProperties = {
   width: "100%", padding: "12px", marginTop: 10, border: "none", background: "transparent",
   color: "var(--text-3)", fontSize: 14, cursor: "pointer",
 };
+const noticeBox: React.CSSProperties = { marginTop: 16, padding: 12, borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface-2)" };
+const noticeText: React.CSSProperties = { maxHeight: 160, overflowY: "auto", fontSize: 12, lineHeight: 1.55, color: "var(--text-2)" };
 const errBox: React.CSSProperties = { fontSize: 13.5, color: "var(--rose-500)", background: "var(--rose-50)", padding: "10px 12px", borderRadius: "var(--r-md)", margin: "14px 0 0" };
 const passportFrame: React.CSSProperties = {
   border: "1.5px dashed var(--brand-border)", borderRadius: "var(--r-lg)",

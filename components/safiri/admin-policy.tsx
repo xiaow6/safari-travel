@@ -10,6 +10,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Chip, Icon, RunDot, formatZar } from "./atoms";
 import { apiJson } from "./demo-context";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
+import { ApprovalSlaSection } from "./admin-approval-sla";
 import { PersonPicker, formatDateTime, fullName, rememberUsers, useUsersById, type AdminUser } from "./admin-shared";
 
 type Policy = {
@@ -264,6 +265,7 @@ export const AdminPolicyPage = () => {
               </div>
             </form>
           )}
+          {view && <ApprovalSlaSection/>}
         </div>
       </div>
     </div>

@@ -16,6 +16,7 @@ import { isTravellerView } from "./traveller-trip";
 import { apiJson, useDemoConfig } from "./demo-context";
 import { useLiveTick } from "./live-refresh";
 import { FirstRunChecklist } from "./first-run";
+import { MISSING_TEXT } from "./my-profile";
 import { useBusinessCalendar } from "./policy-display";
 import { useAuth, type SessionUser } from "./auth-context";
 import { PageError, PageLoading } from "./page-chrome";
@@ -55,7 +56,7 @@ const dateRange = (trip: Trip) => {
 };
 
 export const RoleHome = ({ onNavigate, onOpenTrip }: { onNavigate: (id: string) => void; onOpenTrip: (id: string) => void }) => {
-  const { user } = useAuth();
+  const { user, me, refreshMe } = useAuth();
   const { mode, baseDate } = useDemoConfig();
   const [trips, setTrips] = useState<Trip[] | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -70,6 +71,8 @@ export const RoleHome = ({ onNavigate, onOpenTrip }: { onNavigate: (id: string) 
       .catch((e) => { if (!dead) setError(e); });
     return () => { dead = true; };
   }, [reload, live]);
+  // Keep the profile to-do current when the person comes back from My profile.
+  useEffect(() => { if (live > 0) void refreshMe(); }, [live, refreshMe]);
 
   if (!user) return null;
   const today = mode === "demo" && baseDate ? baseDate : new Date().toISOString().slice(0, 10);
@@ -95,6 +98,7 @@ export const RoleHome = ({ onNavigate, onOpenTrip }: { onNavigate: (id: string) 
 
           {trips && (
             <>
+              {me.profile && !me.profile.complete && <ProfileTodo missing={me.profile.missing} onNavigate={onNavigate}/>}
               <FirstRunChecklist user={user} trips={trips} onNavigate={onNavigate}/>
               {showDecisions && <DecisionsSection trips={decisions} onOpenTrip={onOpenTrip} onNavigate={onNavigate}/>}
               {isFinance && <FinanceSection trips={trips} onOpenTrip={onOpenTrip} onNavigate={onNavigate}/>}
@@ -131,6 +135,23 @@ const HomeEmpty = ({ text, action, onClick }: { text: string; action: string; on
     <button type="button" className="btn btn--secondary" onClick={onClick}>{action}</button>
   </div>
 );
+
+// ── Profile to-do ───────────────────────────────────────────────────────
+
+function ProfileTodo({ missing, onNavigate }: { missing: string[]; onNavigate: (id: string) => void }) {
+  return (
+    <section className="card home-section home-profile-todo" aria-label="Complete your traveller profile" data-testid="profile-todo">
+      <div className="finance-section-heading">
+        <Icon name="user" size={16} color="var(--amber)"/>
+        <h2 className="section-label">Complete your traveller profile</h2>
+      </div>
+      <div className="home-empty">
+        <span>Bookings need {missing.map((m) => (MISSING_TEXT[m] ?? m).toLowerCase()).join("; ")}.</span>
+        <button type="button" className="btn btn--secondary" onClick={() => onNavigate("profile")}>Open My profile</button>
+      </div>
+    </section>
+  );
+}
 
 // ── Decisions ───────────────────────────────────────────────────────────
 

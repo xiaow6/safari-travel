@@ -479,13 +479,21 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
     ? names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`
     : `${trip.travellerIds?.length ?? 1} traveller${(trip.travellerIds?.length ?? 1) === 1 ? "" : "s"}`;
 
-  // Difference against the limit: the self-service allowance, else the owner's tier limit.
+  // Difference against the limit: the self-service allowance, else the tier cap the
+  // server recorded (policy.cap), else the owner's tier limit.
   const owner = (trip.travellers ?? []).find((u: any) => u.id === trip.ownerId);
+  const capRecord = trip.policyAtSubmission?.cap ?? trip.policy?.cap ?? null;
   const limit: number | null = self
     ? (trip.approvalWorkflow?.selfCapZar ?? null)
+    : capRecord ? (capRecord.capZar ?? null)
     : owner && Number.isFinite(TIER_CAP_ZAR[owner.tier]) ? TIER_CAP_ZAR[owner.tier] : null;
-  const limitLabel = self ? "Self-service allowance" : owner ? `Tier ${owner.tier} trip limit` : "Trip limit";
-  const diff = limit !== null ? trip.totalZar - limit : null;
+  const limitLabel = self ? "Self-service allowance" : capRecord?.tier != null ? `Tier ${capRecord.tier} trip limit` : owner ? `Tier ${owner.tier} trip limit` : "Trip limit";
+  const diff = !self && capRecord && capRecord.differenceZar != null ? -capRecord.differenceZar : limit !== null ? trip.totalZar - limit : null;
+  const budgetLeft: number | null = !self && capRecord ? (capRecord.budgetRemainingZar ?? null) : null;
+  // Cheaper within-policy offers for legs outside policy (server-computed, savingZar).
+  const alternatives = ((trip.policyAtSubmission?.alternatives ?? trip.policy?.alternatives ?? []) as any[]).filter((a) => a?.alternative);
+  // A change or cancellation request on a booked trip.
+  const change = (trip.changeRequests ?? []).find((r: any) => r.status === "pending") ?? null;
 
   // Quotes: the earliest expiry among legs not yet reserved.
   const quote = quoteState(earliestQuoteExpiry(trip.bookings ?? []), now);
@@ -523,8 +531,8 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
             <SimulatedBadge detail="Simulated quotes: example schedules and prices."/>
           </div>
           <div className="decision-amount" data-testid="decision-explanation">
-            <span>{self ? "Trip total" : "Amount to approve"}</span>
-            <strong><Rand amount={trip.totalZar}/></strong>
+            <span>{change ? (change.type === "cancellation" ? "Cancellation to approve" : "Change to approve") : self ? "Trip total" : "Amount to approve"}</span>
+            <strong>{change ? (change.deltaZar === 0 ? "No price difference" : <>{change.deltaZar < 0 ? "Refund " : "+"}<Rand amount={Math.abs(change.deltaZar)}/></>) : <Rand amount={trip.totalZar}/>}</strong>
             {reviewer && <small>{self ? "Confirmed by" : "Decision by"} {reviewer.actorName} · {reviewer.roleLabel}</small>}
           </div>
         </div>
@@ -539,7 +547,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
             <dt>Against limit</dt>
             <dd className={diff !== null && diff > 0 ? "is-over" : undefined}>
               {diff === null ? "No limit applies"
-                : <>{diff > 0 ? <><Rand amount={diff}/> over</> : diff === 0 ? "At the limit" : <><Rand amount={-diff}/> under</>}<span className="approval-facts-sub">{limitLabel} <Rand amount={limit!}/></span></>}
+                : <>{diff > 0 ? <><Rand amount={diff}/> over</> : diff === 0 ? "At the limit" : <><Rand amount={-diff}/> under</>}<span className="approval-facts-sub">{limitLabel} {limit != null ? <Rand amount={limit}/> : null}{budgetLeft != null ? <> · budget left <Rand amount={budgetLeft}/></> : null}</span></>}
             </dd>
           </div>
           <div>
@@ -579,6 +587,22 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
             {policy && <span style={{marginLeft: 8}}>{policy.outcome === "within" ? <Chip tone="savanna" dot>All rules met</Chip> : <Chip tone={policy.outcome === "over" ? "rose" : "amber"} dot>{exceptions.length} exception{exceptions.length === 1 ? "" : "s"}</Chip>}</span>}
           </div>
           {policy ? <PolicyResults results={policy.results} label="Policy results for this trip"/> : <p className="approval-muted">No per-rule policy result was recorded for this request.</p>}
+          {alternatives.length > 0 && (
+            <div className="approval-alternatives" data-testid="policy-alternatives">
+              <div className="approval-block-label">Cheaper option within policy</div>
+              <ul>
+                {alternatives.map((a: any) => (
+                  <li key={`${a.legIndex}-${a.alternative.offerId}`}>
+                    <span className="approval-alt-from">{a.kind === "hotel" ? "Hotel" : "Flight"}: {a.vendor} <Rand amount={a.amountZar}/></span>
+                    <Icon name="arrow" size={11}/>
+                    <span className="approval-alt-to">{a.alternative.label || a.alternative.vendor} <Rand amount={a.alternative.amountZar}/></span>
+                    <Chip tone="savanna">saves <Rand amount={a.alternative.savingZar}/></Chip>
+                  </li>
+                ))}
+              </ul>
+              <p className="approval-muted">Offered in the same search{alternatives.length > 1 ? "es" : ""} and within policy. To ask for it, decline with a note; the traveller can choose it and submit again.</p>
+            </div>
+          )}
           {atSubmission && (
             <p className="approval-muted" data-testid="policy-at-submission">
               Checked when the request was submitted, {fmtDate(eventDay(atSubmission.at))}{(atSubmission.round ?? 1) > 1 ? ` (round ${atSubmission.round})` : ""}.
@@ -1577,7 +1601,7 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
       <div className="card card-shadow" style={{padding: 20}}>
         <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 14, flexWrap: "wrap"}}>
           <div className="section-label">Receipts — expense matching</div>
-          <Chip>{receipts.length} receipts</Chip>
+          <Chip>{receipts.length} {receipts.length === 1 ? "receipt" : "receipts"}</Chip>
           {flaggedCount > 0 && <Chip tone="rose">{flaggedCount} flagged</Chip>}
           <div style={{flex: 1}}/>
           <span className="mono tnum" style={{fontSize: 13, color: "var(--text-strong)"}}>

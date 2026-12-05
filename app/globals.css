@@ -1068,3 +1068,132 @@ button.nav-item.is-active { background: var(--surface-2); }
 .first-run-text strong { font-size: 13px; font-weight: 500; color: var(--text-strong); }
 .first-run-text span { font-size: 12px; color: var(--text-3); }
 .first-run-note { margin: 10px 0 0; font-size: 11px; color: var(--text-3); }
+
+/* Round 8: a setting saved by someone else meanwhile */
+.settings-changed { align-items: flex-start; }
+.settings-changed p { margin: 6px 0 0; font-size: 12.5px; line-height: 1.5; }
+.settings-changed ul { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; line-height: 1.6; }
+.settings-changed .btn { margin-top: 10px; }
+.scenario-card.is-refused { opacity: 0.7; cursor: not-allowed; }
+.scenario-refused { display: block; margin-top: 8px; font-size: 11px; line-height: 1.45; color: var(--text-3); }
+
+/* Round 8: My profile */
+.profile-page form { display: flex; flex-direction: column; gap: 14px; }
+.profile-section { padding: 16px 20px; }
+.profile-section-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.profile-section-head h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-strong); }
+.profile-hint { margin: 0 0 10px; font-size: 12px; line-height: 1.55; color: var(--text-3); }
+.profile-hint svg { vertical-align: -1px; }
+.profile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px 16px; }
+.profile-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--text-2); }
+.profile-field > span { font-weight: 500; }
+.profile-inline-btn { align-self: flex-start; padding: 2px 6px; font-size: 11px; }
+.profile-masked { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.profile-masked .mono { font-size: 13px; color: var(--text-strong); letter-spacing: 0.06em; }
+.profile-missing { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--text-strong); }
+.profile-missing li { display: flex; align-items: center; gap: 8px; }
+.profile-ff { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.profile-subhead { font-size: 12px; font-weight: 500; color: var(--text-2); }
+.profile-ff-row { display: grid; grid-template-columns: 80px 220px auto; gap: 8px; align-items: center; }
+.profile-notice-text { max-height: 180px; overflow-y: auto; padding: 10px 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); font-size: 12.5px; line-height: 1.55; color: var(--text-2); }
+.profile-notice-text p { margin: 0 0 8px; }
+.profile-notice-text p:last-child { margin-bottom: 0; }
+.profile-consent { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; color: var(--text-strong); line-height: 1.5; }
+.profile-consent input { margin-top: 3px; }
+.profile-confirm { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--rose); border-radius: 10px; background: var(--rose-tint); font-size: 13px; color: var(--text-strong); }
+.profile-danger { color: var(--rose); }
+.btn.profile-danger-strong { background: var(--rose); border-color: var(--rose); color: #fff; }
+.shell-user .btn--icon.is-active { color: var(--brand); background: var(--brand-tint); }
+
+/* Round 8: change / cancellation requests (simulated) */
+.change-card, .change-panel { padding: 16px 20px; margin-bottom: 16px; display: flex; flex-direction: column; gap: 10px; }
+.change-card.is-pending { border-color: var(--amber); }
+.change-card.is-declined { border-color: var(--rose); }
+.change-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.change-card-head h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-strong); }
+.change-card-id { margin-left: auto; font-size: 11px; color: var(--text-3); }
+.change-reason { margin: 0; font-size: 13px; color: var(--text-strong); line-height: 1.5; }
+.change-reason small { color: var(--text-3); font-size: 11px; }
+.change-dates, .change-note, .change-refs { margin: 0; font-size: 12.5px; color: var(--text-2); line-height: 1.55; }
+.change-legs { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.change-legs th { text-align: left; font-size: 10px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); padding: 6px 8px; border-bottom: 1px solid var(--divider); font-family: var(--font-mono); }
+.change-legs td { padding: 8px; border-bottom: 1px solid var(--divider); color: var(--text-strong); vertical-align: top; }
+.change-legs td:first-child { text-transform: capitalize; color: var(--text-3); width: 70px; }
+.change-legs .num { text-align: right; white-space: nowrap; }
+.change-amount { display: block; color: var(--text-3); font-size: 11.5px; margin-top: 2px; }
+.change-cancelled { color: var(--rose); font-weight: 500; }
+.change-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); }
+.change-totals dt { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-3); font-family: var(--font-mono); }
+.change-totals dd { margin: 3px 0 0; font-size: 14px; color: var(--text-strong); font-weight: 500; }
+.change-totals dd.is-refund { color: var(--savanna); }
+.change-totals dd.is-charge { color: var(--rose); }
+.change-adjustments { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.7; color: var(--text-strong); }
+.change-adjustments small { color: var(--text-3); }
+.change-swap { display: flex; flex-direction: column; gap: 10px; }
+.change-options { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.change-options legend { font-size: 12px; font-weight: 500; color: var(--text-2); padding: 0 4px; }
+.change-options label { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 8px; font-size: 12.5px; color: var(--text-strong); cursor: pointer; }
+.change-options label.is-chosen { background: var(--brand-tint); }
+.change-options .change-amount { display: inline; margin: 0; text-align: right; }
+.change-span { grid-column: 1 / -1; }
+.change-danger { color: var(--rose); }
+.source-cancelled { margin-bottom: 16px; }
+
+/* Round 8: traveller readiness on a trip */
+.readiness { padding: 10px 16px; margin-bottom: 16px; }
+.readiness summary { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--text-strong); list-style: none; }
+.readiness summary::-webkit-details-marker { display: none; }
+.readiness ul { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.readiness li { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }
+.readiness li strong { font-weight: 500; color: var(--text-strong); min-width: 150px; }
+.readiness-ok { color: var(--savanna); display: inline-flex; align-items: center; gap: 4px; }
+.readiness-missing { color: var(--text-2); }
+.readiness-note { margin: 8px 0 2px; font-size: 11px; color: var(--text-3); }
+.approval-route-conflict { margin: 4px 0 0 !important; color: var(--amber) !important; }
+.approval-alternatives { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--savanna); border-radius: 10px; background: var(--savanna-tint); }
+.approval-alternatives ul { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.approval-alternatives li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-strong); }
+.approval-alt-from { color: var(--text-2); }
+
+/* Round 8: approvals inbox */
+.inbox-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; margin-bottom: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.inbox-filters label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-3); }
+.inbox-filters label > span { font-family: var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; font-size: 9.5px; }
+.inbox-filters .input { min-width: 120px; }
+.inbox-filters label:nth-child(2) .input, .inbox-filters label:nth-child(3) .input { min-width: 0; width: 100px; }
+.inbox-filters .inbox-scope { flex-direction: row; align-items: center; gap: 6px; font-size: 12px; color: var(--text-strong); padding-bottom: 8px; }
+.inbox-filters .inbox-scope span { font-family: inherit; text-transform: none; letter-spacing: 0; font-size: 12px; }
+.inbox-filter-actions { display: flex; gap: 8px; margin-left: auto; }
+.inbox-filter-problem { flex-basis: 100%; }
+.inbox-sla-note { margin: 0 0 12px; font-size: 12px; color: var(--text-3); line-height: 1.5; }
+.inbox-heading { margin: 16px 0 8px; font-size: 12px; font-weight: 600; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.06em; font-family: var(--font-mono); }
+.inbox-due { margin-top: 4px; font-size: 11.5px; color: var(--text-3); }
+.inbox-due.is-overdue { color: var(--rose); font-weight: 500; }
+.list-row.is-overdue { box-shadow: inset 3px 0 0 var(--rose); }
+
+/* Round 8: approval due time, allowance rates */
+.sla-section, .allowance-section { margin-top: 16px; }
+.sla-fields { display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.sla-fields label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
+.allowance-list { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px 12px; margin: 0 0 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.allowance-list legend { font-size: 13px; font-weight: 600; color: var(--text-strong); padding: 0 4px; display: flex; gap: 8px; align-items: center; }
+.allowance-list .admin-help { margin: 0; }
+.allowance-rows { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.allowance-row { display: grid; grid-template-columns: 160px 130px minmax(0, 1fr) 32px; gap: 8px; align-items: center; }
+.allowance-row--head span { font-family: var(--font-mono); font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); }
+.allowance-examples { border: 1px dashed var(--amber, #c98a1b); border-radius: 10px; padding: 10px 12px; font-size: 12px; color: var(--text-2); background: color-mix(in srgb, var(--amber, #c98a1b) 6%, transparent); margin-bottom: 12px; }
+.allowance-examples strong { display: block; color: var(--text-strong); margin-bottom: 4px; }
+.allowance-examples ul { margin: 4px 0; padding-left: 18px; }
+.allowance-examples span { color: var(--text-3); }
+
+/* Round 8: allowance lines on a claim */
+.allowance-kind { display: flex; gap: 18px; margin-bottom: 12px; font-size: 12.5px; color: var(--text-strong); }
+.allowance-kind label { display: inline-flex; align-items: center; gap: 6px; }
+.allowance-days { border: 0; padding: 0; margin: 0; }
+.allowance-days legend { font-weight: 500; margin-bottom: 4px; }
+.allowance-days > div { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.allowance-days label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+.allowance-days label.is-future { color: var(--text-3); }
+.allowance-summary { font-size: 10.5px; color: var(--text-3); }
+.review-order { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 12px; color: var(--text-2); }
+.review-order .input { width: auto; }

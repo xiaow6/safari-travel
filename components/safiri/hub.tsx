@@ -17,7 +17,9 @@ export const walkthroughs = [
 
 export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?: unknown[] }) => {
   const { mode, baseDate } = useDemoConfig();
-  const { sessionRequired, user } = useAuth();
+  const { sessionRequired, user, me } = useAuth();
+  /** The server's answer for each scenario (/me): refused starts are shown disabled with the reason. */
+  const refusal = (id: string) => { const start = me.scenarios?.find((x) => x.id === id); return start && !start.allowed ? (start.reason || "Not available to you.") : null; };
   const [prompt, setPrompt] = useState("");
   const [scenarios, setScenarios] = useState<ScenarioFixture[]>([]);
   const [trips, setTrips] = useState<Trip[]>([]);
@@ -137,10 +139,11 @@ export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?
           <div className="hub-section-heading"><h2>Explore a ready-made trip</h2><span>Each scenario creates a new, editable trip.</span></div>
           <div className="scenario-grid" data-testid="quick-starts">
             {loading && <div role="status" className="hub-progress"><RunDot/> Loading scenarios…</div>}
-            {scenarios.map((s) => <button key={s.id} className="scenario-card" disabled={planning} onClick={() => void startTrip(s)} data-testid={`scenario-${s.id}`}>
-              <div className="scenario-top"><Icon name={s.icon} size={18}/><span>{s.pipeline === "expense" ? "Finance" : "Travel"}</span><Icon name="arrow" size={14}/></div>
+            {scenarios.map((s) => { const refused = refusal(s.id); return <button key={s.id} className={`scenario-card${refused ? " is-refused" : ""}`} disabled={planning || Boolean(refused)} onClick={() => void startTrip(s)} data-testid={`scenario-${s.id}`} aria-describedby={refused ? `scenario-${s.id}-refused` : undefined}>
+              <div className="scenario-top"><Icon name={s.icon} size={18}/><span>{s.pipeline === "expense" ? "Finance" : "Travel"}</span>{refused ? <Icon name="lock" size={13}/> : <Icon name="arrow" size={14}/>}</div>
               <strong>{s.title}</strong><p>{s.subtitle}</p>
-            </button>)}
+              {refused && <small className="scenario-refused" id={`scenario-${s.id}-refused`}>Not available to you: {refused}</small>}
+            </button>; })}
           </div>
 
           <div className="hub-section-heading"><h2>Your workspace</h2><span>{active.length} active · {waiting} awaiting approval</span></div>

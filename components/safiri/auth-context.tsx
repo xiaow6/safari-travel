@@ -24,9 +24,22 @@ export interface SessionUser {
   tier?: number;
 }
 
+/** Valid on-behalf grants: the person may book and claim for these colleagues. */
+export type ActsFor = { userId: string; firstName: string; lastName: string; validUntil?: string | null };
+/** Hub scenarios the server would start for this person. */
+export type ScenarioStart = { id: string; allowed: true } | { id: string; allowed: false; status?: number; reason?: string };
+/** Traveller profile status from /me. */
+export type ProfileStatus = { complete: boolean; missing: string[]; consentCurrent?: boolean };
+
+export type MeExtras = { actsFor: ActsFor[]; scenarios: ScenarioStart[] | null; profile: ProfileStatus | null };
+
 interface AuthState {
   authMode: AuthMode;
   user: SessionUser | null;
+  /** From /me when signed in: on-behalf grants, Hub scenario starts and profile status. */
+  me: MeExtras;
+  /** Read /me again (after a profile save, for example). */
+  refreshMe: () => Promise<void>;
   /** True in required mode: the session decides who acts. */
   sessionRequired: boolean;
   /** Required mode: is this actor the signed-in user? Demo mode: always true. */
@@ -37,6 +50,8 @@ interface AuthState {
 const AuthContext = createContext<AuthState>({
   authMode: "demo",
   user: null,
+  me: { actsFor: [], scenarios: null, profile: null },
+  refreshMe: async () => {},
   sessionRequired: false,
   isCurrentUser: () => true,
   signOut: async () => {},
@@ -84,7 +99,14 @@ function installFetchGuard() {
 type LoadState =
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "ready"; authMode: AuthMode; user: SessionUser | null };
+  | { status: "ready"; authMode: AuthMode; user: SessionUser | null; me: MeExtras };
+
+type MeBody = { authMode?: AuthMode; user?: SessionUser | null; actsFor?: ActsFor[]; scenarios?: ScenarioStart[]; profile?: ProfileStatus };
+const extrasOf = (body: MeBody): MeExtras => ({
+  actsFor: Array.isArray(body.actsFor) ? body.actsFor : [],
+  scenarios: Array.isArray(body.scenarios) ? body.scenarios : null,
+  profile: body.profile && typeof body.profile === "object" ? body.profile : null,
+});
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
@@ -95,7 +117,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setState({ status: "loading" });
     fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin" })
       .then(async (response) => {
-        const body = (await response.json().catch(() => null)) as { authMode?: AuthMode; user?: SessionUser | null } | null;
+        const body = (await response.json().catch(() => null)) as MeBody | null;
         if (dead) return;
         if (!response.ok || !body?.authMode) throw new Error(`Could not check your session (${response.status}).`);
         // Signed out is { user: null } with 200; required mode then needs a sign-in.
@@ -104,13 +126,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
         if (body.authMode === "required") installFetchGuard();
-        setState({ status: "ready", authMode: body.authMode, user: body.user ?? null });
+        setState({ status: "ready", authMode: body.authMode, user: body.user ?? null, me: extrasOf(body) });
       })
       .catch((error) => {
         if (!dead) setState({ status: "error", message: error instanceof Error ? error.message : "Could not reach the server." });
       });
     return () => { dead = true; };
   }, [attempt]);
+
+  const refreshMe = useCallback(async () => {
+    const response = await fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin" }).catch(() => null);
+    const body = (await response?.json().catch(() => null)) as MeBody | null;
+    if (!body?.authMode) return;
+    setState((current) => (current.status === "ready" && body.user?.id === current.user?.id ? { ...current, me: extrasOf(body) } : current));
+  }, []);
 
   const signOut = useCallback(async () => {
     try {
@@ -139,6 +168,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value: AuthState = {
     authMode: state.authMode,
     user,
+    me: state.me,
+    refreshMe,
     sessionRequired,
     isCurrentUser: (actorId) => !sessionRequired || (!!actorId && actorId === user?.id),
     signOut,

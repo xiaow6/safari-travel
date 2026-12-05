@@ -26,7 +26,10 @@ export type QueueItem = {
   date: string; category: string; state: "pending" | "awaiting-employee" | "auto-approved" | "approved" | "rejected";
   suggestedAction: Suggested | null; hits: Hit[]; basis: string | null;
   infoRequest: { message: string; requestedBy: string; requestedByName?: string | null; at: string; response?: { message: string; by: string; byName?: string | null; at: string } } | null;
-  ownerName?: string | null; source?: "manual" | null; hasFile?: boolean;
+  ownerName?: string | null; source?: "manual" | "allowance" | null; hasFile?: boolean;
+  /** Round 8 queue fields: what the decision is worth and how long it has waited. */
+  amountAtStakeZar?: number; vatAtStakeZar?: number; openedAt?: string | null; ageWorkingHours?: number | null;
+  allowance?: { kind: "per-diem" | "mileage" } | null;
   decision: { action: "approve" | "reject"; by: string; byName?: string | null; note?: string; decidedAt: string; vatClaimed: boolean } | null;
 };
 type GroupKey = "pending" | "awaitingEmployee" | "autoApproved" | "handled";
@@ -43,6 +46,17 @@ const TABS: Array<{ key: GroupKey; label: string }> = [
 ];
 const date = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const dateTime = (iso: string) => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+type Order = "rule" | "stake" | "age";
+const ORDERS: Array<{ key: Order; label: string }> = [
+  { key: "rule", label: "By rule" },
+  { key: "stake", label: "Most at stake first" },
+  { key: "age", label: "Waiting longest first" },
+];
+const stakeOf = (item: QueueItem) => item.amountAtStakeZar ?? item.amountZar;
+const sortItems = (items: QueueItem[], order: Order) => order === "stake"
+  ? [...items].sort((a, b) => stakeOf(b) - stakeOf(a))
+  : order === "age" ? [...items].sort((a, b) => (b.ageWorkingHours ?? -1) - (a.ageWorkingHours ?? -1)) : items;
+const hoursText = (h: number) => h < 1 ? "under an hour" : `${Math.round(h * 10) / 10} working hour${h === 1 ? "" : "s"}`;
 const primaryHit = (item: QueueItem) => [...item.hits].sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])[0];
 
 export const ExpenseReviewPage = ({ onOpenTrip }: { onOpenTrip: (id: string) => void }) => {
@@ -52,6 +66,7 @@ export const ExpenseReviewPage = ({ onOpenTrip }: { onOpenTrip: (id: string) => 
   const [error, setError] = useState<unknown>(null);
   const [tab, setTab] = useState<GroupKey | null>(null);
   const [reload, setReload] = useState(0);
+  const [order, setOrder] = useState<Order>("rule");
   const live = useLiveTick();
 
   useEffect(() => {
@@ -86,7 +101,7 @@ export const ExpenseReviewPage = ({ onOpenTrip }: { onOpenTrip: (id: string) => 
     );
   }
 
-  const items = data.groups[tab] ?? [];
+  const items = sortItems(data.groups[tab] ?? [], order);
   return (
     <div className="page">
       {header}
@@ -104,10 +119,30 @@ export const ExpenseReviewPage = ({ onOpenTrip }: { onOpenTrip: (id: string) => 
               </button>
             ))}
           </div>
+          {items.length > 1 && (
+            <label className="review-order">
+              <span>Order</span>
+              <select className="input" value={order} onChange={(e) => setOrder(e.target.value as Order)} aria-label="Order receipts">
+                {ORDERS.filter((o) => o.key !== "rule" || tab === "pending").map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+              </select>
+            </label>
+          )}
 
           {items.length === 0 && <EmptyGroup tab={tab} reviewer={reviewer} counts={data.counts} onTab={setTab}/>}
 
-          {tab === "pending" && items.length > 0 && <PendingByRule items={items} reviewer={reviewer} isMine={(item) => sessionRequired && Boolean(item.ownerId && isCurrentUser(item.ownerId))} onOpenTrip={onOpenTrip} onDone={refresh}/>}
+          {tab === "pending" && items.length > 0 && order !== "rule" && (
+            <div className="review-list" data-testid="review-sorted">
+              {items.map((item) => (
+                <ReceiptCard key={item.receiptId} item={item} onOpenTrip={onOpenTrip}>
+                  {reviewer && !(sessionRequired && item.ownerId && isCurrentUser(item.ownerId)) ? <Decision item={item} onDone={refresh}/> : (
+                    <p className="review-basis">{reviewer ? "This is your own claim; another member of finance decides it." : "Waiting for finance to decide."}</p>
+                  )}
+                </ReceiptCard>
+              ))}
+            </div>
+          )}
+
+          {tab === "pending" && items.length > 0 && order === "rule" && <PendingByRule items={items} reviewer={reviewer} isMine={(item) => sessionRequired && Boolean(item.ownerId && isCurrentUser(item.ownerId))} onOpenTrip={onOpenTrip} onDone={refresh}/>}
 
           {tab !== "pending" && items.length > 0 && (
             <div className="review-list">
@@ -195,10 +230,11 @@ function ReceiptCard({ item, onOpenTrip, children }: { item: QueueItem; onOpenTr
         <div className="review-item-title">
           <strong>{item.vendor}</strong>
           <span>{date(item.date)} · {item.category}{item.ownerName ? ` · ${item.ownerName}` : ""}</span>
-          {(item.source === "manual" || item.hasFile === false) && (
+          {(item.source === "manual" || item.source === "allowance" || item.hasFile === false) && (
             <span className="review-item-tags">
               {item.source === "manual" && <span className="entry-tag">Typed in</span>}
-              {item.hasFile === false && <span className="entry-tag">No document attached</span>}
+              {item.source === "allowance" && <span className="entry-tag">{item.allowance?.kind === "mileage" ? "Mileage" : "Per diem"} · no receipt needed</span>}
+              {item.hasFile === false && item.source !== "allowance" && <span className="entry-tag">No document attached</span>}
             </span>
           )}
         </div>
@@ -209,6 +245,7 @@ function ReceiptCard({ item, onOpenTrip, children }: { item: QueueItem; onOpenTr
           <span className="mono tnum"><Rand amount={item.amountZar}/></span>
           {item.currency !== "ZAR" && <small>Paid in {item.currency}</small>}
           {item.vatZar > 0 && <small>VAT <Rand amount={item.vatZar}/></small>}
+          {item.state === "pending" && item.ageWorkingHours != null && <small data-testid="review-age">Waiting {hoursText(item.ageWorkingHours)}</small>}
         </div>
       </div>
       {item.hits.length > 0 && (

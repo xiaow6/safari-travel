@@ -24,6 +24,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLiveRefresh } from "./live-refresh";
+import { ChangeRequestHistory, ChangeRequestPanel, TravellerReadiness, pendingChange } from "./trip-changes";
 import { Chip, Icon, Rand, RunDot } from "./atoms";
 import { SafiriDSLRenderer } from "./dsl-renderer";
 import { STAGE_VIEWS } from "./stage-views";
@@ -81,7 +82,37 @@ function PriceChangeNote({ change, onClose }: { change: PriceChange; onClose: ()
 }
 
 /** Plain words for a trip that changed while this page showed an older state. */
-function whatHappened(fresh: LiveTrip, body: { error?: string; current?: { decision?: string; byName?: string } }): string {
+const CHANGE_OPS = new Set(["request-change", "request-cancellation"]);
+/** Plain sentences for the change / cancellation request errors (/advance). */
+const CHANGE_ERRORS: Record<string, string> = {
+  change_not_allowed: "This trip can't be changed or cancelled at this point.",
+  change_pending: "A change or cancellation request is already waiting for a decision on this trip.",
+  change_unavailable: "The supplier no longer offers this change in the simulated inventory. Nothing was changed.",
+  offer_not_issued: "That option was not offered for this trip. Choose one of the listed options.",
+  offer_unknown: "That option is no longer known. Load the options again.",
+  offer_expired: "That option's price has expired. Load the options again.",
+  offer_kind_mismatch: "That option is a different kind (flight or hotel) from the booking you chose to replace.",
+  change_invalid: "The change is not complete: give new dates (the return on or after departure) or choose a replacement option.",
+  reason_required: "Write a reason of at least 10 characters; your approver sees it.",
+};
+
+type StaleBody = {
+  error?: string; code?: string;
+  current?: { decision?: string; byName?: string };
+  /** 409 stale_action: the decision that made this click out of date. */
+  decision?: { decision?: string; approverName?: string; decidedAt?: string; note?: string } | null;
+};
+
+const decisionWord = (d?: string) => (d === "decline" || d === "finance-decline" ? "declined" : d?.startsWith("approve") || d === "finance-approve" ? "approved" : d ? `decided (${d})` : "decided");
+
+function whatHappened(fresh: LiveTrip, body: StaleBody): string {
+  const when = (iso?: string) => (iso ? ` on ${new Date(iso).toLocaleString("en-ZA", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Johannesburg" })}` : "");
+  // The server says exactly who decided (409 stale_action): use it first.
+  if (body.code === "stale_action" && body.decision) {
+    const d = body.decision;
+    const after = fresh.stage === "cancelled" || fresh.status === "cancelled" ? " The trip is cancelled;" : " The page now shows where the trip is;";
+    return `Already ${decisionWord(d.decision)}${d.approverName ? ` by ${d.approverName}` : ""}${when(d.decidedAt)}.${after} nothing was changed by this click.${d.note ? ` Their note: “${d.note}”` : ""}`;
+  }
   const nameOf = (id?: string) => fresh.approvalWorkflow?.steps?.find((step) => step.actorId === id)?.actorName;
   const last = [...(fresh.approvals ?? [])].reverse()[0];
   const by = body.current?.byName ?? nameOf(last?.approverId);
@@ -110,7 +141,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   const [priceChange, setPriceChange] = useState<PriceChange | null>(null);
   const [agentCollapsed, setAgentCollapsed] = useState(false);
   const [userToggledAgent, setUserToggledAgent] = useState(false);
-  const { sessionRequired, isCurrentUser } = useAuth();
+  const { sessionRequired, isCurrentUser, user, me } = useAuth();
 
   useEffect(() => {
     let dead = false;
@@ -168,14 +199,16 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
     return () => window.removeEventListener("safiri:trip-updated", handler);
   }, [tripId]);
 
-  const advance = async (opKey: string, note?: string, extra?: { justification?: string }) => {
-    if (pending || !trip) return;
+  const advance = async (opKey: string, note?: string, extra?: { justification?: string; args?: Record<string, unknown> }): Promise<boolean> => {
+    if (pending || !trip) return false;
     // A decline always carries a reason, whichever button sent it (the AI rail has no note field).
     if ((opKey === "decline" || opKey === "finance-decline") && !note?.trim()) {
       setError("To decline, write a reason in the Decision note first. The traveller sees it.");
       document.getElementById("decision-note")?.focus();
-      return;
+      return false;
     }
+    const ownerAction = CHANGE_OPS.has(opKey);
+    let ok = false;
     setPending(true);
     setPendingOpKey(opKey);
     setError(null);
@@ -188,15 +221,16 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
         body: JSON.stringify({
           opKey, note,
           ...(extra?.justification ? { justification: extra.justification } : {}),
-          // Demo mode acts as the step's demo role; with sign-in the server uses the session.
-          ...(sessionRequired ? {} : { actorId: currentReviewer(trip)?.actorId }),
+          ...(extra?.args ? { args: extra.args } : {}),
+          // Demo mode acts as the step's demo role (the owner for a change request); with sign-in the server uses the session.
+          ...(sessionRequired ? {} : { actorId: ownerAction ? trip.ownerId : currentReviewer(trip)?.actorId }),
           expectedStage: trip.stage, expectedApprovalRound: trip.approvalWorkflow?.round,
         }),
       });
       const j = await r.json().catch(() => ({}));
       // A refusal may mean the trip moved on elsewhere (another tab, another
       // person): reload it and say what happened before blaming access.
-      const moved = (r.status === 403 || (r.status === 409 && !["destination_blocked", "no_expired_quotes", "requote_unavailable", "approval_routing_unresolved", "last_admin"].includes(j.code)))
+      const moved = (r.status === 403 || (r.status === 409 && !["destination_blocked", "no_expired_quotes", "requote_unavailable", "approval_routing_unresolved", "last_admin", ...Object.keys(CHANGE_ERRORS)].includes(j.code)))
         ? await reloadTrip().catch(() => null) : null;
       if (moved && (moved.stage !== trip.stage || (moved.approvalWorkflow?.round ?? 1) !== (trip.approvalWorkflow?.round ?? 1) || moved.status !== trip.status)) {
         setTrip(moved);
@@ -216,8 +250,12 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
       } else if (r.status === 422 && j.code === "policy_justification_required") {
         // The plan view asks for the reason next to the policy results.
         setPolicyGate({ message: j.error, policy: j.policy ?? null });
+      } else if (!r.ok && CHANGE_ERRORS[j.code]) {
+        if (moved) setTrip(moved);
+        setError(CHANGE_ERRORS[j.code]);
       } else if (!r.ok) setError((r.status === 409 && friendlyConflict(j.code)) || j.error || `HTTP ${r.status}`);
       else if (j.trip) {
+        ok = true;
         setPolicyGate(null);
         const fresh = await apiJson(`/api/trips/${trip.id}`);
         setTrip(fresh.trip);
@@ -229,6 +267,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
       setPending(false);
       setPendingOpKey(null);
     }
+    return ok;
   };
 
   // Retry the AI for the current stage (e.g. after a GLM hiccup left an
@@ -335,7 +374,12 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   const tripAny = trip as unknown as { submissionHold?: { code?: string } | null; policy?: { destination?: { level?: string } | null } | null };
   const destinationBlocked = currentStageKey === "plan" && (tripAny.submissionHold?.code === "destination_blocked" || tripAny.policy?.destination?.level === "blocked");
   const myDecision = sessionRequired && Boolean(waitingOn) && canAct;
+  // GET /api/profile/readiness answers the owner (or a delegate), the trip's approvers and administrators.
+  const mayReadReadiness = !sessionRequired || isCurrentUser(trip.ownerId) || user?.role === "admin"
+    || me.actsFor.some((grant) => grant.userId === trip.ownerId)
+    || (trip.approvalWorkflow?.steps ?? []).some((step) => isCurrentUser(step.actorId));
   const decisionPage = !isTerminal && currentSpec?.humanView === "approval-card";
+  const showReadiness = mayReadReadiness && trip.pipeline !== "expense" && !["done", "cancelled", "distribute"].includes(currentStageKey) && trip.status !== "cancelled";
 
   return (
     <div style={{flex: 1, display: "flex", flexDirection: "column", overflow: "hidden"}}>
@@ -436,6 +480,23 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
               }}>{error}</div>
             )}
 
+            {trip.pipeline === "expense" && (trip as unknown as { sourceBookingCancelled?: { at: string; refundedZar: number } }).sourceBookingCancelled && (() => {
+              const c = (trip as unknown as { sourceBookingCancelled: { at: string; refundedZar: number } }).sourceBookingCancelled;
+              return (
+                <div className="approval-alert source-cancelled" role="note" data-testid="source-booking-cancelled">
+                  <Icon name="alert" size={14} color="var(--rose)"/>
+                  <span><strong>The trip this claim belongs to was cancelled</strong> on {new Date(c.at).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" })}; R {c.refundedZar.toLocaleString("en-ZA")} was refunded to the card (simulated). The claim stays open for costs already incurred, such as taxis or meals; the refund is not an expense line.</span>
+                </div>
+              );
+            })()}
+
+            {trip.pipeline !== "expense" && (trip.changeRequests?.length ?? 0) > 0 && (pendingChange(trip) || isTerminal || currentStageKey === "distribute") && (
+              <ChangeRequestHistory trip={trip} audience={isCurrentUser(trip.ownerId) && sessionRequired ? "owner" : canAct && pendingChange(trip) ? "approver" : sessionRequired ? "other" : "approver"}/>
+            )}
+
+            {/* Before booking: travellers' profile readiness. On a decision page it follows the decision, so the buttons stay in the first screen. */}
+            {showReadiness && !decisionPage && <TravellerReadiness tripId={trip.id} tick={trip.updatedAt ? Date.parse(trip.updatedAt) : 0}/>}
+
             {/* On a decision page the decision comes first; the route follows it. */}
             {!decisionPage && <ApprovalRoute trip={trip}/>}
 
@@ -482,6 +543,10 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
               </div>
             )}
 
+            {trip.pipeline === "booking" && trip.status === "booked" && ["distribute", "done"].includes(currentStageKey) && !pendingChange(trip) && (!sessionRequired || isCurrentUser(trip.ownerId)) && (
+              <ChangeRequestPanel trip={trip} pending={pending} onRequest={(opKey, args) => advance(opKey, undefined, { args })}/>
+            )}
+
             {isTerminal && trip.status !== "cancelled" && (trip.pipeline === "booking"
               ? <TripItinerary trip={trip} operations={[]} onAdvance={advance}/>
               : (() => { const Summary = STAGE_VIEWS["post-gl-card"]; return <Summary trip={trip} operations={[]} onAdvance={advance}/>; })())}
@@ -499,7 +564,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
                 <View
                   key={`${trip.id}:${currentStageKey}:${trip.approvalWorkflow?.round ?? 1}`}
                   trip={trip}
-                  operations={(currentSpec?.operations ?? []).filter((op) => op.key !== "requote")}
+                  operations={(currentSpec?.operations ?? []).filter((op) => op.key !== "requote" && !CHANGE_OPS.has(op.key))}
                   canRequote={(currentSpec?.operations ?? []).some((op) => op.key === "requote") && (!sessionRequired || isCurrentUser(trip.ownerId))}
                   onAdvance={(opKey: string, note?: string, extra?: { justification?: string }) => { void advance(opKey, note, extra); }}
                   policyGate={currentStageKey === "plan" ? policyGate : null}
@@ -511,6 +576,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
             </div>
 
             {decisionPage && <div style={{marginTop: 16}}><ApprovalRoute trip={trip}/></div>}
+            {showReadiness && decisionPage && <div style={{marginTop: 16}}><TravellerReadiness tripId={trip.id} tick={trip.updatedAt ? Date.parse(trip.updatedAt) : 0}/></div>}
 
             {trip.pipeline !== "expense" && trip.status !== "cancelled" && <TripTimeline trip={trip}/>}
           </div>

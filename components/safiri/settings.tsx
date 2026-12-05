@@ -7,7 +7,7 @@ export const BudgetConfigView = () => (
   <div style={{flex: 1, display: "flex", flexDirection: "column", overflow: "hidden"}}>
     <header style={{height: 52, padding: "0 24px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", gap: 12, background: "var(--bg)"}}>
       <span className="section-label">Manage</span>
-      <span style={{fontSize: 13, fontWeight: 500, color: "var(--text-strong)"}}>Budget</span>
+      <h1 style={{margin: 0, fontSize: 13, fontWeight: 500, color: "var(--text-strong)"}}>Budget</h1>
       <div style={{flex: 1}}/>
       <button className="btn btn--secondary" style={{fontSize: 11}}><Icon name="download" size={11}/> Export</button>
       <button className="btn btn--primary" style={{fontSize: 11}}><Icon name="plus" size={11}/> New cost centre</button>
@@ -20,7 +20,7 @@ export const BudgetConfigView = () => (
         <KPI l="Forecast EoY" v={<Rand amount={47840000}/>} sub="R 4.2m under" tone="savanna"/>
       </div>
 
-      <div style={{fontSize: 13, fontWeight: 500, color: "var(--text-strong)", marginBottom: 12}}>Cost centres</div>
+      <h2 style={{margin: "0 0 12px", fontSize: 13, fontWeight: 500, color: "var(--text-strong)"}}>Cost centres</h2>
       <div className="card" style={{overflow: "hidden"}}>
         <div style={{display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1.5fr 80px", padding: "10px 16px", background: "var(--surface-2)", fontSize: 10, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.06em", fontFamily: "var(--font-mono)"}}>
           <span>Cost centre</span><span>Owner</span><span>Budget</span><span>Used</span><span></span>
