@@ -10,14 +10,17 @@
  * administrator see the whole organisation. demo mode: everything, or one
  * demo role's gates with actorId.
  *
- * Each call also sends the reminders that have become due: one e-mail per
- * overdue gate (per approval round and approver) through the outbox, never
- * repeated on later calls. Nothing is decided automatically.
+ * Each call also runs the approval timer (lib/org/timers.ts): gates of
+ * approvers who are away move to their stand-ins, and reminders that have
+ * become due are sent, one e-mail per overdue gate (per approval round and
+ * approver), never repeated on later calls. Nothing is decided automatically.
+ * Items moved to a stand-in carry onBehalfOf.
  */
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { db } from "@/lib/db/store";
 import { forbidden, requireActor } from "@/lib/auth/access";
-import { inboxItem, pendingApprovals, remindersDue, sendOverdueReminders, slaView } from "@/lib/org/approval-sla";
+import { inboxItem, pendingApprovals, slaView } from "@/lib/org/approval-sla";
+import { runApprovalTimers } from "@/lib/org/timers";
 import { CALENDAR_NOTE, HOLIDAY_LIST_YEARS } from "@/lib/org/working-time";
 
 export const runtime = "nodejs";
@@ -68,7 +71,7 @@ export async function GET(req: Request) {
   }
 
   const now = new Date();
-  if (remindersDue(orgId, now).length) await db.tx(() => { sendOverdueReminders(orgId, now); });
+  await runApprovalTimers(now, orgId);
 
   const items = pendingApprovals(orgId)
     .filter((item) => !approverId || item.approverId === approverId)

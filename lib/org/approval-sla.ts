@@ -9,11 +9,10 @@
  * from the audit log, which records real time even in the demonstration.
  */
 import { appendAudit, db } from "../db/store";
-import type { AuditLogEntry, OutboxNotification, Trip, User } from "../db/schema";
-import { getPublicUrl } from "../server/config";
-import { renderNotification } from "../notify/render";
-import type { PlannedNotification } from "../notify/rules";
-import type { ApprovalSlaSettings } from "./types";
+import type { AuditLogEntry, Trip, User } from "../db/schema";
+import { queueGateEmail } from "./outbox";
+import { nextUpdatedAt } from "./settings-version";
+import type { ApprovalSlaSettings, StepDelegation } from "./types";
 import { addWorkingHours, CALENDAR_NOTE, DEFAULT_WORKING_DAY, HOLIDAY_LIST_YEARS, workingHoursBetween } from "./working-time";
 
 /* ------------------------------------------------------------------ */
@@ -87,7 +86,7 @@ export function applySlaPatch(orgId: string, body: Record<string, unknown>, admi
   if (next.workingHours === undefined) return { error: "workingHours is required to switch due times on.", field: "workingHours" };
   const to: ApprovalSlaSettings = { workingHours: next.workingHours, dayStartHour: next.dayStartHour, dayEndHour: next.dayEndHour, remind: next.remind };
   const same = from && KEYS.every((key) => from[key] === to[key]);
-  if (!same) org.approvalSla = { ...to, updatedAt: new Date().toISOString(), updatedBy: adminId };
+  if (!same) org.approvalSla = { ...to, updatedAt: nextUpdatedAt(from?.updatedAt), updatedBy: adminId };
   return { from, to: same ? from : to };
 }
 
@@ -110,6 +109,9 @@ export interface PendingApproval {
   roleLabel: string;
   round: number;
   waitingSince: string;
+  /** Set when the gate went to a stand-in (lib/org/out-of-office.ts). */
+  delegation: StepDelegation | null;
+  conflict: { originalActorId: string; reason: string; via: string } | null;
 }
 
 const tripAudit = (tripId: string): AuditLogEntry[] => db.state.auditLog.filter((entry) => entry.subjectKind === "trip" && entry.subjectId === tripId);
@@ -138,7 +140,10 @@ export function pendingApprovals(orgId: string | null): PendingApproval[] {
     if (!step) continue;
     const stage = trip.stage as PendingApproval["stage"];
     const round = trip.approvalWorkflow?.round ?? 1;
-    out.push({ trip, stage, approverId: step.actorId, roleLabel: step.roleLabel, round, waitingSince: waitingSince(trip, stage, round, tripAudit(trip.id)) });
+    out.push({
+      trip, stage, approverId: step.actorId, roleLabel: step.roleLabel, round, waitingSince: waitingSince(trip, stage, round, tripAudit(trip.id)),
+      delegation: (step as { delegation?: StepDelegation }).delegation ?? null, conflict: step.conflict ?? null,
+    });
   }
   return out;
 }
@@ -188,6 +193,11 @@ export function inboxItem(item: PendingApproval, now: Date) {
     overdue: dueAt ? now.getTime() > dueAt.getTime() : false,
     overdueWorkingHours: dueAt && now.getTime() > dueAt.getTime() ? workingHoursBetween(dueAt, now, day) : 0,
     reminderSentAt: reminder?.at ?? null,
+    /** "On behalf of": the approver the settings named, who is away. */
+    onBehalfOf: item.delegation
+      ? { userId: item.delegation.originalActorId, name: nameOf(users, item.delegation.originalActorId), reason: item.delegation.reason, absenceId: item.delegation.absenceId, until: item.delegation.until, movedAt: item.delegation.movedAt }
+      : null,
+    conflict: item.conflict,
   };
 }
 
@@ -196,8 +206,6 @@ export type InboxItem = ReturnType<typeof inboxItem>;
 /* ------------------------------------------------------------------ */
 /* Reminders                                                           */
 /* ------------------------------------------------------------------ */
-
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[char]!);
 
 /**
  * Overdue approvals of an organisation (or all, with null) whose approver has
@@ -220,8 +228,6 @@ export function remindersDue(orgId: string | null, now: Date): PendingApproval[]
  */
 export function sendOverdueReminders(orgId: string | null, now: Date): string[] {
   const sent: string[] = [];
-  let publicUrl: string | null = null;
-  try { publicUrl = getPublicUrl(); } catch { publicUrl = null; }
   for (const item of remindersDue(orgId, now)) {
     const row = inboxItem(item, now);
     const entry = appendAudit({
@@ -229,25 +235,11 @@ export function sendOverdueReminders(orgId: string | null, now: Date): string[] 
       subjectKind: "trip", subjectId: item.trip.id,
       payload: { stage: item.stage, round: item.round, approverId: item.approverId, dueAt: row.dueAt, workingHoursWaited: row.workingHoursWaited },
     });
-    const recipient = db.state.users.find((user) => user.id === item.approverId);
-    if (recipient && recipient.orgId === item.trip.orgId && !recipient.deactivatedAt && recipient.email && entry) {
-      const planned: PlannedNotification = {
-        kind: "approval-request", auditId: entry.id, tripId: item.trip.id, orgId: item.trip.orgId, recipientId: recipient.id, audience: "approver",
-        detail: { kind: "approval-request", stage: item.stage, roleLabel: item.roleLabel, reassigned: false, reapproval: (item.round ?? 1) > 1 },
-      };
-      const email = renderNotification(planned, { trip: item.trip, recipient, users: db.state.users, publicUrl });
-      const line = `Reminder: this approval was due by ${row.dueAt} and is now overdue. Nothing happens automatically; it waits for your decision.`;
-      const at = now.toISOString();
-      const outbox: OutboxNotification = {
-        id: `${entry.id}:${recipient.id}`, orgId: item.trip.orgId, kind: "approval-request", auditId: entry.id, tripId: item.trip.id,
-        recipientId: recipient.id, to: recipient.email,
-        subject: `Overdue: ${email.subject}`,
-        text: `${line}\n\n${email.text}`,
-        html: email.html.replace(/(<body[^>]*>)/, `$1<p><strong>${escapeHtml(line)}</strong></p>`),
-        status: "pending", attempts: 0, nextAttemptAt: at, createdAt: at, updatedAt: at,
-      };
-      (db.state.notificationOutbox ??= []).push(outbox);
-    }
+    queueGateEmail({
+      trip: item.trip, entry, recipientId: item.approverId, stage: item.stage, roleLabel: item.roleLabel, round: item.round, at: now,
+      subjectPrefix: "Overdue: ",
+      line: `Reminder: this approval was due by ${row.dueAt} and is now overdue. Nothing happens automatically; it waits for your decision.`,
+    });
     sent.push(item.trip.id);
   }
   return sent;

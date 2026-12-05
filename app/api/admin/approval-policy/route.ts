@@ -1,6 +1,7 @@
 /**
  * GET   /api/admin/approval-policy
- * PATCH /api/admin/approval-policy  { noManagerApproverId?, departmentHeadId?,
+ * PATCH /api/admin/approval-policy  { updatedAt (as loaded; 409 settings_changed { current }
+ *       when it no longer matches), noManagerApproverId?, departmentHeadId?,
  *       departmentHeads?, financeApproverId?, selfServiceCapZar?, dualApproval? }
  * Organisation-level approval routing (see OrgApprovalPolicy). Every person
  * named must be an active member of the administrator's organisation. Trips
@@ -11,6 +12,7 @@ import { db } from "@/lib/db/store";
 import type { OrgApprovalPolicy } from "@/lib/db/schema";
 import { auditAdmin, badRequest, findOrgUser, json, readObject, requireAdmin, unknownKey } from "@/lib/auth/admin";
 import { approvalPolicyFor, summarisePolicy } from "@/lib/org/approval-policy";
+import { checkSettingsVersion, nextUpdatedAt } from "@/lib/org/settings-version";
 
 export const runtime = "nodejs";
 
@@ -55,14 +57,18 @@ export async function PATCH(req: Request) {
   ensureBooted();
   const admin = requireAdmin(req);
   if (admin instanceof Response) return admin;
-  const body = await readObject(req);
-  if (body instanceof Response) return body;
+  const raw = await readObject(req);
+  if (raw instanceof Response) return raw;
+  const { updatedAt: _version, ...body } = raw;
   const extra = unknownKey(body, KEYS);
   if (extra) return badRequest(`Unknown field: ${extra}.`, extra);
   if (Object.keys(body).length === 0) return badRequest("Nothing to change.");
 
   return db.tx(() => {
     const current = approvalPolicyFor(admin.orgId);
+    const version = checkSettingsVersion(raw, current?.updatedAt ?? null, () => view(approvalPolicyFor(admin.orgId)));
+    if (!version.ok) return version.response;
+    const note = version.deprecation ? { deprecation: version.deprecation } : {};
     const next: OrgApprovalPolicy = structuredClone(current ? summarisePolicy(current) : blankPolicy());
 
     for (const field of ["noManagerApproverId", "departmentHeadId", "financeApproverId"] as const) {
@@ -120,12 +126,12 @@ export async function PATCH(req: Request) {
       const from = before ? before[key] : null;
       if (JSON.stringify(from) !== JSON.stringify(after[key])) changes[key] = { from, to: after[key] };
     }
-    if (Object.keys(changes).length === 0) return json({ ...view(current), changed: [] });
+    if (Object.keys(changes).length === 0) return json({ ...view(current), changed: [], ...note });
 
     const org = db.state.organizations.find((candidate) => candidate.id === admin.orgId);
     if (!org) return json({ error: "organisation not found" }, 404);
-    org.approvalPolicy = { ...after, updatedAt: new Date().toISOString(), updatedBy: admin.id };
+    org.approvalPolicy = { ...after, updatedAt: nextUpdatedAt(current?.updatedAt), updatedBy: admin.id };
     auditAdmin(admin, "admin:approval-policy:update", "policy", org.id, { changes });
-    return json({ ...view(org.approvalPolicy), changed: Object.keys(changes) });
+    return json({ ...view(org.approvalPolicy), changed: Object.keys(changes), ...note });
   });
 }

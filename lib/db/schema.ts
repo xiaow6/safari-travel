@@ -9,7 +9,7 @@
 
 import type { PolicyOutcome, PolicyRuleId, PolicyRuleResult } from "../policy/rules";
 import type { AllowanceDetails, AllowanceSettings, ExpenseRulesConfig, InvoiceDetails, ReceiptFileMeta, ReceiptReview } from "../expenses/types";
-import type { ApprovalSlaSettings } from "../org/types";
+import type { ApprovalSlaSettings, ApproverAbsence } from "../org/types";
 
 export type Tier = 1 | 2 | 3 | 4 | 5;
 export type Role =
@@ -34,6 +34,8 @@ export interface Organization {
   allowances?: AllowanceSettings;
   /** How long an approval may wait, in working hours (lib/org/approval-sla.ts). Missing means no due time. */
   approvalSla?: ApprovalSlaSettings;
+  /** Approvers' periods away and their stand-ins (lib/org/out-of-office.ts). Missing means none. */
+  approverAbsences?: ApproverAbsence[];
   /** Nightly hotel caps by city and season (lib/policy/hotel-caps.ts). Missing means no caps. */
   hotelCaps?: HotelCapPolicy;
   /** Destinations that are blocked, need extra approval or carry an advisory (Navan R13). Missing means none. */

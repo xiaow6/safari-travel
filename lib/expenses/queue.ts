@@ -235,7 +235,7 @@ export function respondToRequest(receipt: Receipt, input: EmployeeResponse, by: 
  */
 export function assertClaimHasReceipts(trip: Trip) {
   if (claimReceipts(trip.id).length === 0) {
-    throw new Error("operation not allowed: this claim has no receipts. Add at least one receipt before continuing.");
+    throw new Error("operation not allowed: this claim has no receipts. Add at least one receipt or allowance (per diem, mileage) before continuing.");
   }
 }
 

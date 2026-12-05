@@ -1,7 +1,8 @@
 /**
  * GET   /api/admin/approval-sla
  * PATCH /api/admin/approval-sla
- *   { workingHours?: number | null, dayStartHour?: 0–23, dayEndHour?: 1–24, remind?: boolean }
+ *   { updatedAt (as loaded; 409 settings_changed { current } when it no longer matches),
+ *     workingHours?: number | null, dayStartHour?: 0–23, dayEndHour?: 1–24, remind?: boolean }
  * How many working hours an approval may wait before it is overdue. Working
  * time is weekdays between the day's hours in South African time, skipping
  * public holidays (list maintained in lib/org/working-time.ts). workingHours
@@ -13,6 +14,7 @@ import { ensureBooted } from "@/lib/server/bootstrap";
 import { db } from "@/lib/db/store";
 import { auditAdmin, badRequest, json, readObject, requireAdmin } from "@/lib/auth/admin";
 import { applySlaPatch, slaView } from "@/lib/org/approval-sla";
+import { checkSettingsVersion } from "@/lib/org/settings-version";
 
 export const runtime = "nodejs";
 
@@ -30,10 +32,12 @@ export async function PATCH(req: Request) {
   const body = await readObject(req);
   if (body instanceof Response) return body;
   return db.tx(() => {
-    const result = applySlaPatch(admin.orgId, body, admin.id);
+    const version = checkSettingsVersion(body, slaView(admin.orgId).updatedAt, () => slaView(admin.orgId));
+    if (!version.ok) return version.response;
+    const result = applySlaPatch(admin.orgId, version.body, admin.id);
     if ("error" in result) return badRequest(result.error, result.field);
     const changed = JSON.stringify(result.from) !== JSON.stringify(result.to);
     if (changed) auditAdmin(admin, "admin:approval-sla:update", "policy", admin.orgId, { from: result.from, to: result.to });
-    return json({ ...slaView(admin.orgId), changed });
+    return json({ ...slaView(admin.orgId), changed, ...(version.deprecation ? { deprecation: version.deprecation } : {}) });
   });
 }
