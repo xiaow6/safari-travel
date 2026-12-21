@@ -130,12 +130,30 @@ esbuild 打包后的 `ops/create-admin.mjs` 同样可用；链接设置密码后
 | `SAFIRI_RECEIPT_FILE_DIR` | `/receipts` | 收据文件（照片、PDF）目录，请挂卷；不在 JSON 文件或数据库里。不用容器时默认项目下 `.local/receipt-files`（`npm start` / `npm run demo` 把它固定解析到项目根目录，不会落进会被构建覆盖的 `.next/standalone`）。`SAFIRI_DATA_FILE=:memory:` 且未设置时只存内存。 |
 | `SAFIRI_PUBLIC_URL` | 未设置 | 对外地址：邮件链接；`https://` 时开发模式下登录 Cookie 也带 `Secure`（生产构建始终带）。 |
 | `SAFIRI_TRUSTED_PROXY_HOPS` | 未设置（=1） | 应用前面由你运营的代理层数（1–10）。登录的按客户端限流取 `X-Forwarded-For` 从右数第 N 个地址；反向代理前再有 CDN 时设 2。设得比实际多，客户端就能自己填写限流键；没有代理时客户端控制整个头，只有按账号限流仍然有效。非法值会让登录报错。 |
+| `SAFIRI_DATA_KEY` | 未设置 | 出行人资料受保护字段（证件号、出生日期、紧急联系人）的 AES-256-GCM 密钥：32 字节随机数，base64 或 hex，生成：`openssl rand -base64 32`。`required` 模式下未设置时这些字段不能保存（接口返回 503 `data_key_missing`），其余功能不受影响。**不要**写进镜像、compose 文件或仓库，由运行平台的密钥机制注入（compose 只从启动它的 shell 环境透传）。 |
+| `SAFIRI_DATA_KEYS_PREVIOUS` | 未设置 | 轮换用：旧密钥（逗号分隔），只用于解密。轮换完成（`reencrypt-profiles` 报告 0 个无法读取）后删除。 |
 | `NODE_ENV` | `production` | 不要修改。 |
 | `NEXT_TELEMETRY_DISABLED` | `1` | 关闭 Next 遥测。 |
 | `ZHIPU_API_KEY` | 未设置 | 仅 `live` 模式需要。**不要**写进镜像或 compose 文件，由运行平台的密钥机制注入。 |
 | `ZHIPU_BASE_URL` / `ZHIPU_MODEL` / `ZHIPU_VISION_MODEL` | 未设置 | 仅 `live` 模式可选。 |
 
 `.env.local` 不会进入镜像；容器只读取运行时注入的环境变量。
+
+### 数据密钥（`SAFIRI_DATA_KEY`）
+
+- **生成**：`openssl rand -base64 32`，保存到密码管理器或平台密钥库；与备份分开存放（不要放在备份目录、备份盘或同一个对象存储桶里）。
+- **作用范围**：只加密出行人资料的三个受保护字段。每个密文带密钥 id（密钥 SHA-256 的前 12 个十六进制字符），
+  可以看出用的是哪把密钥而不暴露密钥。管理界面和 `/api/profile` 只显示是否已配置，不显示密钥。
+- **密钥丢失**：这三个字段无法解密，也无法从备份恢复（备份里只有密文）；其余数据、审计链和收据都不受影响。
+  恢复办法只有让本人重新填写。所以密钥本身也要有备份（另一处安全保管）。
+- **轮换**：停应用 → 新密钥设为 `SAFIRI_DATA_KEY`，旧密钥放 `SAFIRI_DATA_KEYS_PREVIOUS` →
+  `npx tsx scripts/reencrypt-profiles.ts`（compose Postgres：`docker compose --profile postgres --profile rotate run --rm reencrypt`）→
+  输出 `0 unreadable` 后启动应用；确认无误后再删除 `SAFIRI_DATA_KEYS_PREVIOUS`。脚本只打印数量，不打印任何值；
+  有无法读取的值时退出码为 1，这些值保持原样不会被删除。轮换前的备份仍然需要旧密钥才能读出这三个字段。
+- **演示模式**（`SAFIRI_AUTH_MODE=demo`）未设置密钥时使用一把公开的开发密钥（id `dev-not-secret`）；
+  切换到 `required` 后这些值会被拒绝读取，需要本人重新填写。
+
+完整的操作手册（首次安装、HTTPS、备份恢复、升级、启动失败排查）见 `docs/OPERATIONS.zh-CN.md`。
 
 ## 4. 数据卷
 
@@ -151,6 +169,7 @@ esbuild 打包后的 `ops/create-admin.mjs` 同样可用；链接设置密码后
   使用 bind mount 时，宿主目录需要对 uid 1000 可写。
 - 备份：`node ops/backup.mjs backup --out <目录>`（不用容器时 `npm run backup`）把数据文件和收据目录一起保存并写清单，
   恢复后自动校验，见 `docs/DATABASE.zh-CN.md` 第 7 节。只复制 `/data/safiri.json` 会漏掉收据文件。
+  备份里不含 `SAFIRI_DATA_KEY`：恢复到新实例时要配置同一把密钥，否则出行人资料的受保护字段读不出来。
 - 首次启动（或首次运行 `create-admin`）时文件不存在，会写入演示种子数据。
 
 ## 5. 健康检查

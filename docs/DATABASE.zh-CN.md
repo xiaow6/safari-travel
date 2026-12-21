@@ -138,7 +138,7 @@ docker compose --profile postgres --profile backup run --rm backup restore /back
 
 | 文件 | 内容 |
 | --- | --- |
-| `manifest.json` | 存储类型、结构版本、各表行数、审计链最后一个 hash、每个收据文件的大小和 sha256、备份时就缺失的文件 |
+| `manifest.json` | 存储类型、结构版本、各表行数、审计链最后一个 hash、每个收据文件的大小和 sha256、备份时就缺失的文件、受保护资料字段按密钥 id 的数量 |
 | `database.dump` | Postgres：`pg_dump --format=custom --no-owner --no-privileges` |
 | `data.json` | JSON 文件模式：数据文件原样（原子写入，一次读取就是一个完整版本） |
 | `receipts/` | 收据文件，目录结构与 `SAFIRI_RECEIPT_FILE_DIR` 相同，文件 0600 |
@@ -153,6 +153,15 @@ docker compose --profile postgres --profile backup run --rm backup restore /back
 **恢复后自动校验**：按应用的方式打开存储（检查结构版本、取锁、加载全部行），然后确认审计 hash 链完整、
 各表行数和最后一个审计 hash 与清单一致、每个被引用的收据文件都能读出且 sha256 与记录一致。任何一项不符即报错退出。
 恢复前还会先校验备份里每个收据文件的 sha256，损坏的备份不会改动任何东西。
+
+**数据密钥。** 出行人资料的受保护字段（证件号、出生日期、紧急联系人）在库里是用 `SAFIRI_DATA_KEY` 加密的密文。
+备份只含密文，既不需要也不包含密钥；没有密钥，这些字段从备份里读不出来。**密钥必须另外保管**（密码管理器或密钥库，
+不放在备份旁边），恢复到新实例时配置同一把密钥（轮换过的话，把备份当时的密钥放进 `SAFIRI_DATA_KEYS_PREVIOUS`）。
+清单的 `protectedValues.byKeyId` 记录备份里有多少个受保护值、各用哪把密钥（密钥 id，不是密钥）；
+恢复校验时用当前配置的密钥逐个密钥 id 试读一个值，读不出时打印 `WARNING … cannot be read with the configured keys`
+（其他数据照常恢复、退出码 0），不打印任何值。compose 的 `backup` 服务从 shell 环境透传密钥，只供恢复时的这一检查使用。
+`tests/backup.test.ts` 覆盖：用密钥 A 写入 → 备份（清单只有密钥 id，文件里没有密钥和明文）→ 在全新实例上用同一密钥恢复，
+本人通过 `GET /api/profile` 读回出生日期；换一把密钥恢复则出现警告且字段读不出，把密钥 A 放进 `SAFIRI_DATA_KEYS_PREVIOUS` 后又能读出。
 
 - `SAFIRI_PG_DUMP` / `SAFIRI_PG_RESTORE` 可以换成别的命令（按空格切分），例如宿主机没有客户端时用
   `docker exec -i -e PGPASSWORD -e PGUSER -e PGDATABASE <容器> pg_dump`（注意此时 `PGHOST`/`PGPORT` 也按容器内的地址传）。

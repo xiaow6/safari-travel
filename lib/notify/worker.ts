@@ -12,9 +12,18 @@
  * Delivery is at-least-once: only a crash between the mail server accepting
  * a message and step (3) can repeat it, and the repeat carries the same
  * Message-ID.
+ *
+ * The same loop sends overdue-approval reminders (lib/org/approval-sla.ts)
+ * about once a minute, so they go out without anyone opening the approvals
+ * inbox. lib/org decides what is overdue and records each reminder once per
+ * gate, round and approver; the e-mail uses the approval-overdue template
+ * (lib/notify/enqueue.ts). Only the process that runs this loop sends them:
+ * the server starts it once (lib/server/start-store.ts); tests never start
+ * it unless they call startDeliveryLoop themselves.
  */
 
 import { db } from "../db/store";
+import { remindersDue, sendOverdueReminders } from "../org/approval-sla";
 import type { OutboxNotification } from "../db/schema";
 import type { NotifyConfig } from "../server/config";
 import type { MailTransport } from "./transport";
@@ -127,6 +136,17 @@ export async function deliverDue(options: DeliveryOptions): Promise<DeliveryRepo
   return report;
 }
 
+/**
+ * Record and queue the reminders that are due now. Reads first, so a minute
+ * with nothing overdue opens no transaction. Returns the trips reminded.
+ */
+export async function sendDueReminders(now = new Date()): Promise<string[]> {
+  if (!remindersDue(null, now).length) return [];
+  return db.tx(() => sendOverdueReminders(null, now));
+}
+
+export const REMINDER_INTERVAL_MS = 60_000;
+
 /** An administrator re-queues a failed (or suppressed) notification. */
 export function requeue(row: OutboxNotification, now = new Date()) {
   row.status = "pending";
@@ -149,11 +169,18 @@ const globalLoop = globalThis as typeof globalThis & { safiriNotifyLoop?: LoopSt
  * (the JSON store opens lazily), so work left by the last run continues
  * without waiting for a request.
  */
-export function startDeliveryLoop(options: DeliveryOptions & { intervalMs?: number; boot: () => Promise<void> }) {
+export function startDeliveryLoop(options: DeliveryOptions & {
+  intervalMs?: number;
+  boot: () => Promise<void>;
+  /** Overdue-approval reminders: how often to look (default one minute); 0 switches them off. */
+  reminderIntervalMs?: number;
+}) {
   if (globalLoop.safiriNotifyLoop?.timer) return;
   const state: LoopState = { transport: options.transport };
   globalLoop.safiriNotifyLoop = state;
   let recovered = false;
+  const reminderEvery = options.reminderIntervalMs ?? REMINDER_INTERVAL_MS;
+  let lastReminderRun = 0;
   const tick = async () => {
     if (state.running) return;
     state.running = true;
@@ -162,6 +189,16 @@ export function startDeliveryLoop(options: DeliveryOptions & { intervalMs?: numb
       if (!recovered) {
         await recoverInterrupted();
         recovered = true;
+      }
+      const now = (options.now ?? (() => new Date()))();
+      if (reminderEvery > 0 && now.getTime() - lastReminderRun >= reminderEvery) {
+        lastReminderRun = now.getTime();
+        try {
+          const reminded = await sendDueReminders(now);
+          if (reminded.length) console.log(`[safiri] Overdue approval reminders queued for ${reminded.length} trip(s).`);
+        } catch (error) {
+          console.error(`[safiri] overdue reminder round failed: ${(error as Error).message}`);
+        }
       }
       await deliverDue(options);
     } catch (error) {

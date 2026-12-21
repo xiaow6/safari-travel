@@ -33,6 +33,18 @@
 #     sh ops/https/make-cert.sh
 #     docker compose --profile https up --build -d proxy
 #   See docs/DEPLOY.zh-CN.md ("HTTPS 反向代理").
+#
+#   Data key for protected profile fields (document number, date of birth,
+#   emergency contact). Never written in this file: it is passed through from
+#   the environment of the shell that runs docker compose, e.g. from a file
+#   kept outside the project and outside the backups:
+#     export SAFIRI_DATA_KEY="$(cat /path/outside/backups/safiri-data-key)"
+#   Generate one with: openssl rand -base64 32. With required sign-in and no
+#   key, protected fields cannot be stored (503 data_key_missing).
+#   Rotation (stop the app first; old key decrypt-only):
+#     SAFIRI_DATA_KEY=<new> SAFIRI_DATA_KEYS_PREVIOUS=<old> \
+#     docker compose --profile postgres --profile rotate run --rm reencrypt
+#   See docs/OPERATIONS.zh-CN.md.
 services:
   app:
     build: .
@@ -57,6 +69,9 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SAFIRI_NOTIFY_ALLOWLIST: ${SAFIRI_NOTIFY_ALLOWLIST:-}
       SAFIRI_PUBLIC_URL: ${SAFIRI_PUBLIC_URL:-}
+      # From the environment only; empty means "not set".
+      SAFIRI_DATA_KEY: ${SAFIRI_DATA_KEY:-}
+      SAFIRI_DATA_KEYS_PREVIOUS: ${SAFIRI_DATA_KEYS_PREVIOUS:-}
     volumes:
       - safiri-data:/data
       # Receipt documents live outside the data file: back up both.
@@ -140,6 +155,10 @@ services:
       SAFIRI_DATA_FILE: ""
       DATABASE_URL: postgres://safiri:${POSTGRES_PASSWORD:-}@db:5432/safiri
       SAFIRI_RECEIPT_FILE_DIR: /receipts
+      # Not needed to take a backup (it holds ciphertext only). A restore uses
+      # them to check that protected profile fields can still be read.
+      SAFIRI_DATA_KEY: ${SAFIRI_DATA_KEY:-}
+      SAFIRI_DATA_KEYS_PREVIOUS: ${SAFIRI_DATA_KEYS_PREVIOUS:-}
     volumes:
       - safiri-pg-receipts:/receipts
       - ./backups:/backups
@@ -168,6 +187,25 @@ services:
       db: { condition: service_healthy }
     restart: "no"
 
+  # Key rotation for the Postgres store (scripts/reencrypt-profiles.ts): stop
+  # app-postgres first. Prints counts only; exits 1 while any value is
+  # unreadable (keep the old key in SAFIRI_DATA_KEYS_PREVIOUS until it is 0).
+  reencrypt:
+    profiles: ["rotate"]
+    image: safiri-ai:local
+    build: .
+    init: true
+    entrypoint: ["node", "ops/reencrypt-profiles.mjs"]
+    environment:
+      SAFIRI_DATA_FILE: ""
+      DATABASE_URL: postgres://safiri:${POSTGRES_PASSWORD:-}@db:5432/safiri
+      SAFIRI_AUTH_MODE: required
+      SAFIRI_DATA_KEY: ${SAFIRI_DATA_KEY:-}
+      SAFIRI_DATA_KEYS_PREVIOUS: ${SAFIRI_DATA_KEYS_PREVIOUS:-}
+    depends_on:
+      db: { condition: service_healthy }
+    restart: "no"
+
   # HTTPS profile: the app behind nginx, which terminates TLS with the
   # certificate from ops/https/make-cert.sh. Required sign-in, Secure
   # cookies (SAFIRI_PUBLIC_URL is https), the client address from the one
@@ -184,6 +222,9 @@ services:
       SAFIRI_DATA_FILE: /data/safiri.json
       SAFIRI_PUBLIC_URL: https://localhost:8443
       SAFIRI_TRUSTED_PROXY_HOPS: "1"
+      # Required sign-in: without a data key protected profile fields cannot be stored.
+      SAFIRI_DATA_KEY: ${SAFIRI_DATA_KEY:-}
+      SAFIRI_DATA_KEYS_PREVIOUS: ${SAFIRI_DATA_KEYS_PREVIOUS:-}
     volumes:
       - safiri-https-data:/data
       - safiri-https-receipts:/receipts

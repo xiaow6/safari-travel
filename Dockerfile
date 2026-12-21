@@ -22,10 +22,10 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 # Fonts are bundled under app/fonts and the geist package: no CDN access.
 RUN npm run build
-# Operator commands (create-admin, set-password, backup/restore) as
-# self-contained ESM files, so the runtime image needs neither tsx nor the
-# TypeScript sources.
-RUN node_modules/.bin/esbuild scripts/create-admin.ts scripts/set-password.ts scripts/backup.ts \
+# Operator commands (create-org, create-admin, set-password, backup/restore,
+# reencrypt-profiles) as self-contained ESM files, so the runtime image needs
+# neither tsx nor the TypeScript sources.
+RUN node_modules/.bin/esbuild scripts/create-org.ts scripts/create-admin.ts scripts/set-password.ts scripts/backup.ts scripts/reencrypt-profiles.ts \
       --bundle --platform=node --target=node22 --format=esm \
       --outdir=/app/ops --out-extension:.js=.mjs --log-level=warning \
       "--banner:js=import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);"

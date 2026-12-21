@@ -30,7 +30,9 @@ npm run dev:demo
 
 示例数据：`npm run seed:sample` 在一个**还没有行程**的存储里生成一个明确标注的示例组织（“Kopano Logistics (SAMPLE DATA)”，`sampleData.sample = true`，邮箱都在 `@kopano-sample.example`）约 6 个月的历史：约 50 个行程覆盖三种审批路线、超标并说明理由、驳回和取消，以及处于各个复核状态的费用收据。数据全部通过真实的路由和流水线生成（JSON 文件和 Postgres 都可用，同一 `--seed` 结果相同）。审计日志只能追加，示例数据不能就地删除：请写进一个单独的存储，或先 `npm run backup`，用完 `npm run restore` 回去。
 
-备份与恢复：`npm run backup` / `npm run restore -- <目录>` 同时处理数据（JSON 文件或 Postgres）和收据文件目录，恢复后自动校验审计链和收据文件，见 `docs/DATABASE.zh-CN.md` 第 7 节。
+备份与恢复：`npm run backup` / `npm run restore -- <目录>` 同时处理数据（JSON 文件或 Postgres）和收据文件目录，恢复后自动校验审计链和收据文件，见 `docs/DATABASE.zh-CN.md` 第 7 节。备份不含数据密钥 `SAFIRI_DATA_KEY`，密钥须另行保管。
+
+运维手册（首次安装、第一位管理员、HTTPS、备份恢复、密钥轮换、升级迁移、启动失败排查、仍为模拟的能力清单）：`docs/OPERATIONS.zh-CN.md`。
 
 生产方式启动：`npm run build && npm start`。`npm start` 运行 standalone 服务，默认只监听 `127.0.0.1:3000`；需要其他地址或端口时用 `npm start -- --hostname 0.0.0.0 --port 3100`（对外监听必须配合 `SAFIRI_AUTH_MODE=required`），见 `docs/DEPLOY.zh-CN.md`。
 
@@ -52,6 +54,7 @@ npm run dev:demo
 | `SMTP_URL` / `SMTP_FROM` | 设置后真实发送邮件通知；未设置时（包括演示模式）只记录、不发任何网络请求，见 `docs/NOTIFICATIONS.zh-CN.md` |
 | `SAFIRI_PUBLIC_URL` | 站点对外地址：邮件里的直达链接（未设置时不带链接）；为 `https://` 时开发模式下登录 Cookie 也带 `Secure`（生产构建始终带） |
 | `SAFIRI_TRUSTED_PROXY_HOPS` | 应用前面的代理层数，默认 1；登录限流按 `X-Forwarded-For` 从右数这一层的地址计数 |
+| `SAFIRI_DATA_KEY` | 出行人资料受保护字段（证件号、出生日期、紧急联系人）的加密密钥，32 字节随机数（`openssl rand -base64 32`）；`required` 登录模式下未设置则这些字段不能保存。密钥另行保管：备份里只有密文，密钥丢失则这些字段无法恢复。轮换时旧密钥放 `SAFIRI_DATA_KEYS_PREVIOUS`（只解密），运行 `scripts/reencrypt-profiles.ts`，见 `docs/OPERATIONS.zh-CN.md` |
 | `SAFIRI_RECEIPT_FILE_DIR` | 收据文件（照片、PDF）目录，默认 `.local/receipt-files`（镜像内 `/receipts`）；不在数据文件或数据库里，需一起备份 |
 | `ZHIPU_API_KEY` | 仅 live 模式需要，保存在未跟踪的 `.env.local` |
 | `ZHIPU_BASE_URL` / `ZHIPU_MODEL` | 沿用现有 GLM client 配置 |

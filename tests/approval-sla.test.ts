@@ -260,12 +260,13 @@ describe("approver inbox", () => {
     const sent = outbox().slice(before);
     assert.equal(sent.length, 1);
     assert.equal(sent[0].recipientId, MANAGER);
-    assert.equal(sent[0].kind, "approval-request");
+    // The dedicated approval-overdue template (lib/notify) replaces lib/org's row in the same transaction.
+    assert.equal(sent[0].kind as string, "approval-overdue");
     assert.equal(sent[0].status, "pending");
-    assert.match(sent[0].subject, /^Overdue: Approval needed/);
-    assert.match(sent[0].text, /^Reminder: this approval was due by 2026-12-07T08:00:00.000Z/);
-    assert.match(sent[0].text, /Nothing happens automatically/);
-    assert.match(sent[0].html, /Reminder: this approval was due/);
+    assert.match(sent[0].subject, /^Overdue approval: /);
+    assert.match(sent[0].text, /was due by 7 Dec 2026 10:00 SAST/);
+    assert.match(sent[0].text, /nothing happens automatically/);
+    assert.match(sent[0].html, /was due by 7 Dec 2026 10:00 SAST/);
     assert.equal(tripOf(trip.id).stage, "approve", "nothing is decided automatically");
 
     setClock("2026-12-08T09:00:00Z");

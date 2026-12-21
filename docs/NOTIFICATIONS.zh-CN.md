@@ -1,6 +1,6 @@
 # 邮件通知与发件箱
 
-更新：2026-12-04（产品待办 E1）
+更新：2026-12-05（产品待办 E1；第 6 轮：审批超时提醒定时发送、变更/取消、资料不完整、代理审批的专用模板）
 
 ## 1. 工作方式
 
@@ -10,8 +10,15 @@
        └─ 提交前：本次新增的审计记录 → 映射规则（纯函数）→ 发件箱行
             └─ 与业务变更在同一次提交里写入（JSON 文件或同一个 Postgres 事务）
 后台循环（进程内，每 2 秒）
+  ├─ 每 60 秒一次：审批超时检查（lib/org 的 sendOverdueReminders，在 db.tx 内）→ 审计 + 发件箱行
   └─ 认领到期的待发项 → 发送（SMTP 或仅记录）→ 记录结果 / 退避重试 / 标记失败
 ```
+
+- **审批超时提醒**：组织设置了审批时限（管理接口 `/api/admin/approval-sla`，按工作时间计）且开启提醒时，
+  每个等人审批的关口超过到期时间后，审批人收到**一封**提醒（同一关口、同一轮、同一审批人只发一次）；
+  不会自动批准、拒绝或升级。提醒由发送循环自带的定时器触发（`lib/notify/worker.ts`，`REMINDER_INTERVAL_MS` = 60 秒），
+  不依赖有人打开审批收件箱；打开 `GET /api/approvals-inbox` 时也会顺便检查一次，两条路径写的是同一条审计、同一个通知编号，不会重复。
+  定时器和发送循环一样只在服务进程里启动一次（`lib/server/start-store.ts`），测试和脚本里不会自己运行。
 
 - **不丢**：发件箱行和引起它的审计记录在同一次提交里写入；业务事务回滚时通知一起消失，提交成功就一定在库里。进程重启后，循环继续发送未完成的项。
 - **不重**：通知编号是 `<审计记录编号>:<收件人用户编号>`，同一事件对同一收件人只有一条；一次事务内同一行程、同一类、同一收件人也只保留一条（取最后一条触发记录）。投递是“至少一次”：只有在邮件服务器已接收、但结果还没记下时进程崩溃，才会重发一次；重发的邮件带相同的 `Message-ID`（`<审计编号.用户编号@notify.safiri>`），收件系统可据此去重。
@@ -25,7 +32,13 @@
 | 审批结果 `approval-result` | `approval:(approve\|approve-with-note\|decline):(manager\|dept-head\|cfo)` | 拒绝总是发；批准只在不再需要其他人审批时发（双人审批的第一步不发）；审批人就是所有者本人时不发 | 行程所有者 |
 | 预订确认 `booking-confirmed` | `stage:pay:settled` | 行程状态为 `booked` | 所有者（含金额）和每位同行人（不含金额） |
 | 需要处理 `action-needed` | `ai:stage:soft-fail:<阶段>`、`pipeline:reroute:reapproval`、`stage:pay:reroute-reapproval`、`payment:failed` | — | 行程所有者 |
+| 审批超时 `approval-overdue` | `approval:sla:overdue`（载荷 `stage, round, approverId, dueAt, workingHoursWaited`） | — | 载荷里的审批人。标题 `Overdue approval: …`，正文写明应在何时（南非时间）前处理、已等待几个工作小时，并说明不会自动处理 |
+| 变更/取消待审批 `change-request` | `trip:change:requested` | 事务结束时行程在审批关口、且有待处理的变更申请 | 该关口的审批人（代替普通的 `approval-request`）。正文：申请类型、理由、新日期、当前与拟定金额、模拟补收或退款金额 |
+| 变更/取消结果 `change-result` | `trip:change:completed`、`trip:change:declined` | 审批人就是所有者本人时不发 | 行程所有者（代替普通的 `approval-result`）。完成时标题带 `[Simulated]`，写明模拟补收/退款金额和参考号（`CHG-`/`RFD-`）；拒绝时说明什么都没有改动 |
+| 资料不完整 `profile-incomplete` | `profile:incomplete`、`profile:incomplete-notice`、`profile:reminder`（动作名待资料功能确定，暂时都接受；没有这些审计时不发） | — | 资料的本人（主体用户或载荷 `userId`）。只列出缺少哪些项，从不包含任何受保护的值 |
+| 代理审批 `delegation` | `approval:delegation:created/set/revoked/ended`、`admin:approval:delegate`、`admin:approval:delegate:revoke`（代理审批功能尚未合入，名称按预期接受） | — | 代理人一封；被代理人也一封，除非是他自己设置的。开始（含起止日期）或结束 |
 
+带 `changeRequestId` 的审批决定不再产生普通的 `approval-result`，由 `change-result` 代替。
 其他动作（`tool:*`、`ai:stage:done:*`、`booking:reserved`、`auth:*`、`admin:*` 等）不产生通知。收件人必须是同一组织、未停用、有邮箱的用户。只处理预订流程的行程，费用流程暂不发信。
 
 典型数量：单人审批（场景 03，五人同行）共 7 封：审批人 1、所有者 2（结果 + 确认）、同行人 4（确认）。双人审批：部门负责人 1、CFO 1、所有者 2。自助预订：所有者 1（确认）。
@@ -88,4 +101,5 @@ SAFIRI_PUBLIC_URL=http://127.0.0.1:3000 docker compose --profile mail up --build
 - 只有 `db.tx` 内追加的审计记录会被映射；事务外追加的审计（目前只有种子）不产生通知。
 - 映射或模板出错时不会阻塞业务事务：错误写入日志，该次通知缺失。
 - 邮件语言固定为英文；没有用户级的通知偏好设置。
-- 审批超时提醒、报价过期提醒属于 E2 后台任务。
+- 报价过期提醒仍属于 E2 后台任务（审批超时提醒已在第 6 轮完成，见第 1 节）。
+- `lib/db/schema.ts` 的 `NotificationKind` 只列了最早的四类，新类型在发件箱里按字符串保存；管理界面的类型标签需要相应补上。
