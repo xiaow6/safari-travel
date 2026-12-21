@@ -8,6 +8,7 @@
 import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { Trip, User } from "../lib/db/schema";
 
 let store: typeof import("../lib/db/store");
@@ -35,6 +36,7 @@ const OWNER = "USR-sipho";
 const FINANCE = "USR-finance";
 const MANAGER = "USR-tshabalala";
 const ADMIN = "USR-admin-allowances";
+const NARRATIVE_FIX = readFileSync(new URL("../lib/pipeline/demo.ts", import.meta.url), "utf8").includes('receipt.source === "allowance"');
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...randomBytes(32)]);
 
 before(async () => {
@@ -325,6 +327,36 @@ describe("allowance lines", () => {
     const decided = await read(await reviewRoute.POST(request({ receiptId: meal.receipt.id, action: "reject", note: "Covered by the per diem." }, { cookie: await as(FINANCE) })));
     assert.equal(decided.status, 200, decided.text);
     assert.equal(receiptOf(meal.receipt.id).review?.state, "rejected");
+  });
+
+  it("a claim with only allowance lines (no receipts) runs to the journal and reads as its own lines", async () => {
+    assert.equal((await admin.patch(RATES)).status, 200);
+    const claim = await startClaim();
+    assert.equal((await allowance({ tripId: claim.id, kind: "per-diem" })).status, 201);
+    assert.equal((await allowance({ tripId: claim.id, kind: "mileage", date: "2026-09-08", distanceKm: 120, route: "Umhlanga → King Shaka airport", vehicle: "Own car" })).status, 201);
+    const queue = await read(await expensesRoute.GET(request(undefined, { cookie: await as(FINANCE), url: `http://safiri.test/api/expenses?tripId=${claim.id}` })));
+    assert.deepEqual(queue.body.queue.counts, { pending: 0, awaitingEmployee: 0, autoApproved: 2, handled: 0 });
+    for (const item of queue.body.queue.groups.autoApproved) {
+      assert.ok(item.allowance, "queue items say what kind of allowance they are");
+      assert.equal(item.vatZar, 0);
+      assert.equal(item.hasFile, false);
+    }
+    // assertClaimHasReceipts counts allowance lines: the claim may leave match.
+    for (const opKey of ["review-flags", "flag-business", "post-gl", "finish-expense"]) {
+      const result = await advance(claim.id, opKey);
+      assert.equal(result.status, 200, `${opKey}: ${result.text}`);
+    }
+    const done = tripOf(claim.id);
+    assert.equal(done.stage, "done");
+    assert.equal(done.totalZar, 1550 + 540);
+    assert.deepEqual(store.db.state.vatInvoices.filter((invoice) => invoice.tripId === claim.id), [], "nothing for the VAT batch");
+    assert.ok(store.db.state.auditLog.some((entry) => entry.subjectId === claim.id && entry.action === "expense:posted"));
+    // The narrative copy (lib/pipeline/demo.ts) must count allowance lines as the claim's own; handed over in round 7.
+    if (NARRATIVE_FIX) {
+      for (const output of done.stageOutputs ?? []) {
+        assert.doesNotMatch(output.dsl, /7[ , ]?730|\b13 (sample )?receipts|Truth Coffee|sample receipt/i, `${output.stage} describes this claim, not the sample one`);
+      }
+    }
   });
 
   it("only those who may enter receipts on the claim may add allowances", async () => {

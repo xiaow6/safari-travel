@@ -14,3 +14,35 @@ export interface ApprovalSlaSettings {
   updatedAt?: string;
   updatedBy?: string;
 }
+
+/**
+ * An approver's period away (out of office). While it is active, approvals
+ * that would go to `userId` go to `standInId`, and pending ones move there.
+ * Dates are South African calendar days, both inclusive. Ending a period
+ * early sets endedAt; records are kept for the audit trail.
+ */
+export interface ApproverAbsence {
+  id: string;
+  userId: string;
+  standInId: string;
+  startDate: string;
+  endDate: string;
+  note?: string;
+  createdBy: string;
+  createdAt: string;
+  endedAt?: string;
+  endedBy?: string;
+}
+
+/**
+ * Recorded on an approval step that went to a stand-in, beside (and in the
+ * same shape as) steps[i].conflict: who the settings named, and why it moved.
+ */
+export interface StepDelegation {
+  originalActorId: string;
+  reason: "out-of-office";
+  via: "stand-in";
+  absenceId: string;
+  until: string;
+  movedAt: string;
+}

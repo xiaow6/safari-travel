@@ -20,6 +20,7 @@ import {
   assertClaimOpenForAdd, auditSummary, EntryError, MAX_RECEIPT_AGE_DAYS, rescreen, round2, text, today, validDate,
 } from "./entry";
 import { recheckRule } from "./queue";
+import { nextUpdatedAt } from "../org/settings-version";
 import type { AllowanceDetails, AllowanceSettings, MileageRate, PerDiemRate } from "./types";
 
 /* ------------------------------------------------------------------ */
@@ -140,7 +141,7 @@ export function applyAllowancesPatch(orgId: string, body: Record<string, unknown
   if (Object.keys(changes).length) {
     const org = db.state.organizations.find((candidate) => candidate.id === orgId);
     if (!org) return { error: "organisation not found", field: "orgId" };
-    org.allowances = { ...next, updatedAt: new Date().toISOString(), updatedBy: adminId };
+    org.allowances = { ...next, updatedAt: nextUpdatedAt(org.allowances?.updatedAt), updatedBy: adminId };
   }
   return { changes };
 }

@@ -11,7 +11,7 @@ export const dailyLimit: ExpenseRule = {
   defaultEnabled: true,
   params: { mealsPerDayZar: { type: "number", min: 0, max: 1_000_000 }, hotelPerNightZar: { type: "number", min: 0, max: 1_000_000 } },
   defaults: { mealsPerDayZar: 1500, hotelPerNightZar: 3500 },
-  source: "Company travel policy (organisation-set standards; defaults are placeholders for the administrator to set).",
+  source: "Company travel policy (organisation-set standards; the default limits are starting values for the administrator to set).",
   evaluate(receipt, ctx, params) {
     if (receipt.category === "meals") {
       const limit = Number(params.mealsPerDayZar);

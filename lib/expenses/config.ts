@@ -6,6 +6,7 @@
 import { db } from "../db/store";
 import type { ExpenseRule, ExpenseRulesConfig, ParamSpec, RuleSetting } from "./types";
 import { EXPENSE_RULES, ruleById } from "./rules";
+import { nextUpdatedAt } from "../org/settings-version";
 
 const organisation = (orgId: string) => db.state.organizations.find((org) => org.id === orgId);
 
@@ -101,7 +102,7 @@ export function applyRulesPatch(orgId: string, body: Record<string, unknown>, ad
   if (Object.keys(changes).length > 0) {
     const org = organisation(orgId);
     if (!org) return { error: "organisation not found" };
-    const config: ExpenseRulesConfig = { rules: next, updatedAt: new Date().toISOString(), updatedBy: adminId };
+    const config: ExpenseRulesConfig = { rules: next, updatedAt: nextUpdatedAt(org.expenseRules?.updatedAt), updatedBy: adminId };
     org.expenseRules = config;
   }
   return { changes };
