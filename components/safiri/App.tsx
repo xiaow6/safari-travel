@@ -33,6 +33,14 @@ const Inner = () => {
   const [nav, setNav] = useState("");
   const [openTripId, setOpenTripId] = useState<string | null>(null);
   const [onbStage, setOnbStage] = useState("wizard");
+  // The page a trip was opened from: its Back arrow returns there and the sidebar keeps that entry lit.
+  const [tripFrom, setTripFrom] = useState<string | null>(() => {
+    try { return typeof window === "undefined" ? null : window.sessionStorage.getItem("safiri.tripFrom"); } catch { return null; }
+  });
+  const rememberFrom = (from: string) => {
+    setTripFrom(from);
+    try { window.sessionStorage.setItem("safiri.tripFrom", from); } catch { /* private mode: in memory only */ }
+  };
   const { sessionRequired, user } = useAuth();
   const isAdmin = sessionRequired && user?.role === "admin";
 
@@ -53,6 +61,9 @@ const Inner = () => {
   }, []);
 
   const openLiveTrip = (tripId: string) => {
+    // From a list page remember it; from another trip (a claim opened from its booking) keep the first one.
+    const current = nav || (sessionRequired ? "home" : "hub");
+    if (current !== "trip-stage") rememberFrom(current);
     window.location.hash = `trip/${encodeURIComponent(tripId)}`;
     setOpenTripId(tripId);
     setNav("trip-stage");
@@ -68,11 +79,13 @@ const Inner = () => {
 
   // Signed-in people land on their Home; the demo keeps the AI Hub.
   const page = nav || (sessionRequired ? "home" : "hub");
+  // Opened from an address with no history: the person's own list.
+  const backTarget = tripFrom && tripFrom !== "trip-stage" ? tripFrom : "trips";
 
   const renderContent = () => {
     const nav = page;
     if (nav === "trip-stage" && openTripId) {
-      return <LiveTripStage tripId={openTripId} onBack={() => navigate("hub")} onOpenTrip={openLiveTrip}/>;
+      return <LiveTripStage tripId={openTripId} onBack={() => navigate(backTarget)} backLabel={BACK_LABEL[backTarget] ?? "Back"} onOpenTrip={openLiveTrip}/>;
     }
     if (nav.startsWith("admin-") && !isAdmin) return <AdminOnly/>;
     switch (nav) {
@@ -107,10 +120,15 @@ const Inner = () => {
   };
 
   return (
-    <Shell active={page === "trip-stage" ? "trips" : page} onNavigate={navigate}>
+    <Shell active={page === "trip-stage" ? backTarget : page} onNavigate={navigate}>
       {renderContent()}
     </Shell>
   );
+};
+
+const BACK_LABEL: Record<string, string> = {
+  home: "Back to Home", hub: "Back to AI Hub", trips: "Back to My Trips", approvals: "Back to Approvals",
+  expenses: "Back to Expenses", "expense-review": "Back to Expense review", "admin-notifications": "Back to Notifications", reports: "Back to Reports",
 };
 
 const AdminOnly = () => (

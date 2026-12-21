@@ -13,8 +13,9 @@ import type { BookingLeg } from "@/lib/db/schema";
 import { Chip, Icon, Rand, RunDot } from "./atoms";
 import { apiJson } from "./demo-context";
 import { useAuth } from "./auth-context";
-import { PolicyChip, PolicyResults, QuoteNote, quoteState, type PolicyEvaluation } from "./policy-display";
+import { PolicyChip, QuoteNote, RULE_NAMES, quoteState, type PolicyEvaluation } from "./policy-display";
 import { SimulatedBadge } from "./simulated";
+import { fmtZarDelta } from "./format";
 
 type Fare = {
   offerId: string; carrier: string; flightCode: string; from: string; to: string; depTime: string; arrTime: string;
@@ -81,6 +82,8 @@ export function PlanOffers({ trip, now, editable, onChosen, onCurrent }: {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [sort, setSort] = useState<"price" | "time">("price");
+  const [onlyInPolicy, setOnlyInPolicy] = useState(false);
 
   const legsKey = trip.bookings.map((b) => `${b.kind}:${b.offerId ?? b.vendor}:${b.amountZar}`).join("|");
 
@@ -162,42 +165,78 @@ export function PlanOffers({ trip, now, editable, onChosen, onCurrent }: {
         <div id="plan-offers-body">
           {message && <div role="alert" className="plan-offers-message">{message}</div>}
           {loading && !groups && <div className="plan-offers-loading"><RunDot/> Searching simulated inventory…</div>}
-          {groups?.map((group) => (
+          {groups && groups.length > 0 && (
+            <div className="plan-offers-tools" role="group" aria-label="Sort and filter options">
+              <label>Sort by
+                <select className="input" value={sort} onChange={(e) => setSort(e.target.value as "price" | "time")}>
+                  <option value="price">Price</option><option value="time">Departure or rating</option>
+                </select>
+              </label>
+              <label className="plan-offers-toggle"><input type="checkbox" checked={onlyInPolicy} onChange={(e) => setOnlyInPolicy(e.target.checked)}/> Only options within policy</label>
+            </div>
+          )}
+          {groups?.map((group) => {
+            const price = (offer: Fare | Hotel) => group.kind === "flight" ? (offer as Fare).totalForPaxZar : (offer as Hotel).totalForStayZar;
+            const shown = (group.offers as Array<Fare | Hotel>)
+              .filter((offer) => !onlyInPolicy || isCurrent(group, offer) || !offer.policy || offer.policy.outcome === "within")
+              .sort((a, b) => sort === "price" ? price(a) - price(b)
+                : group.kind === "flight" ? (a as Fare).depTime.localeCompare((b as Fare).depTime) : (b as Hotel).rating - (a as Hotel).rating);
+            const hidden = group.offers.length - shown.length;
+            return (
             <div key={group.key} className="plan-offers-group">
               <div className="plan-offers-group-title">{group.title} <SimulatedBadge detail="Simulated inventory and prices."/></div>
               {group.offers.length === 0 && <div className="plan-offers-empty">No other options found for this part of the trip.</div>}
-              {group.offers.map((offer) => {
-                const current = isCurrent(group, offer);
-                const expired = quoteState(offer.quoteExpiresAt, now).kind === "expired";
-                const label = group.kind === "flight" ? `${(offer as Fare).carrier} ${(offer as Fare).flightCode}` : (offer as Hotel).name;
-                return (
-                  <article key={offer.offerId} className={`plan-offer${current ? " is-current" : ""}`} aria-label={label}>
-                    <div className="plan-offer-main">
+              {shown.length > 0 && (
+              <div className="plan-offers-table-wrap">
+              <table className="plan-offers-table" aria-label={`Options: ${group.title}`}>
+                <thead>
+                  {group.kind === "flight"
+                    ? <tr><th scope="col">Flight</th><th scope="col">Time</th><th scope="col">Duration</th><th scope="col" className="num">Price</th><th scope="col" className="num">Against your cart</th><th scope="col">Policy</th><th scope="col"><span className="sr-only">Choose</span></th></tr>
+                    : <tr><th scope="col">Hotel</th><th scope="col">Area</th><th scope="col">Rating · a night</th><th scope="col" className="num">Price</th><th scope="col" className="num">Against your cart</th><th scope="col">Policy</th><th scope="col"><span className="sr-only">Choose</span></th></tr>}
+                </thead>
+                <tbody>
+                {shown.map((offer) => {
+                  const current = isCurrent(group, offer);
+                  const expired = quoteState(offer.quoteExpiresAt, now).kind === "expired";
+                  const label = group.kind === "flight" ? `${(offer as Fare).carrier} ${(offer as Fare).flightCode}` : (offer as Hotel).name;
+                  const delta = price(offer) - (group.current.amountZar ?? 0);
+                  const exceptions = (offer.policy?.results ?? []).filter((r) => r.outcome !== "within");
+                  return (
+                    <tr key={offer.offerId} className={current ? "is-current" : undefined} aria-label={label}>
                       {group.kind === "flight" ? (() => { const f = offer as Fare; return (<>
-                        <strong>{f.carrier} <span className="mono">{f.flightCode}</span></strong>
-                        <span>{f.depTime} – {f.arrTime}{f.arrivalDayOffset ? ` (+${f.arrivalDayOffset} day)` : ""} · {hm(f.durationMinutes)} · {CABIN[f.classCabin] ?? f.classCabin}</span>
+                        <th scope="row"><strong>{f.carrier}</strong> <span className="mono">{f.flightCode}</span><small>{CABIN[f.classCabin] ?? f.classCabin}</small></th>
+                        <td className="tnum">{f.depTime} – {f.arrTime}{f.arrivalDayOffset ? ` (+${f.arrivalDayOffset} day)` : ""}</td>
+                        <td className="tnum">{hm(f.durationMinutes)}</td>
                       </>); })() : (() => { const h = offer as Hotel; return (<>
-                        <strong>{h.name}</strong>
-                        <span>{h.area} · {h.rating.toFixed(1)}★ · <Rand amount={h.perNightZar}/> a night</span>
+                        <th scope="row"><strong>{h.name}</strong></th>
+                        <td>{h.area}</td>
+                        <td className="tnum">{h.rating.toFixed(1)}★ · <Rand amount={h.perNightZar}/></td>
                       </>); })()}
-                      <PolicyResults results={offer.policy?.results ?? []} onlyExceptions label={`Policy exceptions for ${label}`}/>
-                    </div>
-                    <div className="plan-offer-side">
-                      <span className="mono tnum plan-offer-price"><Rand amount={group.kind === "flight" ? (offer as Fare).totalForPaxZar : (offer as Hotel).totalForStayZar}/></span>
-                      <PolicyChip policy={offer.policy}/>
-                      {typeof offer.policy?.projectedTotalZar === "number" && <span className="plan-offer-projected">Trip total <Rand amount={offer.policy.projectedTotalZar}/></span>}
-                      <QuoteNote expiresAt={offer.quoteExpiresAt} now={now}/>
-                      {current
-                        ? <Chip tone="brand">In your cart</Chip>
-                        : editable && <button type="button" className="btn btn--secondary" disabled={Boolean(busy) || expired} aria-label={`Choose ${label}`} onClick={() => void choose(group, offer)}>
-                            {busy === offer.offerId ? <Icon name="refresh" size={12}/> : null} Choose
-                          </button>}
-                    </div>
-                  </article>
-                );
-              })}
+                      <td className="num mono tnum"><Rand amount={price(offer)}/></td>
+                      <td className={`num tnum plan-offer-delta${delta < 0 ? " is-cheaper" : delta > 0 ? " is-dearer" : ""}`}>{current ? "In your cart" : fmtZarDelta(delta)}</td>
+                      <td>
+                        <PolicyChip policy={offer.policy}/>
+                        {exceptions.length > 0 && <small className="plan-offer-why">{exceptions.map((r) => RULE_NAMES[r.ruleId] ?? "Policy rule").join("; ")}</small>}
+                        <QuoteNote expiresAt={offer.quoteExpiresAt} now={now}/>
+                      </td>
+                      <td className="plan-offer-choose">
+                        {current
+                          ? <Chip tone="brand">In your cart</Chip>
+                          : editable && <button type="button" className="btn btn--secondary" disabled={Boolean(busy) || expired} aria-label={`Choose ${label}`} onClick={() => void choose(group, offer)}>
+                              {busy === offer.offerId ? <Icon name="refresh" size={12}/> : null} Choose
+                            </button>}
+                      </td>
+                    </tr>
+                  );
+                })}
+                </tbody>
+              </table>
+              </div>
+              )}
+              {hidden > 0 && <div className="plan-offers-empty">{hidden} option{hidden === 1 ? "" : "s"} outside policy hidden.</div>}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </section>

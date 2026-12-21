@@ -22,10 +22,11 @@ import { SimulatedBadge } from "./simulated";
 import { currentReviewer } from "@/lib/travel/workflow-display";
 import { TIER_CAP_ZAR } from "@/lib/policy/rules";
 import { useAuth } from "./auth-context";
+import { fmtDay } from "./format";
 import { PlanOffers } from "./plan-offers";
 import { CATEGORY_LABELS, ReceiptEntryPanel, ReceiptRowExtras } from "./receipt-entry";
 import {
-  MIN_REASON_CHARS, PolicyChip, useBusinessCalendar, DestinationNotice, destinationPlace, PolicyResults, QuoteNote, durationText, earliestQuoteExpiry, latestCartPolicy,
+  MIN_REASON_CHARS, PolicyChip, legName, useBusinessCalendar, DestinationNotice, destinationPlace, PolicyResults, QuoteNote, durationText, earliestQuoteExpiry, latestCartPolicy,
   offerPolicies, quoteClock, quoteState, useBusinessNow, type PolicyEvaluation, type PolicyJustification,
 } from "./policy-display";
 
@@ -88,6 +89,7 @@ const Field = ({ label, value, mono, hint }: { label: string; value: any; mono?:
   </div>
 );
 
+const LEG_KIND: Record<string, string> = { flight: "Flight", hotel: "Hotel", ground: "Transfer", car: "Car", other: "Other" };
 const humanStatus = (status?: string) => status ? status.charAt(0).toUpperCase() + status.slice(1).replace(/-/g, " ") : "—";
 const ownerName = (trip: any) => {
   const owner = trip.travellers?.find((u: any) => u.id === trip.ownerId);
@@ -281,14 +283,14 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
         <DestinationNotice notice={destination} routeNote={destination.level === "extra-approval" ? "Because of this destination the request goes to a two-step approval (department, then finance), whatever the amount." : null}/>
       )}
       <div className="card card-shadow" style={{padding: 20, opacity: needsClarification ? 0.6 : 1}}>
-        <div className="section-label" style={{marginBottom: 14}}>Trip brief — Plan stage</div>
+        <div className="section-label" style={{marginBottom: 14}}>Your trip</div>
 
         <div style={{display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 18, marginBottom: 18}}>
           <Field label="From" value={trip.origin || "—"}/>
           <Field label="Destination" value={trip.destination || "—"}/>
-          <Field label="Travellers" value={`${trip.travellerIds?.length ?? 1} person(s)`}/>
-          <Field label="Start" value={trip.startDate?.slice(0, 10)} mono/>
-          <Field label="End" value={trip.endDate?.slice(0, 10)} mono/>
+          <Field label="Travellers" value={`${trip.travellerIds?.length ?? 1} ${(trip.travellerIds?.length ?? 1) === 1 ? "person" : "people"}`}/>
+          <Field label="Start" value={fmtDay(trip.startDate, { weekday: true }) || "—"}/>
+          <Field label="End" value={fmtDay(trip.endDate, { weekday: true }) || "—"}/>
           <Field label="Cost centre" value={trip.costCentreId} mono/>
         </div>
 
@@ -321,7 +323,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
                   display: "grid", gridTemplateColumns: "80px minmax(0, 1fr) minmax(0, 1.2fr) 120px", gap: 12, fontSize: 12,
                   alignItems: "center",
                 }}>
-                  <Chip>{b.kind}</Chip>
+                  <Chip>{LEG_KIND[b.kind] ?? b.kind}</Chip>
                   <span style={{color: "var(--text-strong)"}}>{b.vendor}{b.kind === "flight" && b.metadata?.from ? <span style={{color: "var(--text-3)", marginLeft: 6}}>{b.metadata.from} → {b.metadata.to}</span> : null}</span>
                   <span style={{display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap"}}>
                     <PolicyChip policy={legPolicies[i]}/>
@@ -466,7 +468,10 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
   const finance = trip.stage === "finance-approve";
   const dual = trip.approvalWorkflow?.kind === "dual";
   const reviewer = currentReviewer(trip);
-  const title = self ? "Confirm your trip" : finance ? "Finance review · 2 of 2" : dual ? "Department review · 1 of 2" : "Manager approval";
+  // U4: the owner of a request waiting on someone else gets their own view, not the approver's sheet.
+  const ownerWaiting = sessionRequired && !canAct && !self && isCurrentUser(trip.ownerId);
+  const title = ownerWaiting ? (finance ? "Your request · with finance (2 of 2)" : dual ? "Your request · with the department head (1 of 2)" : "Your request · waiting for approval")
+    : self ? "Confirm your trip" : finance ? "Finance review · 2 of 2" : dual ? "Department review · 1 of 2" : "Manager approval";
   const overCap = trip.dynamicReapprovalDeltaZar && trip.dynamicReapprovalDeltaZar > 0;
   const { eventDay } = useBusinessCalendar();
   const fmtDate = (iso?: string) =>
@@ -531,9 +536,9 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
             <SimulatedBadge detail="Simulated quotes: example schedules and prices."/>
           </div>
           <div className="decision-amount" data-testid="decision-explanation">
-            <span>{change ? (change.type === "cancellation" ? "Cancellation to approve" : "Change to approve") : self ? "Trip total" : "Amount to approve"}</span>
+            <span>{change ? (change.type === "cancellation" ? "Cancellation to approve" : "Change to approve") : self || ownerWaiting ? "Trip total" : "Amount to approve"}</span>
             <strong>{change ? (change.deltaZar === 0 ? "No price difference" : <>{change.deltaZar < 0 ? "Refund " : "+"}<Rand amount={Math.abs(change.deltaZar)}/></>) : <Rand amount={trip.totalZar}/>}</strong>
-            {reviewer && <small>{self ? "Confirmed by" : "Decision by"} {reviewer.actorName} · {reviewer.roleLabel}</small>}
+            {reviewer && <small>{self ? "Confirmed by" : ownerWaiting ? "Waiting on" : "Decision by"} {reviewer.actorName} · {reviewer.roleLabel}</small>}
           </div>
         </div>
 
@@ -558,6 +563,14 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
           </div>
           <div><dt>Requested by</dt><dd>{ownerName(trip)}</dd></div>
         </dl>
+
+        {(trip.bookings ?? []).length > 0 && (
+          <ul className="approval-costs" aria-label="Cost by item" data-testid="approval-costs">
+            {(trip.bookings ?? []).map((leg: any, i: number) => (
+              <li key={i}><span>{legName(leg)}</span><span className="mono tnum"><Rand amount={leg.amountZar}/></span></li>
+            ))}
+          </ul>
+        )}
 
         {destination && (
           <DestinationNotice notice={destination} routeNote={destination.level === "extra-approval"
@@ -586,7 +599,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
             Travel policy
             {policy && <span style={{marginLeft: 8}}>{policy.outcome === "within" ? <Chip tone="savanna" dot>All rules met</Chip> : <Chip tone={policy.outcome === "over" ? "rose" : "amber"} dot>{exceptions.length} exception{exceptions.length === 1 ? "" : "s"}</Chip>}</span>}
           </div>
-          {policy ? <PolicyResults results={policy.results} label="Policy results for this trip"/> : <p className="approval-muted">No per-rule policy result was recorded for this request.</p>}
+          {policy ? <PolicyResults results={policy.results} label="Policy results for this trip" items={(trip.bookings ?? []).map((leg: any) => legName(leg))}/> : <p className="approval-muted">No per-rule policy result was recorded for this request.</p>}
           {alternatives.length > 0 && (
             <div className="approval-alternatives" data-testid="policy-alternatives">
               <div className="approval-block-label">Cheaper option within policy</div>
@@ -624,7 +637,23 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
             {canRequote && <button type="button" className="btn btn--primary" disabled={pending} onClick={() => onAdvance("requote")}><Icon name="refresh" size={12}/> Refresh prices</button>}
           </div>
         )}
-        {!canAct && reviewer && (
+        {!canAct && reviewer && ownerWaiting && (
+          <div className="waiting-note owner-waiting" id="trip-decision" data-testid="waiting-on">
+            <Icon name="clock" size={14} color="var(--amber)"/>
+            <strong>Waiting on {reviewer.actorName} · {reviewer.roleLabel}</strong>
+            <span>
+              Only they can make this decision.{" "}
+              {atSubmission?.at ? `Sent ${fmtDate(eventDay(atSubmission.at))}. ` : ""}
+              {(trip as any).approvalDue?.dueAt ? `Due ${fmtDate((trip as any).approvalDue.dueAt)}. ` : ""}
+              {dual && !finance ? "After this decision it goes to finance; booking starts once both approve." : "Once approved, Safiri books and pays (simulated) and your itinerary appears on this page."}
+              {" "}You are told here and by e-mail either way.
+            </span>
+            <span className="owner-waiting-actions">
+              To change the request before it is decided, ask {reviewer.actorName.split(" ")[0]} to decline it with a note, then plan it again from the AI Hub. Withdrawing a request yourself is not available yet.
+            </span>
+          </div>
+        )}
+        {!canAct && reviewer && !ownerWaiting && (
           <div className="waiting-note" id="trip-decision" data-testid="waiting-on">
             <Icon name="clock" size={14} color="var(--amber)"/>
             <strong>Waiting on {reviewer.actorName} · {reviewer.roleLabel}</strong>
@@ -678,7 +707,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
         <div style={{marginBottom: 12}}>
           {trip.bookings.map((leg, i) => leg.kind === "flight" ? <FlightCard key={i} leg={leg} travellers={trip.travellerIds.length}/> : <div key={i} style={{display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderBottom: "1px solid var(--divider)", fontSize: 12}}>
             <Icon name={leg.kind === "hotel" ? "hotel" : "car"} size={14} color="var(--brand)"/>
-            <span style={{flex: 1, color: "var(--text-strong)"}}>{leg.vendor}<span style={{color: "var(--text-3)", marginLeft: 8}}>{leg.kind}</span></span>
+            <span style={{flex: 1, color: "var(--text-strong)"}}>{leg.vendor}<span style={{color: "var(--text-3)", marginLeft: 8}}>{LEG_KIND[leg.kind] ?? leg.kind}</span></span>
             <Rand amount={leg.amountZar}/>
           </div>)}
         </div>
@@ -1586,8 +1615,34 @@ const refreshClaim = async (tripId: string, reload: () => void) => {
   } catch { /* the list is already reloading; the total follows on the next poll */ }
 };
 
+/** Why a receipt needs a check, in the claimant's words (lib/expenses/rules ids). */
+const CLAIMANT_WHY: Record<string, (r: any) => string> = {
+  "daily-limit": () => "It is above the daily limit for this kind of expense; say what it was for.",
+  "booking-mismatch": () => "It differs from what was booked; finance may ask why.",
+  "foreign-currency": () => "It was paid in another currency; finance checks the rand amount.",
+  duplicate: () => "It looks like another receipt on this claim (same supplier, amount and day).",
+  "late-submission": () => "It was added some time after the trip; finance may ask why.",
+  "per-diem-meals": () => "It is a meal on a day you also claim a daily allowance.",
+  "missing-receipt": () => "No receipt document is attached yet; add it to the receipt.",
+  "tax-invoice": () => "The tax invoice details are incomplete, so the VAT may not be claimable.",
+  "personal-keyword": () => "It may be a personal expense; say what it was for.",
+  "weekend-holiday": (r) => `${fmtDay(r.date, { weekday: true }) || "The day"} is a weekend or public holiday; say why it was for work.`,
+  unmatched: () => "No booking or card payment matches it; finance may ask about it.",
+};
+
+/** A receipt's status in words; a flagged one says why (U14). Finance reads the rule's own message. */
+const receiptStatus = (r: any, claimant = false): { short: string; why: string | null } => {
+  if (r.status === "matched") return { short: "Matched", why: null };
+  if (r.status === "auto") return { short: "Checked", why: null };
+  const hit = r.review?.hits?.[0];
+  const words = hit && claimant ? CLAIMANT_WHY[hit.ruleId]?.(r) : null;
+  return { short: "Needs a check", why: words ?? (hit ? (hit.message || hit.title) : r.receiptAttached === false ? "No receipt is attached yet." : "No booking or card payment matches this amount; finance may ask about it.") };
+};
+
 const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
   const { receipts, loading, reload } = useReceiptsForTrip(trip.id);
+  const { sessionRequired, user } = useAuth();
+  const claimant = sessionRequired && user?.role !== "finance" && user?.role !== "admin";
   const [editing, setEditing] = useState(null);
   const [closed, setClosed] = useState(null);
   const changed = () => refreshClaim(trip.id, reload);
@@ -1600,9 +1655,9 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
     <div>
       <div className="card card-shadow" style={{padding: 20}}>
         <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 14, flexWrap: "wrap"}}>
-          <div className="section-label">Receipts — expense matching</div>
+          <div className="section-label">{claimant ? "Your receipts" : "Receipts — expense matching"}</div>
           <Chip>{receipts.length} {receipts.length === 1 ? "receipt" : "receipts"}</Chip>
-          {flaggedCount > 0 && <Chip tone="rose">{flaggedCount} flagged</Chip>}
+          {flaggedCount > 0 && <Chip tone="amber">{flaggedCount} {claimant ? (flaggedCount === 1 ? "needs a check" : "need a check") : "flagged"}</Chip>}
           <div style={{flex: 1}}/>
           <span className="mono tnum" style={{fontSize: 13, color: "var(--text-strong)"}}>
             <Rand amount={totalSpend}/>
@@ -1626,7 +1681,7 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
             border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden",
           }}>
             <div style={{
-              display: "grid", gridTemplateColumns: "minmax(0, 2fr) 90px 80px 100px 100px",
+              display: "grid", gridTemplateColumns: "minmax(0, 2fr) 90px 80px 100px 116px",
               padding: "8px 12px", background: "var(--surface-2)",
               fontSize: 10, color: "var(--text-3)",
               textTransform: "uppercase", letterSpacing: "0.06em",
@@ -1637,14 +1692,15 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
               <span style={{textAlign: "center"}}>Status</span>
             </div>
             {receipts.map((r, i) => {
-              const tone = r.status === "flag" ? "rose" : r.status === "auto" ? "brand" : "savanna";
+              const tone = r.status === "flag" ? "amber" : r.status === "auto" ? "brand" : "savanna";
+              const status = receiptStatus(r, claimant);
               return (
                 <div key={i} style={{
-                  display: "grid", gridTemplateColumns: "minmax(0, 2fr) 90px 80px 100px 100px",
+                  display: "grid", gridTemplateColumns: "minmax(0, 2fr) 90px 80px 100px 116px",
                   padding: "10px 12px", alignItems: "center",
                   borderTop: "1px solid var(--divider)",
                   fontSize: 12,
-                  background: r.status === "flag" ? "var(--rose-tint)" : "transparent",
+                  background: r.status === "flag" ? "var(--amber-tint)" : "transparent",
                 }}>
                   <div>
                     <div style={{color: "var(--text-strong)"}}>{r.vendor}</div>
@@ -1652,8 +1708,9 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
                       {CATEGORY_LABELS[r.category] ?? r.category}
                       <ReceiptRowExtras trip={trip} receipt={r} onEdit={setEditing} onChanged={changed} onClosed={rowClosed}/>
                     </div>
+                    {status.why && <div className="receipt-why" data-testid="receipt-why">{status.why}</div>}
                   </div>
-                  <span className="mono" style={{fontSize: 11, color: "var(--text-3)"}}>{r.date}</span>
+                  <span style={{fontSize: 11, color: "var(--text-3)"}}>{fmtDay(r.date) || r.date}</span>
                   <span className="mono tnum" style={{fontSize: 11, color: "var(--text-3)", textAlign: "right"}}>
                     {r.vatZar > 0 ? <Rand amount={r.vatZar}/> : "—"}
                   </span>
@@ -1661,7 +1718,7 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
                     {r.amountZar > 0 ? <Rand amount={r.amountZar}/> : "incl."}
                   </span>
                   <div style={{display: "flex", justifyContent: "center"}}>
-                    <Chip tone={tone} dot={r.status === "flag"}>{r.status}</Chip>
+                    <Chip tone={tone} dot={r.status === "flag"}>{status.short}</Chip>
                   </div>
                 </div>
               );
@@ -1678,10 +1735,11 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
         }}>
           <Field label="Total spend" value={<Rand amount={totalSpend}/>} mono/>
           <Field label="VAT (potential)" value={<Rand amount={totalVat}/>} mono/>
-          <Field label="Flagged" value={`${flaggedCount}`}/>
+          <Field label={claimant ? "Need a check" : "Flagged"} value={`${flaggedCount}`}/>
         </div>
       </div>
-      <OperationsFooter trip={trip} operations={operations} onAdvance={onAdvance} pending={pending}/>
+      <OperationsFooter trip={trip} operations={claimant ? operations.map((op) => op.key === "review-flags" ? { ...op, label: "Done adding receipts" } : op) : operations} onAdvance={onAdvance} pending={pending}
+        hint={claimant ? "Next you answer any questions about your receipts, then submit the claim to finance." : undefined}/>
     </div>
   );
 };
@@ -1699,6 +1757,8 @@ const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps)
 
   const flagged = receipts.filter((r) => r.status === "flag" && !resolved[r.id]);
   const allResolved = !loading && flagged.length === 0;
+  const { sessionRequired: signedIn, user: me } = useAuth();
+  const claimant = signedIn && me?.role !== "finance" && me?.role !== "admin";
 
   const resolveOne = async (receiptId: string, decision: "business" | "personal") => {
     setResolving(receiptId);
@@ -1755,14 +1815,14 @@ const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps)
             <div style={{display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap"}}>
               <Icon name="receipt" size={14} color="var(--rose)"/>
               <span style={{fontSize: 13, color: "var(--text-strong)", fontWeight: 500}}>{r.vendor}</span>
-              <Chip tone="rose">{r.category}</Chip>
+              <Chip tone="rose">{CATEGORY_LABELS[r.category] ?? r.category}</Chip>
               <div style={{flex: 1}}/>
               <span className="mono tnum" style={{fontSize: 14, color: "var(--text-strong)"}}>
                 <Rand amount={r.amountZar}/>
               </span>
             </div>
             <div style={{fontSize: 11, color: "var(--text-3)", marginBottom: 12}}>
-              {r.date} · VAT <Rand amount={r.vatZar}/> · no matched calendar event
+              {fmtDay(r.date) || r.date} · VAT <Rand amount={r.vatZar}/> · {receiptStatus(r, claimant).why ?? "No booking or card payment matches it"}
             </div>
             <div style={{fontSize: 12, color: "var(--text-2)", marginBottom: 10}}>Was this a business expense?</div>
             <div style={{display: "flex", gap: 8, flexWrap: "wrap"}}>
@@ -1809,7 +1869,7 @@ const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps)
       <div className="card" style={{padding: "4px 20px 14px", marginTop: 12}}>
         <ReceiptEntryPanel trip={trip} editing={null} onEdit={() => {}} onChanged={() => refreshClaim(trip.id, reload)} closed={entryClosed} setClosed={setEntryClosed}/>
       </div>
-      <OperationsFooter trip={trip} operations={operations.filter((op) => op.key === "flag-business").map((op) => ({...op, label: "Continue to VAT summary"}))} onAdvance={onAdvance} pending={pending || Boolean(resolving) || !allResolved} hint={allResolved ? undefined : "Classify each flagged receipt to continue."}/>
+      <OperationsFooter trip={trip} operations={operations.filter((op) => op.key === "flag-business").map((op) => ({...op, label: claimant ? "Submit claim to finance" : "Continue to VAT summary"}))} onAdvance={onAdvance} pending={pending || Boolean(resolving) || !allResolved} hint={allResolved ? (claimant ? "Finance checks the claim next; you can follow it here." : undefined) : claimant ? "Answer the question on each receipt to submit." : "Classify each flagged receipt to continue."}/>
     </div>
   );
 };

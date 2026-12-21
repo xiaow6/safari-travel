@@ -6,8 +6,9 @@ import type { ScenarioFixture } from "@/lib/pipeline/scenarios";
 import { Chip, Icon, Rand, RunDot } from "./atoms";
 import { useLiveTick } from "./live-refresh";
 import { apiJson, useDemoConfig } from "./demo-context";
-import { useAuth } from "./auth-context";
-import { awaitingReviewer, stageLabel, workflowLabel } from "@/lib/travel/workflow-display";
+import { orgShort, useAuth } from "./auth-context";
+import { awaitingReviewer, workflowLabel } from "@/lib/travel/workflow-display";
+import { stepLabel } from "./trip-labels";
 
 export const walkthroughs = [
   { id: "03", title: "Team travel · Cape Town", route: "5 travellers · R 29,860", path: "Manager approval → booking", detail: "The original flow: one manager reviews the team budget.", action: "Start guided demo", testId: "start-guided-demo", icon: "users" },
@@ -39,7 +40,9 @@ export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?
       apiJson<{ trips: Trip[] }>("/api/trips", { signal: controller.signal }),
     ]).then(([s, t]) => {
       setScenarios(s.scenarios ?? []);
-      setTrips((t.trips ?? []).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+      // Trips seen as a fellow traveller come without createdAt: sort on what is there, newest first.
+      const when = (trip: Trip) => String(trip.createdAt ?? trip.updatedAt ?? trip.startDate ?? "");
+      setTrips([...(t.trips ?? [])].sort((a, b) => when(b).localeCompare(when(a))));
     }).catch((e) => { if (!controller.signal.aborted) setError(e.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
@@ -82,7 +85,7 @@ export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?
       <div className="hub-scroll">
         <div className="hub-content">
           <div className="section-label" style={{marginBottom: 14}}>
-            {mode === "demo" && !sessionRequired ? "Demo workspace" : (baseDate ? new Date(`${baseDate}T12:00:00`) : new Date()).toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"})} · Standard Bank
+            {mode === "demo" && !sessionRequired ? "Demo workspace" : (baseDate ? new Date(`${baseDate}T12:00:00`) : new Date()).toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"})}{orgShort(me.organization) ? ` · ${orgShort(me.organization)}` : ""}
           </div>
           <h1 className="serif hub-title">Where does work<br/>take you next?</h1>
           <p className="hub-intro">Tell Safiri what you need. Your itinerary, budget and approval request arrive prepared — you make the decisions.</p>
@@ -103,6 +106,14 @@ export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?
           {planning && <div role="status" className="hub-progress"><RunDot/> Preparing the brief, travel options and policy review…</div>}
           {error && <div role="alert" className="hub-error" data-testid="plan-error">{error} <button className="btn btn--secondary" onClick={() => setReload((v) => v + 1)}>Reload workspace</button></div>}
 
+          <div className="demo-path" aria-label="How Safiri works">
+            {["Describe the trip", "Review & approve", "Confirm bookings", "Reconcile expenses"].map((label, i) =>
+              <div key={label}><span className="mono">0{i + 1}</span>{label}{i < 3 && <Icon name="chevron" size={12}/>}</div>)}
+          </div>
+
+          {/* D3: in a signed-in workspace the scripted examples are for administrators only, folded away. */}
+          {!sessionRequired ? (
+            <>
           {mode === "demo" && <section className="demo-rehearsal card" aria-label="Guided demonstration">
             <div className="demo-rehearsal-heading">
               <div><span className="section-label">Three working demos</span><h2>Different trips. Different decisions.</h2></div>
@@ -123,18 +134,13 @@ export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?
               <ol>
                 <li>Review the prepared flights, hotel and budget.</li>
                 <li>Follow the highlighted decision: confirm your own trip, approve as manager, or complete both department and finance reviews.</li>
-                <li>Download the itinerary, then select <strong>Finish booking</strong>.</li>
+                <li>Download the itinerary, then select <strong>Mark as complete</strong>.</li>
                 <li>Select <strong>Reconcile expenses</strong> and review the 13 sample receipts.</li>
                 <li>Mark the flagged receipt <strong>Business</strong>, review VAT, and finish reconciliation.</li>
               </ol>
               <p>Start again from any demo button for a fresh trip with the same scenario. {baseDate && `Demo reference date: ${baseDate}.`}</p>
             </details>
           </section>}
-
-          <div className="demo-path" aria-label="How Safiri works">
-            {["Describe the trip", "Review & approve", "Confirm bookings", "Reconcile expenses"].map((label, i) =>
-              <div key={label}><span className="mono">0{i + 1}</span>{label}{i < 3 && <Icon name="chevron" size={12}/>}</div>)}
-          </div>
 
           <div className="hub-section-heading"><h2>Explore a ready-made trip</h2><span>Each scenario creates a new, editable trip.</span></div>
           <div className="scenario-grid" data-testid="quick-starts">
@@ -145,6 +151,51 @@ export const AIHub = ({ onOpenTrip }: { onOpenTrip: (id: string) => void; tasks?
               {refused && <small className="scenario-refused" id={`scenario-${s.id}-refused`}>Not available to you: {refused}</small>}
             </button>; })}
           </div>
+
+            </>
+          ) : user?.role === "admin" ? (
+            <details className="hub-examples" data-testid="hub-examples">
+              <summary>Examples <span>Scripted trips for trying Safiri out. They create real records in this workspace.</span></summary>
+          {mode === "demo" && <section className="demo-rehearsal card" aria-label="Guided demonstration">
+            <div className="demo-rehearsal-heading">
+              <div><span className="section-label">Three working demos</span><h2>Different trips. Different decisions.</h2></div>
+            </div>
+            <p>Choose a workflow to try. Each uses fixed responses and creates a new trip.</p>
+            <div className="workflow-demo-grid">
+              {walkthroughs.map((demo) => {
+                const scenario = scenarios.find((item) => item.id === demo.id);
+                return <div className="workflow-demo-card" key={demo.id}>
+                  <Icon name={demo.icon} size={18} color="var(--brand)"/>
+                  <h3>{demo.title}</h3><span className="workflow-demo-route">{demo.route}</span>
+                  <strong className="workflow-demo-path">{demo.path}</strong><p>{demo.detail}</p>
+                  <button className="btn btn--secondary" disabled={planning || !scenario} onClick={() => void startTrip(scenario)} data-testid={demo.testId}><Icon name="arrow" size={13}/>{demo.action}</button>
+                </div>;
+              })}
+            </div>
+            <details><summary>Show the demo steps</summary>
+              <ol>
+                <li>Review the prepared flights, hotel and budget.</li>
+                <li>Follow the highlighted decision: confirm your own trip, approve as manager, or complete both department and finance reviews.</li>
+                <li>Download the itinerary, then select <strong>Mark as complete</strong>.</li>
+                <li>Select <strong>Reconcile expenses</strong> and review the 13 sample receipts.</li>
+                <li>Mark the flagged receipt <strong>Business</strong>, review VAT, and finish reconciliation.</li>
+              </ol>
+              <p>Start again from any demo button for a fresh trip with the same scenario. {baseDate && `Demo reference date: ${baseDate}.`}</p>
+            </details>
+          </section>}
+
+          <div className="hub-section-heading"><h2>Explore a ready-made trip</h2><span>Each scenario creates a new, editable trip.</span></div>
+          <div className="scenario-grid" data-testid="quick-starts">
+            {loading && <div role="status" className="hub-progress"><RunDot/> Loading scenarios…</div>}
+            {scenarios.map((s) => { const refused = refusal(s.id); return <button key={s.id} className={`scenario-card${refused ? " is-refused" : ""}`} disabled={planning || Boolean(refused)} onClick={() => void startTrip(s)} data-testid={`scenario-${s.id}`} aria-describedby={refused ? `scenario-${s.id}-refused` : undefined}>
+              <div className="scenario-top"><Icon name={s.icon} size={18}/><span>{s.pipeline === "expense" ? "Finance" : "Travel"}</span>{refused ? <Icon name="lock" size={13}/> : <Icon name="arrow" size={14}/>}</div>
+              <strong>{s.title}</strong><p>{s.subtitle}</p>
+              {refused && <small className="scenario-refused" id={`scenario-${s.id}-refused`}>Not available to you: {refused}</small>}
+            </button>; })}
+          </div>
+
+            </details>
+          ) : null}
 
           <div className="hub-section-heading"><h2>Your workspace</h2><span>{active.length} active · {waiting} awaiting approval</span></div>
           <div className="card trip-list" data-testid="active-tasks">
@@ -163,7 +214,7 @@ function TripRow({ trip, onOpenTrip }: {trip: Trip; onOpenTrip: (id: string) => 
   return <button className="hub-trip-row" onClick={() => onOpenTrip(trip.id)}>
     <Icon name={trip.pipeline === "expense" ? "receipt" : "plane"} size={16}/>
     <span className="hub-trip-name"><strong>{trip.origin ? `${trip.origin} → ` : ""}{trip.destination || "Trip brief"}</strong><small>{trip.id} · {workflowLabel(trip)}</small></span>
-    <Chip tone={trip.stage === "done" ? "savanna" : awaitingReviewer(trip) ? "amber" : "brand"}>{stageLabel(trip)}</Chip>
+    <Chip tone={trip.stage === "done" ? "savanna" : awaitingReviewer(trip) ? "amber" : "brand"}>{stepLabel(trip)}</Chip>
     <span className="mono hub-trip-total"><Rand amount={trip.totalZar}/></span><Icon name="chevron" size={14}/>
   </button>;
 }

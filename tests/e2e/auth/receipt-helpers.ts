@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { type Locator, type Page } from "@playwright/test";
 import { approvalSheet, humanPane } from "../fixtures";
 import { type AccountKey } from "./accounts";
-import { approvalsRow, expect, startTile, tripIdFromUrl } from "./auth-fixtures";
+import { approvalsRow, expect, startTile, tripIdFromUrl, expectBookedAsApprover } from "./auth-fixtures";
 
 /** A valid 1×1 PNG (real magic bytes and chunks). */
 export const PNG = Buffer.from(
@@ -22,7 +22,7 @@ export async function emptyClaim(owner: Page, approver: Page, destination = "Cap
   const bookingId = await startTile(owner, "Start guided demo");
   await (await approvalsRow(approver, destination, bookingId)).click();
   await approvalSheet(approver).getByRole("button", { name: "Approve", exact: true }).click();
-  await expect(approver.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
+  await expectBookedAsApprover(approver);
   await owner.reload();
   return reconcile(owner, bookingId);
 }
@@ -39,7 +39,7 @@ export async function soloClaim(owner: Page): Promise<string> {
 }
 
 async function reconcile(owner: Page, bookingId: string): Promise<string> {
-  await humanPane(owner).getByRole("button", { name: "Finish booking" }).click();
+  await humanPane(owner).getByRole("button", { name: "Mark as complete" }).click();
   await humanPane(owner).getByRole("button", { name: "Reconcile expenses" }).click();
   await expect(owner).not.toHaveURL(new RegExp(`#trip/${bookingId}$`));
   await expect(receiptEntry(owner).getByRole("button", { name: "Add a receipt" })).toBeVisible();

@@ -1,6 +1,6 @@
 import { type Page } from "@playwright/test";
 import { approvalSheet, humanPane } from "../fixtures";
-import { DURBAN_PROMPT, approvalsRow, expect, getTrip, planTrip, test } from "./auth-fixtures";
+import { DURBAN_PROMPT, approvalsRow, expect, getTrip, planTrip, test, expectBookedAsApprover } from "./auth-fixtures";
 
 /**
  * Restricted destinations set by the administrator on the Destinations page,
@@ -96,7 +96,7 @@ test("blocked, extra-approval and advisory destinations change new requests; an 
     await (await approvalsRow(manager, "Durban", earlier)).click();
     await expect(approvalSheet(manager).getByTestId("destination-notice")).toHaveCount(0);
     await approvalSheet(manager).getByRole("button", { name: "Approve", exact: true }).click();
-    await expect(manager.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
+    await expectBookedAsApprover(manager);
   } finally {
     const restored = await admin.request.put("/api/admin/destinations", {
       data: { destinations: before.destinations.map(({ code, level, note, advisory }) => ({ code, level, note, ...(advisory ? { advisory } : {}) })) },

@@ -1,4 +1,4 @@
-import { expect, fillLogin, people, signIn, test } from "./auth-fixtures";
+import { expect, fillLogin, people, signIn, test, expectBookedAsApprover } from "./auth-fixtures";
 
 /**
  * A fellow traveller (listed on someone else's trip, not its owner, approver,
@@ -116,7 +116,7 @@ test("a fellow traveller's Home, My Trips and trip page show no rand amount, eve
   const manager = await signInAs("manager");
   await manager.goto(`/#trip/${tripId}`);
   await manager.getByTestId("approval-sheet").getByRole("button", { name: "Approve", exact: true }).click();
-  await expect(manager.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
+  await expectBookedAsApprover(manager);
   expect((await (await owner.request.get(`/api/trips/${tripId}`)).json()).trip.paymentRecord?.chargedZar).toBeGreaterThan(0);
 
   // The fellow traveller signs in through the login page.

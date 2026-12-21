@@ -13,6 +13,7 @@ import { useAuth } from "./auth-context";
 import { apiJson } from "./demo-context";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
 import { ruleName, useBusinessCalendar } from "./policy-display";
+import { fmtZar } from "./format";
 
 const addMonths = (month: string, delta: number) => {
   const [y, m] = month.split("-").map(Number);
@@ -76,7 +77,21 @@ function niceScale(max: number): { top: number; step: number } {
 }
 
 /** Spend by month: one series, one colour, a tooltip per bar, a table view. */
-function MonthlySpendChart({ rows }: { rows: SummaryReport["spend"]["byMonth"] }) {
+/** The months that have data: leading and trailing empty months are left off the axis (U18). */
+function monthsWithData(all: SummaryReport["spend"]["byMonth"]) {
+  const first = all.findIndex((r) => r.amountZar > 0 || r.tripCount > 0);
+  if (first < 0) return [];
+  let last = all.length - 1;
+  while (last > first && all[last].amountZar <= 0 && all[last].tripCount <= 0) last -= 1;
+  return all.slice(first, last + 1);
+}
+
+/** Server notes may name stored fields ("metadata.bee"); people read words (D5). */
+const plainReason = (reason: string | null | undefined) =>
+  !reason ? null : /[a-z]+\.[a-zA-Z]+|_[a-z]/.test(reason) ? "Bookings whose supplier has no B-BBEE level on record are counted as not preferred." : reason;
+
+function MonthlySpendChart({ rows: allRows }: { rows: SummaryReport["spend"]["byMonth"] }) {
+  const rows = monthsWithData(allRows);
   const [hover, setHover] = useState<number | null>(null);
   const [asTable, setAsTable] = useState(false);
   const W = 760, H = 220, left = 56, right = 8, top = 12, bottom = 28;
@@ -112,7 +127,7 @@ function MonthlySpendChart({ rows }: { rows: SummaryReport["spend"]["byMonth"] }
         </table>
       ) : (
         <div className="report-chart" onMouseLeave={() => setHover(null)}>
-          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Spend by month, ${monthLong(rows[0]?.month ?? "")} to ${monthLong(rows[rows.length - 1]?.month ?? "")}. Highest: ${rows[peak] ? `${monthLong(rows[peak].month)}, R ${Math.round(rows[peak].amountZar).toLocaleString("en-ZA")}` : "none"}.`}>
+          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Spend by month, ${monthLong(rows[0]?.month ?? "")} to ${monthLong(rows[rows.length - 1]?.month ?? "")}. Highest: ${rows[peak] ? `${monthLong(rows[peak].month)}, ${fmtZar(rows[peak].amountZar)}` : "none"}.`}>
             {ticks.map((t) => (
               <g key={t}>
                 <line x1={left} x2={W - right} y1={y(t)} y2={y(t)} className={t === 0 ? "report-axis" : "report-grid"}/>
@@ -134,7 +149,7 @@ function MonthlySpendChart({ rows }: { rows: SummaryReport["spend"]["byMonth"] }
                   {i === peak && r.amountZar > 0 && <text x={cx} y={y(r.amountZar) - 5} textAnchor="middle" className="report-value">{short(r.amountZar)}</text>}
                   <rect x={left + slot * i} y={top} width={slot} height={plotH} fill="transparent"
                     onMouseEnter={() => setHover(i)} onFocus={() => setHover(i)} onBlur={() => setHover(null)} tabIndex={0}
-                    aria-label={`${monthLong(r.month)}: R ${r.amountZar.toLocaleString("en-ZA")}, ${plural(r.tripCount, "trip")}`}/>
+                    aria-label={`${monthLong(r.month)}: ${fmtZar(r.amountZar)}, ${plural(r.tripCount, "trip")}`}/>
                 </g>
               );
             })}
@@ -305,13 +320,13 @@ export const ReportsPage = () => {
               <div className="report-tiles">
                 <Tile label={`Spend with B-BBEE Level 1–${b.preferredMaxLevel} suppliers`} testId="report-bbee"
                   foot={b.preferredSpendShare !== null
-                    ? <><Rand amount={b.preferredSpendZar}/> of <Rand amount={r.spend.totalZar}/>{b.unknownLevelSpendZar > 0 && <> · <strong>{pct(b.unknownLevelShare ?? null)} of spend has no recorded level</strong>, counted as not preferred{b.reason ? <span className="report-tile-reason">{b.reason}</span> : null}</>}</>
+                    ? <><Rand amount={b.preferredSpendZar}/> of <Rand amount={r.spend.totalZar}/>{b.unknownLevelSpendZar > 0 && <> · <strong>{pct(b.unknownLevelShare ?? null)} of spend has no recorded level</strong>, counted as not preferred{plainReason(b.reason) ? <span className="report-tile-reason">{plainReason(b.reason)}</span> : null}</>}</>
                     : b.suppliersWithoutLevel.length > 0
                       ? <>No level recorded for: {b.suppliersWithoutLevel.slice(0, 3).map((s) => s.supplier).join(", ")}{b.suppliersWithoutLevel.length > 3 ? ` and ${b.suppliersWithoutLevel.length - 3} more` : ""}.</>
                       : null}>
                   {b.preferredSpendShare !== null
                     ? <span className="report-hero">{b.unknownLevelSpendZar > 0 && <span className="report-hero-qualifier">at least </span>}{pct(b.preferredSpendShare)}</span>
-                    : <span className="report-na">Not available<small>{b.reason}</small></span>}
+                    : <span className="report-na">Not available<small>{plainReason(b.reason)}</small></span>}
                 </Tile>
                 <Tile label="Total spend" testId="report-total" foot={<>{plural(r.spend.tripCount, "trip")} · {plural(r.spend.legCount, "booking")}</>}>
                   <Rand amount={r.spend.totalZar}/>
@@ -423,7 +438,7 @@ export const ReportsPage = () => {
                       <table className="report-table"><tbody>
                         {b.suppliersWithoutLevel.map((s) => <tr key={s.supplier}><th scope="row">{s.supplier}</th><td className="num"><Rand amount={s.amountZar}/> · {plural(s.legCount, "booking")}</td></tr>)}
                       </tbody></table>
-                      {b.missingField && <p className="report-sub report-missing">Missing data: {b.missingField}</p>}
+                      {b.missingField && <p className="report-sub report-missing">Missing data: the supplier&apos;s B-BBEE level on these bookings. It is added when the supplier record has one.</p>}
                     </>
                   )}
                 </section>

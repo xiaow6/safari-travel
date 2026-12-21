@@ -11,6 +11,7 @@ import { useState, type FormEvent } from "react";
 import { Icon, RunDot } from "./atoms";
 import { useAuth } from "./auth-context";
 import { useBusinessNow } from "./policy-display";
+import { fmtDayRange, fmtZar } from "./format";
 
 export type AllowanceDetails =
   | { kind: "per-diem"; region: "domestic" | "international"; days: Array<{ date: string; rateZar: number; effectiveFrom: string }> }
@@ -20,14 +21,14 @@ type AllowanceTrip = { id: string; ownerId?: string; startDate?: string | null; 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Saved = { receipt: any; item?: any; tripTotalZar?: number | null; rechecked?: string[]; notice?: string };
 
-const zar = (n: number) => `R ${n.toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const zar = (n: number) => fmtZar(n, { cents: "always" });
 
 /** One line under the row: how the server worked the amount out. */
 export function allowanceSummary(a: AllowanceDetails): string {
   if (a.kind === "mileage") return `${a.distanceKm} km × R ${a.ratePerKmZar} per km (rate from ${a.effectiveFrom}) · ${a.route} · ${a.vehicle}`;
   const rates = [...new Set(a.days.map((d) => d.rateZar))];
   const region = a.region === "domestic" ? "South Africa" : "outside South Africa";
-  return `${a.days.length} day${a.days.length === 1 ? "" : "s"} ${region} at ${rates.map((r) => zar(r)).join(" / ")} per day (${a.days[0]?.date}${a.days.length > 1 ? ` to ${a.days[a.days.length - 1].date}` : ""})`;
+  return `${a.days.length} day${a.days.length === 1 ? "" : "s"} ${region} at ${rates.map((r) => zar(r)).join(" / ")} per day (${fmtDayRange(a.days[0]?.date, a.days[a.days.length - 1]?.date)})`;
 }
 
 function tripDays(trip: AllowanceTrip): string[] {

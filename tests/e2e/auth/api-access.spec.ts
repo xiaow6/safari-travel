@@ -102,7 +102,7 @@ test.describe("formerly known authorisation gaps (fixed, kept as regressions)", 
     const peerTrip = await startTile(peerPage, "Start self-service demo");
     await clickOp(peerPage, "Confirm my booking");
     await expect(peerPage.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
-    await clickOp(peerPage, "Finish booking");
+    await clickOp(peerPage, "Mark as complete");
     await expect(humanPane(peerPage).getByText("Booking complete")).toBeVisible();
 
     await signIn(page, "employee");

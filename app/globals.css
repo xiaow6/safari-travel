@@ -318,10 +318,14 @@ input, textarea, button { font-family: inherit; }
 .shell-reference-toggle { font-size: 11px; margin-top: 8px; width: 100%; }
 .demo-notice { padding: 12px 10px; margin: 8px 0; border: 1px solid var(--brand-border); border-radius: 10px; background: var(--brand-tint); font-size: 11px; line-height: 1.6; color: var(--text-3); }
 .demo-notice strong { display: block; color: var(--brand); }
-.shell-user { margin-top: 8px; padding: 8px 6px 4px; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 8px; }
-.shell-user-name { flex: 1; min-width: 0; }
-.shell-user-name > div:first-child { font-size: 12px; font-weight: 500; color: var(--text-strong); overflow-wrap: anywhere; line-height: 1.35; }
-.shell-user-name > div:last-child { font-size: 10px; color: var(--text-3); }
+.shell-user { margin-top: 8px; padding: 8px 6px 4px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+/* Name and "Role · Department" get the full width, one line each; the buttons sit on the row below. */
+.shell-user-name { flex: 1 1 calc(100% - 40px); min-width: 0; }
+.shell-user-name > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shell-user-name > div:first-child { font-size: 12px; font-weight: 500; color: var(--text-strong); line-height: 1.35; }
+.shell-user-name > div:last-child { font-size: 10.5px; color: var(--text-3); }
+.shell-user-actions { display: flex; gap: 2px; margin-left: 32px; }
+@media (max-width: 700px) { .shell-user-actions { margin-left: 0; } }
 button.nav-item { border: 0; background: transparent; width: 100%; text-align: left; font-family: inherit; }
 button.nav-item:hover { background: var(--hover); }
 button.nav-item.is-active { background: var(--surface-2); }
@@ -1197,3 +1201,72 @@ button.nav-item.is-active { background: var(--surface-2); }
 .allowance-summary { font-size: 10.5px; color: var(--text-3); }
 .review-order { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 12px; color: var(--text-2); }
 .review-order .input { width: auto; }
+
+/* Round 9: Hub examples for administrators in a signed-in workspace (D3) */
+.hub-examples { margin: 8px 0 24px; border: 1px dashed var(--border); border-radius: 12px; padding: 10px 14px; }
+.hub-examples > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-strong); display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.hub-examples > summary span { font-weight: 400; font-size: 12px; color: var(--text-3); }
+.hub-examples[open] > summary { margin-bottom: 14px; }
+
+/* Round 9: dates on list rows, small notes */
+.list-row-dates { font-size: 12.5px; color: var(--text-2); margin-top: 2px; }
+.list-note { margin: 0 0 14px; font-size: 12px; color: var(--text-3); }
+.link-button { background: none; border: 0; padding: 0; font: inherit; color: var(--brand); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+
+/* Round 9: approver's confirmation after a decision (U10) */
+.decision-done-wrap { padding: 16px 28px 0; flex-shrink: 0; }
+.decision-done { display: flex; gap: 16px; padding: 18px 22px; margin: 0 auto; max-width: 900px; }
+.decision-done-icon { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-2); flex-shrink: 0; }
+.decision-done h2 { margin: 0 0 6px; font-size: 18px; color: var(--text-strong); }
+.decision-done p { margin: 0 0 16px; font-size: 13.5px; line-height: 1.55; color: var(--text-2); }
+.decision-done-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.decision-done-none { font-size: 12.5px; color: var(--text-3); margin-right: 8px; }
+.owner-waiting { align-items: flex-start; flex-direction: column; gap: 6px; }
+.owner-waiting .owner-waiting-actions { color: var(--text-3); font-size: 11.5px; }
+.receipt-why { margin-top: 4px; font-size: 11.5px; color: var(--text-2); line-height: 1.4; }
+
+/* Round 9: options as a comparison table (U7) */
+.plan-offers-tools { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 4px 0 12px; font-size: 12px; color: var(--text-2); }
+.plan-offers-tools label { display: inline-flex; align-items: center; gap: 6px; }
+.plan-offers-tools select.input { width: auto; padding: 4px 8px; font-size: 12px; }
+.plan-offers-table-wrap { overflow-x: auto; }
+.plan-offers-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.plan-offers-table th, .plan-offers-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--divider); vertical-align: top; }
+.plan-offers-table thead th { font-size: 10.5px; font-weight: 500; text-transform: uppercase; letter-spacing: .05em; color: var(--text-3); }
+.plan-offers-table tbody th { font-weight: 400; color: var(--text-strong); }
+.plan-offers-table tbody th small, .plan-offer-why { display: block; font-size: 11px; color: var(--text-3); margin-top: 2px; }
+.plan-offers-table .num { text-align: right; white-space: nowrap; }
+.plan-offers-table tr.is-current { background: var(--brand-tint, var(--surface-2)); }
+.plan-offer-delta.is-cheaper { color: var(--savanna); }
+.plan-offer-delta.is-dearer { color: var(--text-2); }
+.plan-offer-choose { text-align: right; white-space: nowrap; }
+
+/* Round 9: approval sheet reads in full (U11) and on a phone (U21) */
+.approval-facts dd { -webkit-line-clamp: unset; display: block; overflow-wrap: anywhere; }
+.approval-facts .approval-facts-sub { white-space: normal; }
+.policy-result-item { display: block; font-size: 11px; font-weight: 400; color: var(--text-3); }
+.approval-costs { list-style: none; margin: 0 0 12px; padding: 0 2px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.approval-costs li { display: flex; justify-content: space-between; gap: 12px; color: var(--text-2); }
+.approval-costs li span:last-child { color: var(--text-strong); }
+@media (max-width: 1100px) { .approval-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) {
+  .approval-facts { grid-template-columns: minmax(0, 1fr); }
+  .trip-summary { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; padding: 10px 14px; }
+  .trip-summary-value { white-space: normal; }
+  .approval-sheet-head { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .approval-buttons { flex-direction: column; align-items: stretch; }
+  .approval-buttons .btn { width: 100%; justify-content: center; }
+}
+
+/* Round 9 (U22): only the page's own scroll area moves. "clip" (unlike
+   "hidden") cannot be scrolled by scrollIntoView or focus, so bringing a
+   control near the bottom into view no longer shifts the whole shell. */
+.safiri-shell, .safiri-shell main, .trip-workspace, .page { overflow: hidden; overflow: clip; }
+body:has(.safiri-shell) { overflow: hidden; overflow: clip; }
+/* "clip" is not a scroll container, so a flex or grid item's automatic minimum
+   height would become its content height: bound every level explicitly, so the
+   page's own scroll area (.page-scroll, .trip-human-pane) is what scrolls. */
+.safiri-shell main, .page, .trip-workspace { min-height: 0; }
+.trip-workspace { grid-template-rows: minmax(0, 1fr); }
+.trip-workspace > * { min-height: 0; }
+@media (max-width: 1050px) { .show-safiri { display: none !important; } }

@@ -14,6 +14,7 @@ import { ApiError, apiJson } from "./demo-context";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
 import { formatDateTime, fullName, useUsersById } from "./admin-shared";
 import { putVersioned, SettingsChangedError, SettingsChangedPanel } from "./settings-version";
+import { fmtZar } from "./format";
 
 type Season = { id: string; label: string; from: string; to: string };
 type Column = { id: string; label: string; from: string | null; to: string | null };
@@ -38,7 +39,7 @@ const capText = (n: number | null | undefined) => (typeof n === "number" ? Strin
 /** What another administrator's saved version changed, compared with the one this page started from. */
 function capsDifferences(from: CapsView, to: CapsView): string[] {
   const out: string[] = [];
-  const rand = (n: number | null) => (n == null ? "no default" : `R ${n.toLocaleString("en-ZA")}`);
+  const rand = (n: number | null) => (n == null ? "no default" : fmtZar(n));
   if (from.defaultNightlyCapZar !== to.defaultNightlyCapZar) out.push(`Default nightly cap: ${rand(from.defaultNightlyCapZar)} → ${rand(to.defaultNightlyCapZar)}.`);
   const seasonText = (list: Season[]) => list.map((x) => `${x.label} ${x.from}–${x.to}`).join(", ") || "none";
   if (seasonText(from.seasons) !== seasonText(to.seasons)) out.push(`Seasons: ${seasonText(from.seasons)} → ${seasonText(to.seasons)}.`);
