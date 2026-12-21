@@ -1,6 +1,7 @@
 import { approvalSheet, humanPane, reviewerRow, watchConsole } from "../fixtures";
-import { DURBAN_PROMPT, expect, getTrip, planTrip, resourceStatus, signIn, test } from "./auth-fixtures";
+import { DURBAN_PROMPT, approvalsRow, expect, getTrip, planTrip, resourceStatus, signIn, startTile, test } from "./auth-fixtures";
 import { PNG, addReceipt, emptyClaim, receiptEntry, soloClaim } from "./receipt-helpers";
+import { withSiphoAsDepartmentHead } from "./policy-helpers";
 
 /**
  * Defects specific to required sign-in that have been fixed, kept as
@@ -35,54 +36,12 @@ test("the sign-in page loads without console errors", async ({ newVisitor }) => 
 });
 
 /*
- * Defects found in round 6, pinned with test.fail (expected to fail today).
+ * Round 6 defects, fixed in UI round 7. The stale second tab and the live
+ * traveller page are now covered in live-refresh.spec.ts; this one stays as a
+ * regression test.
  */
 
-test.describe("round 6 defects", () => {
-  test("approving in a second tab after declining in the first explains the trip already changed", async ({ signInAs, allowResourceError }) => {
-    // Medium. Repro: Sipho plans Durban; Lerato opens the trip in two tabs,
-    // declines (with a note) in tab A, then clicks Approve in tab B. Tab B
-    // says "You don't have access to this. Ask the trip owner or your
-    // administrator if you need it." (a 403), keeps showing the Approve form
-    // and never says the trip was declined. Expected: a conflict message
-    // (the trip was already decided) and a refreshed page. Likely:
-    // app/api/trips/[id]/advance/route.ts checks the acting reviewer before
-    // expectedStage; components/safiri/live-trip-stage.tsx maps 403 to the
-    // generic no-access message.
-    allowResourceError(/^\/api\/trips\/TRIP-\d+\/advance$/, 403);
-    allowResourceError(/^\/api\/trips\/TRIP-\d+\/advance$/, 409);
-    const employee = await signInAs("employee");
-    const id = await planTrip(employee, DURBAN_PROMPT);
-    const tabA = await signInAs("manager");
-    const tabB = await tabA.context().newPage();
-    await tabA.goto(`/#trip/${id}`);
-    await tabB.goto(`/#trip/${id}`);
-    await approvalSheet(tabA).getByLabel("Decision note").fill("Not this quarter.");
-    await approvalSheet(tabA).getByRole("button", { name: "Decline", exact: true }).click();
-    await expect(humanPane(tabA).getByText("Trip cancelled")).toBeVisible();
-    await approvalSheet(tabB).getByRole("button", { name: "Approve", exact: true }).click();
-    await expect(tabB.getByText(/already (been )?(declined|decided|changed)|was declined|Trip cancelled/i).first()).toBeVisible({ timeout: 5_000 });
-    await expect(tabB.getByText("You don't have access to this.", { exact: false })).toHaveCount(0);
-  });
-
-  test("the traveller's open trip page shows the manager's decision without a reload", async ({ signInAs }) => {
-    // Low (state not refreshing between two signed-in people). Repro: Sipho
-    // keeps his Durban request open; Lerato approves it in her browser.
-    // Sipho's page keeps "Waiting on Lerato Tshabalala" until he reloads or
-    // navigates; the finance Home "Receipts to decide" behaves the same after
-    // an employee answers, and so does the Approvals queue — even clicking
-    // "Approvals" while on it keeps the old list ("Inbox zero"). Likely: components/safiri/live-trip-stage.tsx and
-    // role-home.tsx load once and never poll or refetch on focus.
-    const employee = await signInAs("employee");
-    const id = await planTrip(employee, DURBAN_PROMPT);
-    const manager = await signInAs("manager");
-    await manager.goto(`/#trip/${id}`);
-    await approvalSheet(manager).getByRole("button", { name: "Approve", exact: true }).click();
-    await expect(manager.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
-    await employee.bringToFront();
-    await expect(reviewerRow(employee, "Manager")).toContainText("Approved", { timeout: 15_000 });
-  });
-
+test.describe("fixed round 6 defects", () => {
   test("the finance Home counts reconciliations in the demo business month", async ({ signInAs }) => {
     // Low. Repro: sign in as finance (business date Tue 15 Sept 2026, shown in
     // the Home date line). The KPI reads "Reconciled in December 2026" — the
@@ -116,21 +75,23 @@ test.describe("round 7 defects", () => {
     await expect(receiptEntry(assistant).getByRole("button", { name: "Add a receipt" })).toBeVisible({ timeout: 5_000 });
   });
 
-  test("a fellow traveller does not get a 'trip' view of the owner's expense claim", async ({ signInAs }) => {
+  test("a fellow traveller does not get a 'trip' view of the owner's expense claim", async ({ signInAs, allowResourceError }) => {
     // Medium (wrong information, privacy). Repro: Sipho's guided Cape Town trip
-    // lists Lerato as a traveller; once he reconciles, Lerato can open his
-    // expense claim and reads "You are travelling on this trip … No travel has
-    // been chosen for this trip yet." The owner's manager is meant not to see
-    // the claim at all. Likely: lib/auth/trip-view.ts / lib/auth/access.ts
-    // (traveller access carried over to the expense claim) and
-    // components/safiri/traveller-trip.tsx.
+    // lists four colleagues as travellers; once he reconciles, any of them can
+    // open his expense claim and reads "You are travelling on this trip … No
+    // travel has been chosen for this trip yet." (Round 8: the party no longer
+    // includes the manager, so the check uses the first companion.) Likely:
+    // lib/auth/trip-view.ts / lib/auth/access.ts (traveller access carried over
+    // to the expense claim) and components/safiri/traveller-trip.tsx.
     test.fail();
     const employee = await signInAs("employee");
     const manager = await signInAs("manager");
     const claimId = await emptyClaim(employee, manager);
     await addReceipt(employee, { supplier: "Truth Coffee", amount: "76" });
-    await manager.goto(`/#trip/${claimId}`);
-    await expect(manager.getByText("This trip doesn't exist, or it isn't shared with you.")).toBeVisible({ timeout: 5_000 });
+    const companion = await signInAs("companion");
+    allowResourceError(new RegExp(`^/api/trips/${claimId}$`), 404);
+    await companion.goto(`/#trip/${claimId}`);
+    await expect(companion.getByText("This trip doesn't exist, or it isn't shared with you.")).toBeVisible({ timeout: 5_000 });
   });
 
   test("the claim's assistant summary follows the receipts typed in", async ({ signInAs }) => {
@@ -211,5 +172,115 @@ test.describe("round 7 defects", () => {
         ? { defaultNightlyCapZar: view.defaultNightlyCapZar, seasons: view.seasons, cities: view.rows.map((row) => ({ city: row.city, caps: row.caps })) }
         : { defaultNightlyCapZar: null, seasons: [], cities: [] } });
     }
+  });
+});
+
+/*
+ * Defects found in round 8 (destinations, conflict of interest, first run).
+ * Each test states the correct behaviour and is expected to fail today.
+ */
+
+test.describe("round 8 defects", () => {
+  test("a new organisation's pages carry its own name, not the example tenant's", async ({ signInAs }) => {
+    // Medium (wrong organisation shown). Repro: create an organisation and its
+    // first administrator with scripts/create-org.ts and create-admin.ts, sign
+    // in: the sidebar says "Standard Bank Group", Home and the AI Hub say
+    // "· Standard Bank". Likely: components/safiri/shell.tsx:83, hub.tsx:83 and
+    // role-home.tsx:89 (the example tenant's name is hard-coded).
+    test.fail();
+    const page = await signInAs("freshAdmin");
+    await expect(page.getByRole("main")).toContainText("Hello, Ayanda.");
+    await expect(page.getByText(/Standard Bank/)).toHaveCount(0, { timeout: 2_000 });
+  });
+
+  test("the guided example in a one-person organisation is priced for the people on it", async ({ signInAs }) => {
+    // Medium (wrong number). Repro: the new organisation's first administrator
+    // selects Start guided demo: the brief says "Travellers 1 person(s)" but the
+    // cart is the five-traveller one (flight R 12 420, hotel R 16 080, total
+    // R 29 860), and the request is held over budget and tier limit because of
+    // it. Likely: lib/pipeline/scenarios.ts / lib/pipeline/demo.ts (fixed cart
+    // kept when the party shrinks to the travellers the organisation has).
+    test.fail();
+    const page = await signInAs("freshAdmin");
+    const id = await startTile(page, "Start guided demo");
+    const trip = await getTrip(page, id);
+    expect(trip.travellerIds).toHaveLength(1);
+    await expect(page.getByRole("main")).toContainText("1 person(s)");
+    await expect(page.getByRole("main")).not.toContainText("R 29 860", { timeout: 2_000 });
+  });
+
+  test("a rerouted decision says why it went to someone else", async ({ signInAs }) => {
+    // Low (missing explanation). Repro: make Sipho head of Risk & Compliance,
+    // let him start the two-step request: the department decision goes to his
+    // manager (conflict of interest, audited as approval:route:conflict-rerouted),
+    // but neither his page nor the manager's sheet says why it is not the
+    // department head's. Likely: components/safiri/stage-views.tsx (approval
+    // route ignores approvalWorkflow.steps[].conflict).
+    test.fail();
+    const admin = await signInAs("admin");
+    await withSiphoAsDepartmentHead(admin, async () => {
+      const owner = await signInAs("employee");
+      const id = await startTile(owner, "Start two-step approval");
+      await expect(reviewerRow(owner, "Department head")).toBeVisible();
+      await expect(owner.getByRole("main").getByText(/conflict of interest|own request|instead of/i).first()).toBeVisible({ timeout: 3_000 });
+      const head = await signInAs("manager");
+      await (await approvalsRow(head, "Lagos", id)).click();
+      await expect(approvalSheet(head).getByText(/conflict of interest|instead of/i).first()).toBeVisible({ timeout: 3_000 });
+    });
+  });
+
+  test("a manager whose own request cannot be routed is told the real reason", async ({ signInAs, allowResourceError }) => {
+    // Low (misleading message). Repro: Lerato (department head and the
+    // organisation's no-manager approver) starts the two-step request. The
+    // server refuses: she is the department head and her manager is already
+    // the CFO step. The Hub says "no approver is set up for it", which sends
+    // her to an administrator to fix settings that are complete. Likely:
+    // components/safiri/hub.tsx (one sentence for every
+    // approval_routing_unresolved) and lib/pipeline/approval.ts.
+    test.fail();
+    allowResourceError(/^\/api\/trips\/start$/, 409);
+    const manager = await signInAs("manager");
+    await manager.getByRole("button", { name: "AI Hub", exact: true }).click();
+    await manager.getByRole("button", { name: "Start two-step approval" }).click();
+    const alert = manager.getByRole("alert").filter({ hasText: "can't be sent for approval" });
+    await expect(alert).toBeVisible();
+    await expect(alert).not.toContainText("no approver is set up", { timeout: 2_000 });
+  });
+
+  test("a request to an extra-approval destination shows the two-step route while it is planned", async ({ signInAs }) => {
+    // Low (contradictory). Repro: an administrator sets Nigeria to "Extra
+    // approval"; Sipho plans a Lagos trip: the notice says it goes to a two-step
+    // approval, but the trip header still reads "Workflow Manager approval" and
+    // the progress shows "2. Manager". Likely: components/safiri/live-trip-stage.tsx
+    // (workflow label from the draft route, not the destination rule).
+    test.fail();
+    const admin = await signInAs("admin");
+    const before = await (await admin.request.get("/api/admin/destinations")).json() as { destinations: Array<{ code: string; level: string; note: string; advisory?: string | null }> };
+    try {
+      await admin.request.put("/api/admin/destinations", { data: { destinations: [{ code: "NG", level: "extra-approval", note: "Security review for Nigeria." }] } });
+      const owner = await signInAs("employee");
+      await planTrip(owner, "Fly me from Johannesburg to Lagos on 2026-10-06, returning 2026-10-07, for a client meeting.");
+      await expect(owner.getByTestId("destination-notice")).toContainText("two-step approval");
+      await expect(owner.getByRole("navigation", { name: "Trip progress" })).not.toContainText("Manager", { timeout: 3_000 });
+    } finally {
+      await admin.request.put("/api/admin/destinations", {
+        data: { destinations: before.destinations.map(({ code, level, note, advisory }) => ({ code, level, note, ...(advisory ? { advisory } : {}) })) },
+      });
+    }
+  });
+
+  test("the report's default period with sign-in is twelve months", async ({ signInAs }) => {
+    // Low (wrong period). Repro: finance opens Reports with sign-in required:
+    // the period is 2025-10 to 2026-12 — fifteen months — while "Last 12 months"
+    // is greyed out as if it were selected. The first month follows the business
+    // calendar, the last the real clock. Likely: components/safiri/reports.tsx
+    // (default period mixes the demo business month and new Date()).
+    test.fail();
+    const finance = await signInAs("finance");
+    await finance.getByRole("button", { name: "Reports", exact: true }).click();
+    const from = await finance.getByLabel("First month").inputValue();
+    const to = await finance.getByLabel("Last month").inputValue();
+    const months = (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5)) - Number(from.slice(5)) + 1;
+    expect(`${from}..${to}: ${months} months`).toBe(`${from}..${to}: 12 months`);
   });
 });

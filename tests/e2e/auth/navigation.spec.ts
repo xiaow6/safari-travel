@@ -16,7 +16,9 @@ const EXPECTED: Record<AccountKey, string[]> = {
   peer: [...WORK, "Product reference"],
   assistant: [...WORK, "Product reference"],
   lockout: [...WORK, "Product reference"],
+  companion: [...WORK, "Product reference"],
   finance: [...WORK, "Expense review", "Reports", "Product reference"],
+  freshAdmin: [...WORK, "Expense review", "Users", "Approval policy", "Hotel caps", "Destinations", "Expense rules", "Reports", "Notifications", "Product reference"],
   admin: [...WORK, "Expense review", "Users", "Approval policy", "Hotel caps", "Destinations", "Expense rules", "Reports", "Notifications", "Product reference"],
 };
 const REFERENCE = ["Product blueprint", "Onboarding", "Budget"];
@@ -30,11 +32,12 @@ async function entries(page: Page): Promise<string[]> {
 async function expectRealPage(page: Page, entry: string, { reference = false } = {}) {
   await sidebar(page).getByRole("button", { name: entry, exact: true }).click();
   const main = page.getByRole("main");
+  // The Placeholder component has no level-1 heading, so the heading check catches it ("placeholder" is a word in rule texts).
   // Design-reference pages are mock-ups without a page heading (see known-defects); they must still render.
   if (reference) await expect(main, `${entry} renders`).toContainText(/\S{3,}/);
   else await expect(main.getByRole("heading", { level: 1 }).first(), `${entry} has a page heading`).toBeVisible();
   await expect(page.getByTestId("no-access"), `${entry} is not refused`).toHaveCount(0);
-  await expect(main.getByText(/coming soon|not available yet|placeholder/i), `${entry} is not a placeholder`).toHaveCount(0);
+  await expect(main.getByText(/coming soon|not available yet/i), `${entry} is not a placeholder`).toHaveCount(0);
 }
 
 for (const key of ["employee", "manager", "cfo", "finance", "admin"] as const) {
