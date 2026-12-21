@@ -65,7 +65,6 @@ test.describe("round 7 defects", () => {
     // opens the claim: the server serves it and accepts her receipts, but the
     // page shows no "Add a receipt". Likely: components/safiri/receipt-entry.tsx
     // useCanEnterReceipts (owner, finance, admin only; "a delegate is checked by the server").
-    test.fail();
     const cfo = await signInAs("cfo");
     const claimId = await soloClaim(cfo);
     const assistant = await signInAs("assistant");
@@ -83,7 +82,6 @@ test.describe("round 7 defects", () => {
     // includes the manager, so the check uses the first companion.) Likely:
     // lib/auth/trip-view.ts / lib/auth/access.ts (traveller access carried over
     // to the expense claim) and components/safiri/traveller-trip.tsx.
-    test.fail();
     const employee = await signInAs("employee");
     const manager = await signInAs("manager");
     const claimId = await emptyClaim(employee, manager);
@@ -110,7 +108,6 @@ test.describe("round 7 defects", () => {
   test("one receipt is counted as '1 receipt'", async ({ signInAs }) => {
     // Cosmetic. The claim's list header reads "1 receipts".
     // Likely: components/safiri/stage-views.tsx ({receipts.length} receipts).
-    test.fail();
     const employee = await signInAs("employee");
     await soloClaim(employee);
     await addReceipt(employee, { supplier: "Truth Coffee", amount: "76" });
@@ -121,7 +118,6 @@ test.describe("round 7 defects", () => {
     // Cosmetic. A 5 MB + 70 bytes PNG is refused with "The document is 5.0 MB;
     // the limit is 5 MB." — the two numbers read the same. Likely:
     // components/safiri/receipt-entry.tsx (size rounded to one decimal).
-    test.fail();
     const employee = await signInAs("employee");
     await soloClaim(employee);
     const entry = receiptEntry(employee);
@@ -142,7 +138,6 @@ test.describe("round 7 defects", () => {
     // Durban cap and saves: the default is gone, with no warning to either.
     // Likely: app/api/admin/hotel-caps/route.ts (PUT replaces the whole policy
     // with no version check) and components/safiri/admin-hotel-caps.tsx.
-    test.fail();
     const first = await signInAs("admin");
     const before = await (await first.request.get("/api/admin/hotel-caps")).json();
     try {

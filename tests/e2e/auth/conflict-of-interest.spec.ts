@@ -20,7 +20,8 @@ test("a director's own request skips him as department head: his manager decides
 
     // His page: waiting on his manager, no Approve / Decline anywhere.
     await expect(reviewerRow(owner, "Department head")).toContainText(fullName(manager));
-    await expect(reviewerRow(owner, "Department head")).not.toContainText(fullName(employee));
+    // The row explains the reroute, naming him as the requester, not as the decider.
+    await expect(reviewerRow(owner, "Department head")).toContainText(`Rerouted: ${fullName(employee)} requested this trip`);
     await expect(owner.getByRole("button", { name: /^(Approve|Decline)( as .*)?$/ })).toHaveCount(0);
     await owner.getByRole("button", { name: "Approvals", exact: true }).click();
     await expect(owner.getByRole("button", { name: `Review Lagos ${id}` })).toHaveCount(0);

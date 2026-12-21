@@ -9,7 +9,7 @@
 
 import type { PolicyOutcome, PolicyRuleId, PolicyRuleResult } from "../policy/rules";
 import type { AllowanceDetails, AllowanceSettings, ExpenseRulesConfig, InvoiceDetails, ReceiptFileMeta, ReceiptReview } from "../expenses/types";
-import type { ApprovalSlaSettings, ApproverAbsence } from "../org/types";
+import type { ApprovalSlaSettings, ApproverAbsence, StepDelegation } from "../org/types";
 
 export type Tier = 1 | 2 | 3 | 4 | 5;
 export type Role =
@@ -375,6 +375,8 @@ export interface TripApprovalWorkflow {
      * (or its owner) and the decision was routed to someone else instead.
      */
     conflict?: { originalActorId: string; reason: "traveller" | "owner"; via: "manager" | "finance-approver" };
+    /** Set when the approver the settings name was away and the step went to their stand-in (lib/org/out-of-office.ts). */
+    delegation?: StepDelegation;
   }>;
 }
 

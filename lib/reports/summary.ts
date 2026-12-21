@@ -542,6 +542,12 @@ export interface ReportRow {
   simulated: true;
 }
 
+/** Business time of an audited step (lib/pipeline/clock.ts); older entries have only `at`. */
+function businessAtOf(entry: { at: string; payload?: unknown }): string {
+  const value = (entry.payload as Record<string, unknown> | undefined)?.businessAt;
+  return typeof value === "string" ? value : entry.at;
+}
+
 export function buildSummary(state: DBState, orgId: string, period: ReportPeriod, now = new Date()): SummaryReport {
   const users = new Map<string, User>(state.users.filter((u) => u.orgId === orgId).map((u) => [u.id, u]));
   const costCentres = new Map(state.costCentres.filter((c) => c.orgId === orgId).map((c) => [c.id, c]));
@@ -711,7 +717,7 @@ export function buildSummary(state: DBState, orgId: string, period: ReportPeriod
   const firstSubmission = new Map<string, string>();
   for (const entry of state.auditLog) {
     if (entry.orgId === orgId && entry.subjectKind === "trip" && entry.action === "stage:plan:confirm" && !firstSubmission.has(entry.subjectId)) {
-      firstSubmission.set(entry.subjectId, entry.at);
+      firstSubmission.set(entry.subjectId, businessAtOf(entry));
     }
   }
   const outcomes = { within: 0, "approval-required": 0, over: 0, notRecorded: 0 };

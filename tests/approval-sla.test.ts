@@ -34,6 +34,8 @@ const OWNER = "USR-sipho";
 
 before(async () => {
   process.env.SAFIRI_AI_MODE = "demo";
+  // Business times (decisions, submission) follow the mocked Date in these tests.
+  (await import("../lib/pipeline/clock")).setBusinessClock(() => Date.now());
   process.env.SAFIRI_DATA_FILE = ":memory:";
   delete process.env.SAFIRI_AUTH_MODE;
   delete process.env.SAFIRI_PUBLIC_URL;

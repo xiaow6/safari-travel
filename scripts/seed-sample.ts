@@ -50,6 +50,7 @@ import type { CostCentre, Trip, User } from "../lib/db/schema";
 import { bootStore, shutdownStore } from "../lib/server/bootstrap";
 import { createOrg } from "./create-org";
 import { createAdmin } from "./create-admin";
+import { setBusinessClock } from "../lib/pipeline/clock";
 import { sendOverdueReminders } from "../lib/org/approval-sla";
 
 /* ------------------------------------------------------------------ */
@@ -450,6 +451,8 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
   const routes = await loadRoutes();
   const firstMonth = shiftMonth(options.endMonth, -5);
   installVirtualClock();
+  // Business times (decisions, settlement, submission) follow the virtual clock too.
+  setBusinessClock(() => Date.now());
   try {
     /* Organisation, cost centres, administrator */
     at(addDays(dayOf(firstMonth, 1), -14), "08:00");
@@ -697,6 +700,7 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
     };
   } finally {
     uninstallVirtualClock();
+    setBusinessClock();
     if (previousAiMode === undefined) delete process.env.SAFIRI_AI_MODE; else process.env.SAFIRI_AI_MODE = previousAiMode;
     if (previousDemoDate === undefined) delete process.env.SAFIRI_DEMO_DATE; else process.env.SAFIRI_DEMO_DATE = previousDemoDate;
   }

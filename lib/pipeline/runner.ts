@@ -24,6 +24,7 @@ import { approverForRole } from "./approver-roles";
 import { requireTripOwner } from "../org/approval-policy";
 import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, draftApprovalWorkflow, hasGateApproval, resolveRouteAtSubmission, resolveRouteForReapproval, travelCompanions } from "./approval";
 import { ApprovalRoutingError, selfServiceCapFor } from "../org/approval-policy";
+import { auditDelegations } from "../org/out-of-office";
 import { assertClaimHasReceipts, assertClaimReviewed, decideReceipt, OPEN_STATES, screenClaim } from "../expenses/queue";
 import { getAuthMode } from "../server/config";
 import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
@@ -1373,6 +1374,7 @@ async function checkSelfServicePolicy(trip: Trip): Promise<boolean> {
   trip.totalZar = total;
   if (!eligible) {
     trip.approvalWorkflow = createApprovalWorkflow(trip, "single");
+    auditDelegations(trip, "Approval-01");
     appendAudit({ orgId: trip.orgId, actorId: "Approval-01", actorKind: "ai", action: "approval:self-service:escalated", subjectKind: "trip", subjectId: trip.id, payload: { totalZar: total, selfCapZar: cap, businessAt: businessNowIso() } });
     return false;
   }

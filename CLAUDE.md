@@ -16,8 +16,12 @@ The working UI uses `/api/trips/start` and `/api/trips/:id/advance` through
 - Scenario 03 is the guided presentation: five travellers to Cape Town,
   total ZAR 29,860. The Hub's example prompt uses the same fixture and price.
 - `lib/pipeline/demo.ts` uses a bounded local parser, fixed tool sequences
-  and DSL templates. Predefined business results repeat; audit timestamps,
-  unique IDs and local persisted history remain real.
+  and DSL templates. Predefined business results repeat. Business times
+  (decisions, settlement, submission, change requests, quotes, holds) come
+  from the business clock in `lib/pipeline/clock.ts`: the demo calendar plus
+  one second per audit entry in demo mode, the real clock otherwise; audited
+  steps carry it as `payload.businessAt`. Audit entry timestamps, unique IDs
+  and persistence metadata (`createdAt`/`updatedAt`) remain real.
 - `getGLM()` returns null in demo. `GLMClient.chat()` independently blocks
   network calls unless the mode is explicitly live. `collect/sessions.ts`
   returns clearly identified fixed OCR data in demo, even with credentials.
@@ -83,7 +87,9 @@ exports and persistence. It does not modify ordinary demo data.
 
 Historical `test:pipeline` / `test:roles` / `test:ai-additive` need a running
 server, assume older manual transitions, and may load `.env.local` and call
-the model. Do not run them as offline/demo acceptance. There is no browser
-regression suite yet.
+the model. Do not run them as offline/demo acceptance. The browser
+regression suite is `npm run test:e2e` (Playwright, demo and required-auth
+projects; see `tests/e2e/README.md`); a new test file needs a row in
+`tests/access-matrix.test.ts` when it comes with a new API route.
 Existing prototype files with `@ts-nocheck` are not fully typed; production
 builds no longer globally ignore TypeScript failures.

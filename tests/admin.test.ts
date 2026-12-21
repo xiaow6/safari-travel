@@ -528,7 +528,7 @@ describe("people", () => {
     // With a second administrator, the first may step down.
     assert.equal((await api.patch("USR-finance", { role: "admin" }, admin)).status, 200);
     assert.equal((await api.patch(ADMIN, { role: "employee" }, admin)).status, 200);
-    assert.equal((await api.list("", admin)).status, 403, "the change applies to the current session at once");
+    assert.equal((await api.list("", admin)).status, 401, "a role change signs the person out at once");
     const second = await cookieFor("USR-finance");
     assert.equal((await api.patch("USR-finance", { role: "finance" }, second)).status, 409);
     assert.equal((await api.deactivate("USR-finance", second)).status, 409);

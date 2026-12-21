@@ -16,6 +16,7 @@
  * approver), never repeated on later calls. Nothing is decided automatically.
  * Items moved to a stand-in carry onBehalfOf.
  */
+import { businessNowMs } from "@/lib/pipeline/clock";
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { db } from "@/lib/db/store";
 import { forbidden, requireActor } from "@/lib/auth/access";
@@ -70,7 +71,7 @@ export async function GET(req: Request) {
     approverId = params.get("actorId") || null;
   }
 
-  const now = new Date();
+  const now = new Date(businessNowMs());
   await runApprovalTimers(now, orgId);
 
   const items = pendingApprovals(orgId)

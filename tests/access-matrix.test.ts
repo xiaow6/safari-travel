@@ -84,6 +84,7 @@ const ROUTE_FILES = {
   reports: "../app/api/reports/summary/route",
   hotelCaps: "../app/api/admin/hotel-caps/route",
   destinations: "../app/api/admin/destinations/route",
+  profileRequirement: "../app/api/admin/profile-requirement/route",
   audit: "../app/api/audit/route",
   adminUsers: "../app/api/admin/users/route",
   adminUser: "../app/api/admin/users/[id]/route",
@@ -104,6 +105,11 @@ const ROUTE_FILES = {
   adminAllowances: "../app/api/admin/allowances/route",
   approvalSla: "../app/api/admin/approval-sla/route",
   approvalsInbox: "../app/api/approvals-inbox/route",
+  outOfOffice: "../app/api/approvals-inbox/out-of-office/route",
+  outOfOfficeId: "../app/api/approvals-inbox/out-of-office/[id]/route",
+  usersImport: "../app/api/admin/users/import/route",
+  usersExport: "../app/api/admin/users/export/route",
+  setupLinks: "../app/api/admin/users/setup-links/route",
 } as const;
 
 /** A test-only data key (random per run); protected profile fields need one with real sign-in. */
@@ -434,6 +440,8 @@ const CASES: Case[] = [
   { name: "GET /api/admin/hotel-caps", call: (c) => routes.hotelCaps.GET(get("/api/admin/hotel-caps", c)), expect: ADMIN_OWN_ORG() },
   { name: "PUT /api/admin/hotel-caps", call: (c) => routes.hotelCaps.PUT(post("/api/admin/hotel-caps", { defaultNightlyCapZar: 2400, seasons: [], cities: [] }, c, "PUT")), expect: ADMIN_OWN_ORG() },
   { name: "GET /api/admin/destinations", call: (c) => routes.destinations.GET(get("/api/admin/destinations", c)), expect: ADMIN_OWN_ORG() },
+  { name: "GET /api/admin/profile-requirement", call: (c) => routes.profileRequirement.GET(get("/api/admin/profile-requirement", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PUT /api/admin/profile-requirement", call: (c) => routes.profileRequirement.PUT(post("/api/admin/profile-requirement", { requireCompleteBeforeBooking: true }, c, "PUT")), expect: ADMIN_OWN_ORG() },
   { name: "PUT /api/admin/destinations", call: (c) => routes.destinations.PUT(post("/api/admin/destinations", { destinations: [{ code: "LOS", level: "advisory", note: "Check the travel advisory before booking." }] }, c, "PUT")), expect: ADMIN_OWN_ORG() },
   { name: "GET /api/admin/approval-policy", call: (c) => routes.approvalPolicy.GET(get("/api/admin/approval-policy", c)), expect: ADMIN_OWN_ORG() },
   {
@@ -450,6 +458,20 @@ const CASES: Case[] = [
   // Everyone signed in gets their own gates (often none); scope=org only for administrators.
   { name: "GET /api/approvals-inbox", call: (c) => routes.approvalsInbox.GET(get("/api/approvals-inbox", c)), expect: SIGNED_IN },
   { name: "GET /api/approvals-inbox?scope=org", call: (c) => routes.approvalsInbox.GET(get("/api/approvals-inbox?scope=org", c)), expect: ADMIN_OWN_ORG() },
+  // Periods away: everyone signed in has their own; scope=org is for administrators.
+  { name: "GET /api/approvals-inbox/out-of-office", call: (c) => routes.outOfOffice.GET(get("/api/approvals-inbox/out-of-office", c)), expect: SIGNED_IN },
+  { name: "GET /api/approvals-inbox/out-of-office?scope=org", call: (c) => routes.outOfOffice.GET(get("/api/approvals-inbox/out-of-office?scope=org", c)), expect: ADMIN_OWN_ORG() },
+  // Each caller sets their own period with the trip owner as stand-in: the owner cannot stand in for themself, and organisation B does not know them.
+  {
+    name: "POST /api/approvals-inbox/out-of-office",
+    call: (c) => routes.outOfOffice.POST(post("/api/approvals-inbox/out-of-office", { standInId: ids.owner, startDate: "2026-09-15", endDate: "2026-09-16" }, c)),
+    expect: row(201, { owner: 400, bEmployee: 400, bManager: 400, bFinance: 400, bAdmin: 400 }),
+  },
+  { name: "POST /api/approvals-inbox/out-of-office (for someone else)", call: (c) => routes.outOfOffice.POST(post("/api/approvals-inbox/out-of-office", { userId: ids.manager, standInId: ids.finance, startDate: "2026-09-15", endDate: "2026-09-16" }, c)), expect: row(403, { admin: 201, bAdmin: 404, manager: 201 }) },
+  { name: "DELETE /api/approvals-inbox/out-of-office/{id}", call: (c) => routes.outOfOfficeId.DELETE(post("/api/approvals-inbox/out-of-office/OOO-none", {}, c, "DELETE"), params("OOO-none")), expect: row(404) },
+  { name: "POST /api/admin/users/import (dry run)", call: (c) => routes.usersImport.POST(new Request("http://safiri.test/api/admin/users/import", { method: "POST", headers: { "content-type": "text/csv", ...(c ? { cookie: c } : {}) }, body: "email,first name,last name,role,department,cost centre,manager email\n" })), expect: ADMIN_OWN_ORG() },
+  { name: "GET /api/admin/users/export", call: (c) => routes.usersExport.GET(get("/api/admin/users/export", c)), expect: ADMIN_OWN_ORG() },
+  { name: "POST /api/admin/users/setup-links", call: (c) => routes.setupLinks.POST(post("/api/admin/users/setup-links", { userIds: [ids.owner] }, c)), expect: ADMIN_OWN_ORG(201, 200) },
   { name: "GET /api/admin/expense-rules", call: (c) => routes.expenseRules.GET(get("/api/admin/expense-rules", c)), expect: ADMIN_OWN_ORG() },
   { name: "PATCH /api/admin/expense-rules", call: (c) => routes.expenseRules.PATCH(post("/api/admin/expense-rules", { rules: { "missing-receipt": { enabled: false } } }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
   { name: "GET /api/admin/notifications", call: (c) => routes.notifications.GET(get("/api/admin/notifications", c)), expect: ADMIN_OWN_ORG() },
@@ -647,7 +669,7 @@ describe("access matrix: what each caller sees", () => {
     }
   });
 
-  it("GAP: a stale action from the fellow traveller tells them nothing the traveller view hides", { skip: "app/api/trips/[id]/advance/route.ts:72-75 answers staleAction for anyone who can see the trip, before advanceDenied; a traveller-only viewer gets the approver's name, decision and note. Handed over: require tripAccess === \"full\" before staleAction (or run advanceDenied first for traveller viewers)." }, async () => {
+  it("a stale action from the fellow traveller tells them nothing the traveller view hides", async () => {
     // The approver decides with a note that carries an amount.
     const approved = await run("manager", (c) => routes.advance.POST(post(`/api/trips/${T()}/advance`, { opKey: "approve", expectedStage: "approve", note: "Budget OK, R 29 860 approved" }, c), params(T())));
     assert.equal(approved.status, 200, approved.text);

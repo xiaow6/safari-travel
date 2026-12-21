@@ -7,6 +7,7 @@ import {
   resolveApprovalRoute, type ResolvedRoute,
 } from "../org/approval-policy";
 import { getAuthMode } from "../server/config";
+import { applyStandIn, auditDelegations } from "../org/out-of-office";
 
 export function approvalKind(trip: Trip): TripApprovalWorkflow["kind"] {
   return trip.approvalWorkflow?.kind ?? "single";
@@ -33,9 +34,9 @@ export function draftApprovalWorkflow(trip: Trip): TripApprovalWorkflow {
 export function createApprovalWorkflow(trip: Trip, kind = approvalKind(trip)): TripApprovalWorkflow {
   const round = trip.approvalWorkflow?.round ?? 1;
   const route = routeWithoutConflicts(trip, kind);
-  const steps = route.steps.map(({ key, actorId, roleLabel, conflict }) => {
+  const steps = route.steps.map(({ key, actorId, roleLabel, conflict, delegation }) => {
     const user = db.state.users.find((candidate) => candidate.id === actorId);
-    return { key, actorId, actorName: user ? `${user.firstName} ${user.lastName}` : actorId === "Approval-01" ? "Safiri Policy" : actorId, roleLabel, ...(conflict ? { conflict } : {}) };
+    return { key, actorId, actorName: user ? `${user.firstName} ${user.lastName}` : actorId === "Approval-01" ? "Safiri Policy" : actorId, roleLabel, ...(conflict ? { conflict } : {}), ...(delegation ? { delegation } : {}) };
   });
   return route.kind === "self"
     ? { kind: "self", round, selfCapZar: route.selfCapZar, steps }
@@ -43,7 +44,7 @@ export function createApprovalWorkflow(trip: Trip, kind = approvalKind(trip)): T
 }
 
 type Conflict = NonNullable<TripApprovalWorkflow["steps"][number]["conflict"]>;
-type RoutedStep = ResolvedRoute["steps"][number] & { conflict?: Conflict };
+type RoutedStep = ResolvedRoute["steps"][number] & { conflict?: Conflict; delegation?: Step["delegation"] };
 
 /**
  * The approval route with no traveller deciding their own trip.
@@ -69,6 +70,8 @@ export function routeWithoutConflicts(trip: Trip, kind: TripApprovalWorkflow["ki
       { key: "finance-approve", actorId: approverForRole(owner, "cfo").id, roleLabel: "CFO" },
     ]
     : [{ key: "approve", actorId: approverForRole(owner, "manager").id, roleLabel: "Manager" }];
+  // An approver who is away hands the step to their stand-in; the conflict rule below then applies to the stand-in.
+  for (const step of steps) applyStandIn(trip, step, steps);
   const required = getAuthMode() === "required";
   const conflictOf = (id: string): Conflict["reason"] | undefined =>
     id === trip.ownerId ? (required ? "owner" : undefined) : trip.travellerIds.includes(id) ? "traveller" : undefined;
@@ -151,6 +154,7 @@ export function resolveRouteAtSubmission(trip: Trip, actorId: string): void {
   const before = trip.approvalWorkflow;
   trip.approvalWorkflow = createApprovalWorkflow(trip, approvalKind(trip));
   auditConflicts(trip, actorId);
+  auditDelegations(trip, actorId);
   appendAudit({
     orgId: trip.orgId, actorId, actorKind: "human", action: "approval:route:resolved",
     subjectKind: "trip", subjectId: trip.id,
@@ -171,6 +175,7 @@ export function resolveRouteForReapproval(trip: Trip): void {
   next.round = (before.round ?? 1) + 1;
   trip.approvalWorkflow = next;
   auditConflicts(trip, "SYSTEM");
+  auditDelegations(trip, "SYSTEM");
   const from = routeSummary(before)!;
   const to = routeSummary(next)!;
   appendAudit({

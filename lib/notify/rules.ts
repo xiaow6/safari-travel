@@ -6,7 +6,8 @@
  *   approval-request   the trip now waits for a person's approval → that approver
  *   approval-result    a final approval decision (or any decline) → the owner
  *   booking-confirmed  payment settled, trip booked (simulated) → owner and travellers
- *   action-needed      a step failed / price changed / payment failed → the owner
+ *   action-needed      a step failed / price changed / payment failed → the owner;
+ *                      booking waits for traveller profiles → the owner and each traveller still missing something
  *   approval-overdue   an approval passed its due time (approval:sla:overdue) → that approver
  *   change-request     a change or cancellation of a booked trip waits for a decision → that approver
  *   change-result      the change or cancellation was carried out or declined → the owner
@@ -68,6 +69,7 @@ export type NotificationDetail =
   | { kind: "action-needed"; reason: "step-failed"; stage: string }
   | { kind: "action-needed"; reason: "price-change"; deltaZar?: number; cartTotalZar?: number; approvedCapZar?: number }
   | { kind: "action-needed"; reason: "payment-failed" }
+  | { kind: "action-needed"; reason: "profiles-incomplete"; missing: string[] }
   | { kind: "approval-overdue"; stage: "approve" | "finance-approve"; roleLabel: string; round: number; dueAt: string | null; workingHoursWaited: number | null }
   | {
     kind: "change-request"; stage: "approve" | "finance-approve"; roleLabel: string; changeRequestId: string; changeType: "change" | "cancellation";
@@ -264,6 +266,17 @@ function planTripNotifications(entries: AuditLogEntry[], state: RuleState): Plan
         if (travellerId === trip.ownerId) continue;
         push(settled, reachable(travellerId, trip), "traveller", { kind: "booking-confirmed" });
       }
+    }
+
+    // 4a. Booking waits for traveller profiles (lib/pipeline/readiness.ts): owner and the travellers concerned.
+    const hold = last((entry) => entry.action === "trip:profiles:hold");
+    if (hold && trip.profileHold) {
+      const gaps = (((hold.payload ?? {}) as Record<string, unknown>).travellers ?? []) as Array<{ travellerId: string; missing: string[] }>;
+      for (const gap of gaps) {
+        if (gap.travellerId === trip.ownerId) continue;
+        push(hold, reachable(gap.travellerId, trip), "traveller", { kind: "action-needed", reason: "profiles-incomplete", missing: [...gap.missing] });
+      }
+      push(hold, reachable(trip.ownerId, trip), "owner", { kind: "action-needed", reason: "profiles-incomplete", missing: gaps.find((gap) => gap.travellerId === trip.ownerId)?.missing ?? [] });
     }
 
     // 4. Something needs the owner's attention.

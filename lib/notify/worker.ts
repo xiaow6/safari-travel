@@ -23,7 +23,8 @@
  */
 
 import { db } from "../db/store";
-import { remindersDue, sendOverdueReminders } from "../org/approval-sla";
+import { runApprovalTimers } from "../org/timers";
+import { businessNowMs } from "../pipeline/clock";
 import type { OutboxNotification } from "../db/schema";
 import type { NotifyConfig } from "../server/config";
 import type { MailTransport } from "./transport";
@@ -141,8 +142,8 @@ export async function deliverDue(options: DeliveryOptions): Promise<DeliveryRepo
  * with nothing overdue opens no transaction. Returns the trips reminded.
  */
 export async function sendDueReminders(now = new Date()): Promise<string[]> {
-  if (!remindersDue(null, now).length) return [];
-  return db.tx(() => sendOverdueReminders(null, now));
+  // Moves pending approvals to stand-ins first, then reminds whoever holds the gate.
+  return (await runApprovalTimers(now)).reminders;
 }
 
 export const REMINDER_INTERVAL_MS = 60_000;
@@ -194,7 +195,9 @@ export function startDeliveryLoop(options: DeliveryOptions & {
       if (reminderEvery > 0 && now.getTime() - lastReminderRun >= reminderEvery) {
         lastReminderRun = now.getTime();
         try {
-          const reminded = await sendDueReminders(now);
+          // Due times are measured on the business clock (fixed calendar in the
+          // demonstration), not on the loop's own timer.
+          const reminded = await sendDueReminders(options.now ? now : new Date(businessNowMs()));
           if (reminded.length) console.log(`[safiri] Overdue approval reminders queued for ${reminded.length} trip(s).`);
         } catch (error) {
           console.error(`[safiri] overdue reminder round failed: ${(error as Error).message}`);

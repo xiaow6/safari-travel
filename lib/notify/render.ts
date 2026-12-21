@@ -152,6 +152,12 @@ export function renderNotification(planned: PlannedNotification, ctx: RenderCont
         intro.push("The price of your trip rose beyond the approved amount, so it has gone back for approval. Nothing has been charged for the difference.");
         if (detail.approvedCapZar !== undefined) facts.push(["Approved amount", zar(detail.approvedCapZar)]);
         if (detail.cartTotalZar !== undefined) facts.push(["New total", zar(detail.cartTotalZar)]);
+      } else if (detail.reason === "profiles-incomplete") {
+        subject = `Action needed: traveller details for ${headline} (${trip.id})`;
+        intro.push(planned.audience === "owner"
+          ? "Your trip is approved but waits before booking: some travellers' profiles are not complete. Once they are, open the trip in Safiri and confirm the cart again."
+          : `${name(trip.ownerId)}'s trip is approved but cannot be booked until your traveller profile is complete. Open your profile in Safiri to add the missing details.`);
+        if (detail.missing.length) facts.push(["Still needed from you", detail.missing.join(", ")]);
       } else if (detail.reason === "payment-failed") {
         subject = `Action needed: payment did not go through for ${headline} (${trip.id})`;
         intro.push("The (simulated) payment for your trip failed. Open the trip in Safiri to try again.");

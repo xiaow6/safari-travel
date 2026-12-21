@@ -38,7 +38,7 @@
  */
 
 import { ensureBooted } from "@/lib/server/bootstrap";
-import { actorIdFor, advanceDenied, canViewTrip, notFoundTrip, orgTrip, pipelineFlags, requireActor } from "@/lib/auth/access";
+import { actorIdFor, advanceDenied, canViewTrip, notFoundTrip, orgTrip, pipelineFlags, requireActor, tripAccess } from "@/lib/auth/access";
 import type { Trip } from "@/lib/db/schema";
 import { db } from "@/lib/db/store";
 import { advanceTrip } from "@/lib/pipeline/runner";
@@ -71,7 +71,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     const existing = orgTrip(actor.user, id);
     if (!existing || !canViewTrip(actor.user, existing)) return notFoundTrip();
     // A decision made elsewhere first, so the page can say "already declined by …".
-    const stale = staleAction(existing, body);
+    // Only for people who may read the decision anyway: a traveller-only viewer
+    // must not learn the approver, the decision or the note this way.
+    const stale = tripAccess(actor.user, existing) === "full" ? staleAction(existing, body) : null;
     if (stale) return stale;
     const denied = advanceDenied(actor.user, existing);
     if (denied) return denied;

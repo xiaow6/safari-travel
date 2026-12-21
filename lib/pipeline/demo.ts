@@ -317,7 +317,7 @@ function claimReceipts(trip: Trip) {
   const names = [...new Set(receipts.map((receipt) => receipt.vendor))];
   const cents = (values: number[]) => Math.round(values.reduce((sum, value) => sum + (Number.isFinite(value) ? value : 0), 0) * 100) / 100;
   return {
-    entered: receipts.length === 0 || receipts.some((receipt) => receipt.source === "manual"),
+    entered: receipts.length === 0 || receipts.some((receipt) => receipt.source === "manual" || receipt.source === "allowance"),
     count: receipts.length,
     flagged: receipts.filter((receipt) => receipt.status === "flag").length,
     totalZar: cents(receipts.map((receipt) => receipt.amountZar)),

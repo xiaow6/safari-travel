@@ -431,9 +431,9 @@ describe("receipt access", () => {
       const listed = await api.list(userId, trip.id);
       assert.deepEqual(listed.body.receipts, [], `${userId} sees no receipts of the claim`);
     }
-    // The fellow traveller can see the claim as an itinerary, so adding is refused
-    // by name; the owner's manager cannot see a claim at all, so it is hidden.
-    assert.equal((await api.add(FELLOW, taxi(trip.id))).status, 403);
+    // Neither a fellow traveller of the booking nor the owner's manager can see
+    // a claim at all, so it is hidden from both.
+    assert.equal((await api.add(FELLOW, taxi(trip.id))).status, 404);
     assert.equal((await api.add(MANAGER, taxi(trip.id))).status, 404);
   });
 

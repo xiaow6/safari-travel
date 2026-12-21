@@ -34,6 +34,9 @@ before(async () => {
     throw new Error("notification template tests must not use the network");
   };
   store = await import("../lib/db/store");
+  // Waiting times are measured on the business clock; these tests move the
+  // (mocked) real clock, so make the two the same.
+  (await import("../lib/pipeline/clock")).setBusinessClock(() => Date.now());
   ({ seed } = await import("../lib/seed/seed"));
   ({ SCENARIOS: scenarios } = await import("../lib/pipeline/scenarios"));
   runner = await import("../lib/pipeline/runner");

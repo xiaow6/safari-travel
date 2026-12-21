@@ -38,6 +38,7 @@ import { vatForBookingLeg } from "../tax/vat";
 import { addDays, daysBetween, isoDate } from "../travel/time";
 import { businessNowIso } from "./clock";
 import { auditConflicts, createApprovalWorkflow } from "./approval";
+import { auditDelegations } from "../org/out-of-office";
 import type { StageKey } from "./stages";
 
 export const CHANGE_REQUEST_OPS = new Set(["request-change", "request-cancellation"]);
@@ -122,6 +123,7 @@ export async function openChangeRequest(trip: Trip, stageKey: StageKey, opKey: s
   trip.stage = "approve";
   trip.updatedAt = new Date().toISOString();
   auditConflicts(trip, actorId);
+  auditDelegations(trip, actorId);
   appendAudit({
     orgId: trip.orgId, actorId, actorKind: "human", action: "trip:change:requested",
     subjectKind: "trip", subjectId: trip.id,

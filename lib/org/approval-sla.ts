@@ -114,6 +114,12 @@ export interface PendingApproval {
   conflict: { originalActorId: string; reason: string; via: string } | null;
 }
 
+/** Business time of an audited step (lib/pipeline/clock.ts); older entries have only `at`. */
+const businessAt = (entry: AuditLogEntry): string => {
+  const value = (entry.payload as Record<string, unknown> | undefined)?.businessAt;
+  return typeof value === "string" ? value : entry.at;
+};
+
 const tripAudit = (tripId: string): AuditLogEntry[] => db.state.auditLog.filter((entry) => entry.subjectKind === "trip" && entry.subjectId === tripId);
 
 /** When the current gate started waiting. */
@@ -122,10 +128,10 @@ function waitingSince(trip: Trip, stage: "approve" | "finance-approve", round: n
     const first = [...trip.approvals].reverse().find((decision) => decision.stepId === "approve" && (decision.round ?? 1) === round);
     if (first) return first.decidedAt;
     const entry = [...audit].reverse().find((candidate) => candidate.action === "stage:approve:approve");
-    if (entry) return entry.at;
+    if (entry) return businessAt(entry);
   } else {
     const entry = [...audit].reverse().find((candidate) => WAIT_STARTS.has(candidate.action));
-    if (entry) return entry.at;
+    if (entry) return businessAt(entry);
   }
   return trip.updatedAt;
 }
