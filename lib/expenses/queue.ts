@@ -15,6 +15,7 @@ import { effectiveRuleSettings } from "./config";
 import { EXPENSE_RULES, RULES_VERSION } from "./rules";
 import type { InvoiceDetails, ReceiptReview, RuleContext, RuleHit, RuleSetting, SuggestedAction } from "./types";
 import { DEFAULT_WORKING_DAY, workingHoursBetween } from "../org/working-time";
+import { employeeAsk } from "./employee-ask";
 
 /** Same as syncExpenseTotal in lib/pipeline/demo.ts: personal receipts are excluded. */
 export function syncExpenseTotal(trip: Trip) {
@@ -51,6 +52,40 @@ export function suggestionFor(hits: RuleHit[]): SuggestedAction {
 
 /** Every line of a claim: receipts and allowance lines. */
 export const claimReceipts = (tripId: string) => db.state.receipts.filter((receipt) => receipt.tripId === tripId);
+
+/**
+ * D4: a claim reaches finance when the employee submits it, which is the step
+ * that leaves the match stage (operation review-flags). Until then its
+ * receipts are the employee's draft: in no finance list, count or decision.
+ * Receipts outside an expense claim count as submitted.
+ */
+export const claimSubmitted = (trip: Trip | undefined): boolean =>
+  !!trip && (trip.pipeline !== "expense" || (trip.stage ?? "match") !== "match");
+
+export const receiptSubmitted = (receipt: Receipt): boolean =>
+  claimSubmitted(db.state.trips.find((trip) => trip.id === receipt.tripId));
+
+/** When the claim was submitted (real clock of the audit entry); null while it is a draft or unknown. */
+export function claimSubmittedAt(trip: Trip | undefined): string | null {
+  if (!trip || !claimSubmitted(trip) || trip.pipeline !== "expense") return null;
+  for (let i = db.state.auditLog.length - 1; i >= 0; i -= 1) {
+    const entry = db.state.auditLog[i];
+    if (entry.subjectId === trip.id && entry.action === "expense:match:done") return entry.at;
+  }
+  return null;
+}
+
+/** People-facing words for a review state (D5: no internal values in messages). */
+export const STATE_WORDS: Record<string, string> = {
+  pending: "waiting for a decision", "awaiting-employee": "waiting for the employee", "auto-approved": "approved automatically",
+  approved: "approved", rejected: "rejected",
+};
+
+function assertSubmitted(trip: Trip) {
+  if (!claimSubmitted(trip)) {
+    throw new QueueError("The employee has not submitted this claim yet; finance can act on it once it is submitted.", 409, "claim_not_submitted");
+  }
+}
 
 function claimContext(trip: Trip): RuleContext {
   const source = trip.sourceTripId ? db.state.trips.find((candidate) => candidate.id === trip.sourceTripId) : undefined;
@@ -158,9 +193,10 @@ function ensureReview(receipt: Receipt): ReceiptReview {
  */
 export function decideReceipt(receipt: Receipt, action: "approve" | "reject", by: string, opts: { note?: string; override?: boolean } = {}) {
   const trip = tripOf(receipt);
+  assertSubmitted(trip);
   const review = ensureReview(receipt);
   if (!opts.override && !OPEN_STATES.has(review.state)) {
-    throw new QueueError(`This receipt is not waiting for a decision (it is ${review.state}).`, 409, "not_open");
+    throw new QueueError(`This receipt is not waiting for a decision (it is ${STATE_WORDS[review.state] ?? "already decided"}).`, 409, "not_open");
   }
   const vatBlocked = review.hits.some((hit) => hit.ruleId === "tax-invoice");
   receipt.status = "matched";
@@ -181,8 +217,9 @@ export function decideReceipt(receipt: Receipt, action: "approve" | "reject", by
 /** Finance asks the employee for more. Must run inside db.tx. */
 export function requestInfo(receipt: Receipt, message: string, by: string) {
   const trip = tripOf(receipt);
+  assertSubmitted(trip);
   const review = ensureReview(receipt);
-  if (review.state !== "pending") throw new QueueError(`Only a pending receipt can be sent to the employee (it is ${review.state}).`, 409, "not_pending");
+  if (review.state !== "pending") throw new QueueError(`Only a receipt waiting for a decision can be sent back to the employee (it is ${STATE_WORDS[review.state] ?? "already decided"}).`, 409, "not_pending");
   review.state = "awaiting-employee";
   review.infoRequest = { message, requestedBy: by, at: now() };
   review.history.push({ action: "request-info", by, note: message, at: now() });
@@ -196,19 +233,30 @@ export function requestInfo(receipt: Receipt, message: string, by: string) {
 
 export interface EmployeeResponse {
   message: string;
+  /** A document the employee attaches with the answer (stored already; lib/expenses/storage.ts). */
+  file?: Omit<import("./types").ReceiptFileMeta, "uploadedAt" | "uploadedBy">;
   receiptAttached?: boolean;
   description?: string;
   invoice?: Pick<InvoiceDetails, "kind" | "supplierVatNumber" | "invoiceNumber" | "recipientName" | "recipientVatNumber">;
 }
 
-/** The employee answers; the item returns to pending with the rules evaluated again. Must run inside db.tx. */
-export function respondToRequest(receipt: Receipt, input: EmployeeResponse, by: string) {
+/**
+ * The employee answers; the item returns to pending with the rules evaluated
+ * again. Must run inside db.tx. Returns the storage key of a document the
+ * answer replaced (delete it after commit).
+ */
+export function respondToRequest(receipt: Receipt, input: EmployeeResponse, by: string): { replacedKey: string | null } {
   const trip = tripOf(receipt);
   const review = ensureReview(receipt);
   if (review.state !== "awaiting-employee" || !review.infoRequest) {
     throw new QueueError("This receipt is not waiting for the employee.", 409, "not_awaiting_employee");
   }
-  if (input.receiptAttached !== undefined) receipt.receiptAttached = input.receiptAttached;
+  let replacedKey: string | null = null;
+  if (input.file) {
+    replacedKey = receipt.file?.key ?? null;
+    receipt.file = { ...input.file, uploadedAt: now(), uploadedBy: by };
+    receipt.receiptAttached = true;
+  } else if (input.receiptAttached !== undefined) receipt.receiptAttached = input.receiptAttached;
   if (input.description !== undefined) receipt.description = input.description;
   if (input.invoice) receipt.invoice = { ...(receipt.invoice ?? {}), ...input.invoice, sample: false };
   review.infoRequest.response = { message: input.message, by, at: now() };
@@ -225,8 +273,12 @@ export function respondToRequest(receipt: Receipt, input: EmployeeResponse, by: 
   trip.updatedAt = now();
   appendAudit({
     orgId: trip.orgId, actorId: by, actorKind: "human", action: "expense:review:employee-response", subjectKind: "receipt", subjectId: receipt.id,
-    payload: { tripId: trip.id, supplied: Object.keys(input).filter((key) => key !== "message"), stillMatching: hits.map((hit) => hit.ruleId) },
+    payload: {
+      tripId: trip.id, supplied: Object.keys(input).filter((key) => key !== "message"), stillMatching: hits.map((hit) => hit.ruleId),
+      ...(input.file ? { file: { sha256: input.file.sha256, size: input.file.size, contentType: input.file.contentType } } : {}),
+    },
   });
+  return { replacedKey };
 }
 
 /**
@@ -327,11 +379,14 @@ function nameOf(orgId: string | undefined, userId: string | null | undefined): s
 const OPENING_ACTIONS = /^(screened:pending|request-info|employee-response|edited|rechecked:)/;
 
 /** When the item entered its current open state (pending or awaiting the employee). */
-function openedAt(receipt: Receipt): string | null {
+function openedAt(receipt: Receipt, submittedAt: string | null): string | null {
   const review = receipt.review;
   if (!review || !OPEN_STATES.has(review.state)) return null;
   const entry = [...review.history].reverse().find((item) => OPENING_ACTIONS.test(item.action));
-  return entry?.at ?? review.history[0]?.at ?? null;
+  const opened = entry?.at ?? review.history[0]?.at ?? null;
+  // Finance's clock starts when the claim reaches it, not when the receipt was typed in.
+  if (opened && submittedAt && Date.parse(submittedAt) > Date.parse(opened)) return submittedAt;
+  return opened;
 }
 
 /**
@@ -344,7 +399,9 @@ export function queueItem(receipt: Receipt, at: Date = new Date()) {
   const trip = db.state.trips.find((candidate) => candidate.id === receipt.tripId);
   const orgId = trip?.orgId;
   const review = receipt.review;
-  const opened = openedAt(receipt);
+  const submitted = claimSubmitted(trip);
+  const submittedAt = claimSubmittedAt(trip);
+  const opened = submitted ? openedAt(receipt, submittedAt) : null;
   const infoRequest = review?.infoRequest
     ? {
       ...review.infoRequest,
@@ -357,10 +414,15 @@ export function queueItem(receipt: Receipt, at: Date = new Date()) {
     tripId: receipt.tripId,
     ownerId: trip?.ownerId ?? null,
     ownerName: nameOf(orgId, trip?.ownerId),
+    claimSubmitted: submitted,
+    claimSubmittedAt: submittedAt,
     vendor: receipt.vendor,
     amountZar: receipt.amountZar,
     vatZar: receipt.vatZar,
     currency: receipt.currency ?? "ZAR",
+    amountOriginal: receipt.amountOriginal ?? null,
+    /** Foreign currency: where the rand amount came from (reference table or typed), with the rate and its date. */
+    fx: receipt.fx ?? null,
     date: receipt.date,
     category: receipt.category,
     source: receipt.source ?? null,
@@ -373,6 +435,8 @@ export function queueItem(receipt: Receipt, at: Date = new Date()) {
     state: stateOf(receipt),
     suggestedAction: review?.suggestedAction ?? null,
     hits: review?.hits ?? [],
+    /** While open: what to ask the employee, following the rules that matched (lib/expenses/employee-ask.ts). */
+    employeeAsk: review && OPEN_STATES.has(review.state) ? employeeAsk(review.hits) : null,
     basis: review?.basis ?? null,
     infoRequest,
     decision: review?.decision ? { ...review.decision, byName: nameOf(orgId, review.decision.by) } : null,
@@ -385,9 +449,15 @@ function workingDayOf(orgId: string | undefined) {
   return sla ? { startHour: sla.dayStartHour, endHour: sla.dayEndHour } : DEFAULT_WORKING_DAY;
 }
 
+/** Finance's queue: receipts of submitted claims only (D4); drafts are left out of every group and count. */
 export function groupQueue(receipts: Receipt[], at: Date = new Date()) {
   const groups: Record<QueueGroup, ReturnType<typeof queueItem>[]> = { pending: [], awaitingEmployee: [], autoApproved: [], handled: [] };
-  for (const receipt of receipts) groups[GROUP_OF[stateOf(receipt)]].push(queueItem(receipt, at));
+  const submitted = new Map<string, boolean>();
+  for (const receipt of receipts) {
+    if (!submitted.has(receipt.tripId)) submitted.set(receipt.tripId, receiptSubmitted(receipt));
+    if (!submitted.get(receipt.tripId)) continue;
+    groups[GROUP_OF[stateOf(receipt)]].push(queueItem(receipt, at));
+  }
   return {
     groups,
     counts: { pending: groups.pending.length, awaitingEmployee: groups.awaitingEmployee.length, autoApproved: groups.autoApproved.length, handled: groups.handled.length },

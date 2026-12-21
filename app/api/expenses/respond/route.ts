@@ -2,14 +2,21 @@
  * POST /api/expenses/respond
  *   { receiptId, message, receiptAttached?, description?,
  *     invoice?: { kind?, supplierVatNumber?, invoiceNumber?, recipientName?, recipientVatNumber? } }
+ *   or multipart/form-data: "data" = that JSON, "file" = PDF / JPEG / PNG (≤ 5 MB)
  * The claim's owner (or their delegate) answers finance's request; the item
- * goes back to pending with the rules evaluated again.
+ * goes back to pending with the rules evaluated again. A file attaches the
+ * receipt document (replacing an earlier one), which is how the employee
+ * answers "please attach the receipt" after the claim was submitted. What to
+ * ask is in the item's employeeAsk (lib/expenses/employee-ask.ts).
  */
 import { ensureBooted } from "@/lib/server/bootstrap";
-import { actorIdFor, canViewReceipt, forbidden, requireActor } from "@/lib/auth/access";
+import { actorIdFor, forbidden, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
-import { canRespondToClaim } from "@/lib/expenses/access";
+import { canRespondToClaim, canSeeReceipt } from "@/lib/expenses/access";
 import { QueueError, queueItem, respondToRequest, type EmployeeResponse } from "@/lib/expenses/queue";
+import { checkFile, EntryError } from "@/lib/expenses/entry";
+import { entryErrorResponse, readEntryRequest } from "@/lib/expenses/http";
+import { receiptFileStore } from "@/lib/expenses/storage";
 
 export const runtime = "nodejs";
 
@@ -22,8 +29,13 @@ export async function POST(req: Request) {
   ensureBooted();
   const ctx = requireActor(req);
   if (ctx instanceof Response) return ctx;
-  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Request body must be a JSON object." }, 400);
+  let body: Record<string, unknown>;
+  let file: File | null;
+  try {
+    ({ body, file } = await readEntryRequest(req));
+  } catch (error) {
+    return entryErrorResponse(error) ?? json({ error: "Request body must be a JSON object." }, 400);
+  }
   const extra = Object.keys(body).find((key) => !["receiptId", "message", "receiptAttached", "description", "invoice", "actorId"].includes(key));
   if (extra) return json({ error: `Unknown field: ${extra}.`, field: extra }, 400);
   if (typeof body.receiptId !== "string" || !body.receiptId) return json({ error: "receiptId required.", field: "receiptId" }, 400);
@@ -44,21 +56,30 @@ export async function POST(req: Request) {
   }
 
   const receipt = db.state.receipts.find((candidate) => candidate.id === body.receiptId);
-  if (!receipt || (ctx.required && !canViewReceipt(ctx.user, receipt))) return json({ error: "receipt not found" }, 404);
+  if (!receipt || (ctx.required && !canSeeReceipt(ctx.user, receipt))) return json({ error: "receipt not found" }, 404);
   const trip = db.state.trips.find((candidate) => candidate.id === receipt.tripId);
   if (!trip) return json({ error: "receipt not found" }, 404);
   if (ctx.required && !canRespondToClaim(ctx.user, trip)) return forbidden("Only the claim's owner can answer this request.");
   const actorId = actorIdFor(ctx, body.actorId) ?? trip.ownerId;
+  if (file && body.receiptAttached === false) return json({ error: "Send a file or receiptAttached: false, not both.", field: "receiptAttached" }, 400);
 
+  let key: string | null = null;
   try {
-    await db.tx(() => respondToRequest(receipt, {
+    const checked = file ? await checkFile(file) : null;
+    if (checked) key = await receiptFileStore().put(checked.bytes);
+    const { replacedKey } = await db.tx(() => respondToRequest(receipt, {
       message: String(body.message).trim(),
       ...(body.receiptAttached !== undefined ? { receiptAttached: body.receiptAttached as boolean } : {}),
       ...(body.description !== undefined ? { description: String(body.description).trim() } : {}),
       ...(invoice ? { invoice } : {}),
+      ...(checked && key ? { file: { key, name: checked.name, contentType: checked.contentType, size: checked.size, sha256: checked.sha256 } } : {}),
     }, actorId));
+    key = null;
+    if (replacedKey) await receiptFileStore().delete(replacedKey).catch(() => undefined);
   } catch (error) {
+    if (key) await receiptFileStore().delete(key).catch(() => undefined);
     if (error instanceof QueueError) return json({ error: error.message, code: error.code }, error.status);
+    if (error instanceof EntryError) return entryErrorResponse(error)!;
     throw error;
   }
   return json({ item: queueItem(receipt) });

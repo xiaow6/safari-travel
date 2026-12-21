@@ -411,7 +411,7 @@ describe("people", () => {
     assert.equal(first.body.total, store.db.state.users.filter((user) => user.orgId === ORG).length);
     const second = await api.list("?page=2&pageSize=10", admin);
     assert.equal(new Set([...first.body.users, ...second.body.users].map((user: { id: string }) => user.id)).size, 20);
-    assert.deepEqual(Object.keys(first.body.users[0]).sort(), ["costCentreId", "deactivatedAt", "department", "email", "firstName", "hasPassword", "id", "lastName", "managerId", "pendingInvite", "role", "status", "tier"]);
+    assert.deepEqual(Object.keys(first.body.users[0]).sort(), ["baseCity", "baseCityName", "costCentreId", "deactivatedAt", "department", "effectiveBaseCity", "effectiveBaseCitySource", "email", "firstName", "hasPassword", "id", "lastName", "managerId", "pendingInvite", "role", "status", "tier"]);
 
     const byName = await api.list("?q=lerato%20tshabalala", admin);
     assert.ok(byName.body.users.some((user: { id: string }) => user.id === "USR-tshabalala"));

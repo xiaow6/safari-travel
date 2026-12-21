@@ -18,6 +18,7 @@ let startRoute: typeof import("../app/api/trips/start/route");
 let advanceRoute: typeof import("../app/api/trips/[id]/advance/route");
 let expensesRoute: typeof import("../app/api/expenses/route");
 let reviewRoute: typeof import("../app/api/expenses/review/route");
+let queue: typeof import("../lib/expenses/queue");
 let respondRoute: typeof import("../app/api/expenses/respond/route");
 let resolveRoute: typeof import("../app/api/expenses/resolve/route");
 let rulesRoute: typeof import("../app/api/admin/expense-rules/route");
@@ -48,6 +49,7 @@ before(async () => {
   advanceRoute = await import("../app/api/trips/[id]/advance/route");
   expensesRoute = await import("../app/api/expenses/route");
   reviewRoute = await import("../app/api/expenses/review/route");
+  queue = await import("../lib/expenses/queue");
   respondRoute = await import("../app/api/expenses/respond/route");
   resolveRoute = await import("../app/api/expenses/resolve/route");
   rulesRoute = await import("../app/api/admin/expense-rules/route");
@@ -112,7 +114,16 @@ async function as(userId: string): Promise<string> {
 
 const params = (id: string) => ({ params: Promise.resolve({ id }) });
 
-async function startExpenseClaim(): Promise<Trip> {
+/** The fixture claim, submitted by its owner (D4: only then does finance see it) unless `submit: false`. */
+async function startExpenseClaim(opts: { submit?: boolean } = {}): Promise<Trip> {
+  const trip = await createExpenseClaim();
+  if (opts.submit === false) return trip;
+  const submitted = await advance(trip, "review-flags", "USR-sipho");
+  assert.equal(submitted.status, 200, JSON.stringify(submitted.body));
+  return trip;
+}
+
+async function createExpenseClaim(): Promise<Trip> {
   const fixture = scenarios.find((scenario) => scenario.id === "06")!;
   // Sample receipts cannot be generated under required sign-in (that would be
   // a way to fabricate a claim), so the fixture claim is created the way the
@@ -235,7 +246,6 @@ describe("expense exception queue", () => {
 
   it("the resolve stage cannot continue while items are pending or awaiting the employee", async () => {
     const trip = await startExpenseClaim();
-    assert.equal((await advance(trip, "review-flags", "USR-finance")).status, 200);
     let blocked = await advance(trip, "flag-business", "USR-finance");
     assert.equal(blocked.status, 409, JSON.stringify(blocked.body));
     assert.match(blocked.body.error, /2 receipts still need a decision and 0 are waiting for the employee/);
@@ -251,6 +261,41 @@ describe("expense exception queue", () => {
     const done = await advance(trip, "flag-business", "USR-finance");
     assert.equal(done.status, 200, JSON.stringify(done.body));
     assert.equal(currentTrip(trip).stage, "vat-batch");
+  });
+});
+
+describe("a claim reaches finance when it is submitted (D4)", () => {
+  it("a draft is in no finance list or count and cannot be decided; once submitted it is, with its age from submission", async () => {
+    const trip = await startExpenseClaim({ submit: false });
+    const spar = receiptOf(trip, "Spar groceries (snacks)");
+    const financeView = await api.queue("USR-finance");
+    assert.equal(financeView.body.receipts.some((r: any) => r.tripId === trip.id), false, "no draft receipt in finance's list");
+    assert.deepEqual(financeView.body.queue.counts, { pending: 0, awaitingEmployee: 0, autoApproved: 0, handled: 0 });
+    assert.equal((await api.queue(ADMIN)).body.receipts.some((r: any) => r.tripId === trip.id), false, "nor the administrator's");
+    assert.equal((await api.review("USR-finance", { receiptId: spar.id, action: "reject" })).status, 404, "a draft receipt looks absent to finance");
+    assert.equal((await api.resolve(ADMIN, { receiptId: spar.id, decision: "personal" })).status, 404);
+    // The owner still sees and edits their draft; the queue (finance's view) stays empty for them too.
+    const own = await api.queue("USR-sipho", trip.id);
+    assert.equal(own.body.receipts.length, 13);
+    assert.equal(own.body.queue.counts.pending, 0);
+
+    const submittedAt = Date.now();
+    assert.equal((await advance(trip, "review-flags", "USR-sipho")).status, 200);
+    const after = (await api.queue("USR-finance", trip.id)).body;
+    assert.equal(after.receipts.length, 13);
+    assert.equal(after.queue.counts.pending, 3);
+    const item = after.queue.groups.pending.find((entry: any) => entry.vendor === "Spar groceries (snacks)");
+    assert.equal(item.claimSubmitted, true);
+    assert.ok(Date.parse(item.claimSubmittedAt) >= submittedAt - 1000);
+    assert.ok(Date.parse(item.openedAt) >= Date.parse(item.claimSubmittedAt), "finance's clock starts at submission");
+    assert.equal((await api.review("USR-finance", { receiptId: spar.id, action: "reject" })).status, 200);
+  });
+
+  it("queue rules refuse a decision on a draft even when called directly", async () => {
+    const trip = await startExpenseClaim({ submit: false });
+    const spar = receiptOf(trip, "Spar groceries (snacks)");
+    await assert.rejects(store.db.tx(() => queue.decideReceipt(spar, "reject", "USR-finance")), (error: any) => error.code === "claim_not_submitted" && error.status === 409);
+    await assert.rejects(store.db.tx(() => queue.requestInfo(spar, "What was this?", "USR-finance")), (error: any) => error.code === "claim_not_submitted");
   });
 });
 
@@ -278,7 +323,7 @@ describe("expense queue permissions", () => {
   });
 
   it("the owner cannot clear their own exceptions through the legacy resolve route or the stage choice", async () => {
-    const trip = await startExpenseClaim();
+    const trip = await startExpenseClaim({ submit: false });
     const coffee = receiptOf(trip, "Truth Coffee");
     assert.equal((await api.resolve("USR-sipho", { receiptId: coffee.id, decision: "business" })).status, 403);
     assert.equal((await advance(trip, "review-flags", "USR-sipho")).status, 200, "the owner may still open the review step");

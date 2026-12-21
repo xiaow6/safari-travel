@@ -2,7 +2,7 @@
  * GET  /api/admin/users?q=&page=1&pageSize=25&status=active|deactivated|all
  *      People of the administrator's organisation, searched by name or email.
  * POST /api/admin/users  { email, firstName, lastName, role, department,
- *      costCentreId, tier?, managerId? }  Creates a person without a password;
+ *      costCentreId, tier?, managerId?, baseCity? }  Creates a person without a password;
  *      issue a setup link with POST /api/admin/users/{id}/invite.
  * Administrators only, SAFIRI_AUTH_MODE=required only.
  */
@@ -10,9 +10,10 @@ import { ensureBooted } from "@/lib/server/bootstrap";
 import { db, newId } from "@/lib/db/store";
 import type { User } from "@/lib/db/schema";
 import {
-  adminUserView, auditAdmin, badRequest, checkCostCentre, checkEmail, checkManager, checkRole, checkText, checkTier,
+  auditAdmin, badRequest, checkCostCentre, checkEmail, checkManager, checkRole, checkText, checkTier,
   conflict, json, readObject, requireAdmin, unknownKey,
 } from "@/lib/auth/admin";
+import { adminUserRow as adminUserView, checkBaseCity } from "@/lib/org/identity";
 
 export const runtime = "nodejs";
 
@@ -54,7 +55,7 @@ export async function GET(req: Request) {
   });
 }
 
-const CREATE_KEYS = ["email", "firstName", "lastName", "role", "tier", "department", "costCentreId", "managerId"] as const;
+const CREATE_KEYS = ["email", "firstName", "lastName", "role", "tier", "department", "costCentreId", "managerId", "baseCity"] as const;
 
 export async function POST(req: Request) {
   ensureBooted();
@@ -82,6 +83,8 @@ export async function POST(req: Request) {
     if ("error" in costCentre) return badRequest(costCentre.error, "costCentreId");
     const manager = body.managerId === undefined ? { value: null } : checkManager(admin.orgId, null, body.managerId);
     if ("error" in manager) return badRequest(manager.error, "managerId");
+    const baseCity = checkBaseCity(body.baseCity);
+    if ("error" in baseCity) return badRequest(baseCity.error, "baseCity");
     // Sign-in is by email across the service, so addresses are unique everywhere.
     if (db.state.users.some((user) => user.email.toLowerCase() === email.value)) {
       return conflict("A user with this email already exists.", "email_taken");
@@ -98,11 +101,12 @@ export async function POST(req: Request) {
       department: department.value,
       costCentreId: costCentre.value,
       ...(manager.value ? { managerId: manager.value } : {}),
+      ...(baseCity.value ? { baseCity: baseCity.value } : {}),
     };
     db.state.users.push(user);
     auditAdmin(admin, "admin:user:create", "user", user.id, {
       email: user.email, role: user.role, tier: user.tier, department: user.department,
-      costCentreId: user.costCentreId, managerId: user.managerId ?? null,
+      costCentreId: user.costCentreId, managerId: user.managerId ?? null, baseCity: user.baseCity ?? null,
     });
     return json({ user: adminUserView(user) }, 201);
   });

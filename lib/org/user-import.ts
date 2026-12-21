@@ -3,7 +3,9 @@
  *
  * Columns, in any order, header names matched without case, spaces or
  * punctuation: email, first name, last name, role, department, cost centre
- * (id or code), manager email (empty: no manager). One row per person; a row
+ * (id or code), manager email (empty: no manager), and optionally base city
+ * (IATA city code or a city name Safiri knows; empty: none; without the
+ * column base cities stay as they are). One row per person; a row
  * describes the person as they should be, so an export edited and imported
  * again round-trips.
  *
@@ -20,13 +22,14 @@
 import { appendAudit, db, newId } from "../db/store";
 import type { User } from "../db/schema";
 import { ROLES } from "../auth/admin";
+import { checkBaseCity } from "./identity";
 
 export const MAX_IMPORT_BYTES = 512 * 1024;
 export const MAX_IMPORT_ROWS = 2000;
 const MAX_TEXT = 100;
 
-export const CSV_COLUMNS = ["email", "first name", "last name", "role", "department", "cost centre", "manager email"] as const;
-type Column = "email" | "firstName" | "lastName" | "role" | "department" | "costCentre" | "managerEmail";
+export const CSV_COLUMNS = ["email", "first name", "last name", "role", "department", "cost centre", "manager email", "base city"] as const;
+type Column = "email" | "firstName" | "lastName" | "role" | "department" | "costCentre" | "managerEmail" | "baseCity";
 const HEADER_ALIASES: Record<string, Column> = {
   email: "email", emailaddress: "email",
   firstname: "firstName", givenname: "firstName",
@@ -35,6 +38,7 @@ const HEADER_ALIASES: Record<string, Column> = {
   department: "department",
   costcentre: "costCentre", costcenter: "costCentre", costcentreid: "costCentre", costcentrecode: "costCentre", costcenterid: "costCentre",
   manageremail: "managerEmail", manager: "managerEmail",
+  basecity: "baseCity", homecity: "baseCity", base: "baseCity", basecitycode: "baseCity",
 };
 const REQUIRED: Column[] = ["email", "firstName", "lastName", "role", "department", "costCentre", "managerEmail"];
 
@@ -116,7 +120,10 @@ export interface PlannedRow {
 }
 interface Parsed {
   line: number; email: string; firstName: string; lastName: string; role: User["role"]; department: string;
-  costCentreId: string; managerEmail: string | null; existing?: User;
+  costCentreId: string; managerEmail: string | null;
+  /** Undefined when the file has no base city column (left as it is). */
+  baseCity?: string | null;
+  existing?: User;
 }
 
 // eslint-disable-next-line no-control-regex
@@ -167,6 +174,12 @@ export function planImport(orgId: string, text: string): { rows: PlannedRow[]; p
     const managerRaw = value("managerEmail").toLowerCase();
     if (managerRaw && !EMAIL.test(managerRaw)) errors.push({ field: "managerEmail", reason: "is not a valid address." });
     if (managerRaw && managerRaw === email) errors.push({ field: "managerEmail", reason: "cannot be the person themself." });
+    let baseCity: string | null | undefined;
+    if (columns.includes("baseCity")) {
+      const city = checkBaseCity(value("baseCity"));
+      if ("error" in city) errors.push({ field: "baseCity", reason: "is not a city Safiri knows; use a city code such as JNB or CPT." });
+      else baseCity = city.value;
+    }
 
     let existing: User | undefined;
     if (email) {
@@ -179,7 +192,7 @@ export function planImport(orgId: string, text: string): { rows: PlannedRow[]; p
     }
     rows.push({ line, email, action: errors.length ? "error" : existing ? "update" : "create", userId: existing?.id ?? null, ...(errors.length ? { errors } : {}) });
     if (!errors.length) {
-      parsed.set(line, { line, email, firstName, lastName, role: role!, department, costCentreId: centre!.id, managerEmail: managerRaw || null, existing });
+      parsed.set(line, { line, email, firstName, lastName, role: role!, department, costCentreId: centre!.id, managerEmail: managerRaw || null, ...(baseCity !== undefined ? { baseCity } : {}), existing });
     }
   }
 
@@ -248,6 +261,7 @@ export function planImport(orgId: string, text: string): { rows: PlannedRow[]; p
     compare("department", before.department, item.department);
     compare("costCentreId", before.costCentreId, item.costCentreId);
     compare("managerEmail", emailOf(before.managerId), item.managerEmail);
+    if (item.baseCity !== undefined) compare("baseCity", before.baseCity ?? null, item.baseCity);
     row.action = Object.keys(changes).length ? "update" : "unchanged";
     if (row.action === "update") row.changes = changes;
     if (before.deactivatedAt) (row.notes ??= []).push("This person is deactivated and stays deactivated.");
@@ -277,6 +291,7 @@ export function applyImport(admin: User, text: string): { rows: PlannedRow[] } {
     const user: User = {
       id: newId("USR"), orgId: admin.orgId, email: item.email, firstName: item.firstName, lastName: item.lastName,
       role: item.role, tier: 1, department: item.department, costCentreId: item.costCentreId,
+      ...(item.baseCity ? { baseCity: item.baseCity } : {}),
     };
     db.state.users.push(user);
     created.set(item.email, user);
@@ -295,7 +310,7 @@ export function applyImport(admin: User, text: string): { rows: PlannedRow[] } {
       if (managerId) user.managerId = managerId;
       appendAudit({
         orgId: admin.orgId, actorId: admin.id, actorKind: "human", action: "admin:user:create", subjectKind: "user", subjectId: user.id,
-        payload: { email: user.email, role: user.role, tier: user.tier, department: user.department, costCentreId: user.costCentreId, managerId: user.managerId ?? null, source: "import", line: row.line },
+        payload: { email: user.email, role: user.role, tier: user.tier, department: user.department, costCentreId: user.costCentreId, managerId: user.managerId ?? null, baseCity: user.baseCity ?? null, source: "import", line: row.line },
       });
       continue;
     }
@@ -307,6 +322,7 @@ export function applyImport(admin: User, text: string): { rows: PlannedRow[] } {
     user.department = item.department;
     user.costCentreId = item.costCentreId;
     if (managerId) user.managerId = managerId; else delete user.managerId;
+    if (item.baseCity !== undefined) { if (item.baseCity) user.baseCity = item.baseCity; else delete user.baseCity; }
     appendAudit({
       orgId: admin.orgId, actorId: admin.id, actorKind: "human", action: "admin:user:update", subjectKind: "user", subjectId: user.id,
       payload: { changes: row.changes, source: "import", line: row.line },
@@ -327,7 +343,7 @@ export function exportUsersCsv(orgId: string, includeDeactivated = true): string
   const emailOf = (id?: string) => (id ? db.state.users.find((user) => user.id === id)?.email ?? "" : "");
   const lines = [CSV_COLUMNS.join(",")];
   for (const user of users) {
-    lines.push([user.email, user.firstName, user.lastName, user.role, user.department, centreCode(user.costCentreId), emailOf(user.managerId)].map(csvField).join(","));
+    lines.push([user.email, user.firstName, user.lastName, user.role, user.department, centreCode(user.costCentreId), emailOf(user.managerId), user.baseCity ?? ""].map(csvField).join(","));
   }
   return `${lines.join("\r\n")}\r\n`;
 }

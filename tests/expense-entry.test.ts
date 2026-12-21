@@ -309,13 +309,15 @@ describe("adding receipts", () => {
     assert.deepEqual(await storedFiles(), [], "no document is left behind by a refused request");
   });
 
-  it("finance and administrators of the organisation may add; the claim must be open", async () => {
+  it("finance and administrators of the organisation may add once the claim is submitted; the claim must be open", async () => {
     const trip = await openClaim();
+    // D4: a draft is the owner's; finance and administrators cannot add to it.
+    for (const userId of ["USR-finance", ADMIN]) assert.ok([403, 404].includes((await api.add(userId, taxi(trip.id))).status), userId);
+    // Submitted (resolve stage): still open for additions, now by finance and administrators too.
+    assert.equal((await read(await advanceRoute.POST(request({ opKey: "review-flags", expectedStage: "match" }, { cookie: await as("USR-sipho") }), params(trip.id)))).status, 200);
+    assert.equal(currentTrip(trip.id).stage, "resolve");
     assert.equal((await api.add("USR-finance", taxi(trip.id))).status, 201);
     assert.equal((await api.add(ADMIN, taxi(trip.id, { vendor: "Bolt · office → hotel" }))).status, 201);
-    // Resolve stage: still open for additions.
-    assert.equal((await read(await advanceRoute.POST(request({ opKey: "review-flags", expectedStage: "match" }, { cookie: await as("USR-finance") }), params(trip.id)))).status, 200);
-    assert.equal(currentTrip(trip.id).stage, "resolve");
     assert.equal((await api.add("USR-sipho", taxi(trip.id, { vendor: "Late taxi" }))).status, 201);
     // Past review: closed.
     currentTrip(trip.id).stage = "vat-batch";
@@ -383,22 +385,35 @@ describe("editing and removing receipts", () => {
     assert.equal(store.verifyAuditChain(), -1);
   });
 
-  it("changes stop once the claim leaves match, or once finance has decided the receipt", async () => {
+  it("the owner edits freely until submitting; finance decides only after; changes stop at submission", async () => {
     const trip = await openClaim();
     const added = await api.add("USR-sipho", taxi(trip.id));
     const id = added.body.receipt.id;
-    assert.equal((await read(await reviewRoute.POST(request({ receiptId: id, action: "approve" }, { cookie: await as("USR-finance") })))).status, 200);
-    const decided = await api.patch("USR-sipho", id, { amount: 140, vatZar: 0 });
-    assert.equal(decided.status, 409);
-    assert.equal(decided.body.code, "already_decided");
-    assert.equal((await api.remove("USR-sipho", id)).body.code, "already_decided");
+    const review = async (userId: string) => read(await reviewRoute.POST(request({ receiptId: id, action: "approve" }, { cookie: await as(userId) })));
+    // Draft: finance cannot see, let alone decide, the receipt; the owner may still change it.
+    assert.equal((await review("USR-finance")).status, 404);
+    assert.equal((await api.patch("USR-sipho", id, { amount: 140, vatZar: 0 })).status, 200);
 
-    const other = (await api.add("USR-sipho", taxi(trip.id, { vendor: "Bolt · office → hotel" }))).body.receipt.id;
-    currentTrip(trip.id).stage = "resolve";
-    for (const result of [await api.patch("USR-sipho", other, { amount: 140, vatZar: 0 }), await api.remove("USR-sipho", other)]) {
+    assert.equal((await read(await advanceRoute.POST(request({ opKey: "review-flags", expectedStage: "match" }, { cookie: await as("USR-sipho") }), params(trip.id)))).status, 200);
+    for (const result of [await api.patch("USR-sipho", id, { amount: 130, vatZar: 0 }), await api.remove("USR-sipho", id)]) {
       assert.equal(result.status, 409);
       assert.equal(result.body.code, "claim_closed");
     }
+    assert.equal((await review("USR-finance")).status, 200);
+    assert.equal((await api.patch("USR-sipho", id, { amount: 120, vatZar: 0 })).body.code, "claim_closed");
+  });
+
+  it("a receipt finance decided cannot be changed even if its claim is back in match (records from before submission existed)", async () => {
+    const trip = await openClaim();
+    const id = (await api.add("USR-sipho", taxi(trip.id))).body.receipt.id;
+    currentTrip(trip.id).stage = "resolve";
+    assert.equal((await read(await reviewRoute.POST(request({ receiptId: id, action: "approve" }, { cookie: await as("USR-finance") })))).status, 200);
+    currentTrip(trip.id).stage = "match";
+    const decided = await api.patch("USR-sipho", id, { amount: 140, vatZar: 0 });
+    assert.equal(decided.status, 409);
+    assert.equal(decided.body.code, "already_decided");
+    assert.doesNotMatch(decided.body.error, /\(approved\)|\(rejected\)/, "no internal state value in the message");
+    assert.equal((await api.remove("USR-sipho", id)).body.code, "already_decided");
   });
 });
 
@@ -408,7 +423,14 @@ describe("receipt access", () => {
     currentTrip(trip.id).travellerIds.push(FELLOW);
     const added = await api.addWithFile("USR-sipho", taxi(trip.id), new File([PNG], "r.png", { type: "image/png" }));
     assert.equal(added.status, 201);
-    return { trip, id: added.body.receipt.id as string };
+    const id = added.body.receipt.id as string;
+    // D4: before submission the receipt and its document are the owner's alone.
+    for (const userId of ["USR-finance", ADMIN]) {
+      assert.equal((await api.get(userId, id)).status, 404, `${userId} before submission`);
+      assert.equal((await api.file(userId, id)).status, 404, `${userId} file before submission`);
+    }
+    assert.equal((await read(await advanceRoute.POST(request({ opKey: "review-flags", expectedStage: "match" }, { cookie: await as("USR-sipho") }), params(trip.id)))).status, 200);
+    return { trip, id };
   }
 
   it("owner, finance and administrators of the organisation can read the receipt and its document", async () => {

@@ -6,9 +6,9 @@
  * claim. request-info moves it to "awaiting employee".
  */
 import { ensureBooted } from "@/lib/server/bootstrap";
-import { actorIdFor, canViewReceipt, forbidden, requireActor } from "@/lib/auth/access";
+import { actorIdFor, forbidden, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
-import { canDecideClaim } from "@/lib/expenses/access";
+import { canDecideClaim, canSeeReceipt } from "@/lib/expenses/access";
 import { decideReceipt, QueueError, queueItem, requestInfo } from "@/lib/expenses/queue";
 
 export const runtime = "nodejs";
@@ -33,7 +33,7 @@ export async function POST(req: Request) {
   if (body.note !== undefined && !text(body.note, 1000)) return json({ error: "note must be 1–1000 characters.", field: "note" }, 400);
 
   const receipt = db.state.receipts.find((candidate) => candidate.id === body.receiptId);
-  if (!receipt || (ctx.required && !canViewReceipt(ctx.user, receipt))) return json({ error: "receipt not found" }, 404);
+  if (!receipt || (ctx.required && !canSeeReceipt(ctx.user, receipt))) return json({ error: "receipt not found" }, 404);
   const trip = db.state.trips.find((candidate) => candidate.id === receipt.tripId);
   if (!trip) return json({ error: "receipt not found" }, 404);
   if (ctx.required && !canDecideClaim(ctx.user, trip)) return forbidden("Only finance can decide expense exceptions, and not on their own claim.");

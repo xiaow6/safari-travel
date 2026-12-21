@@ -10,10 +10,10 @@
  */
 import { refreshExpenseNarrative } from "@/lib/pipeline/runner";
 import { ensureBooted } from "@/lib/server/bootstrap";
-import { actorIdFor, canViewReceipt, forbidden, requireActor } from "@/lib/auth/access";
+import { actorIdFor, forbidden, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
 import type { Receipt, Trip } from "@/lib/db/schema";
-import { canEnterReceipts } from "@/lib/expenses/access";
+import { canEnterReceipts, canSeeReceipt } from "@/lib/expenses/access";
 import {
   assertReceiptEditable, checkFile, editReceipt, EntryError, publicReceipt, removeReceipt, unknownField, validateFields
 } from "@/lib/expenses/entry";
@@ -28,7 +28,7 @@ type Params = { params: Promise<{ id: string }> };
 
 function find(ctx: ActorContext, id: string): { receipt: Receipt; trip: Trip } | null {
   const receipt = db.state.receipts.find((candidate) => candidate.id === id);
-  if (!receipt || (ctx.required && !canViewReceipt(ctx.user, receipt))) return null;
+  if (!receipt || (ctx.required && !canSeeReceipt(ctx.user, receipt))) return null;
   const trip = db.state.trips.find((candidate) => candidate.id === receipt.tripId);
   return trip ? { receipt, trip } : null;
 }
@@ -77,7 +77,9 @@ export async function PATCH(req: Request, { params }: Params) {
     const merged = { ...currentFields(found.receipt), ...changes };
     // A rand amount follows a changed ZAR amount unless it is sent too.
     if (merged.currency === "ZAR" && !("amountZar" in changes)) delete merged.amountZar;
-    const fields = validateFields(merged);
+    // A rand amount taken from the reference rates is taken again for the new amount, currency or date.
+    if (merged.currency !== "ZAR" && !("amountZar" in changes) && (found.receipt.fx?.source === "table" || ("currency" in changes && (found.receipt.currency ?? "ZAR") === "ZAR"))) delete merged.amountZar;
+    const fields = validateFields(merged, found.trip.orgId);
     const checked = file ? await checkFile(file) : null;
     const actorId = actorIdFor(ctx, bodyActor) ?? found.trip.ownerId;
     if (checked) key = await receiptFileStore().put(checked.bytes);

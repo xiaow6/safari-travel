@@ -2,6 +2,11 @@
  * POST /api/expenses/receipts
  *   application/json: { tripId, vendor, date, amount, currency, amountZar?, category, vatZar?, invoice?, description? }
  *   multipart/form-data: "data" = that JSON, "file" = PDF / JPEG / PNG (≤ 5 MB), optional
+ * amountZar: for a foreign currency, the rand amount charged. Left out, it is
+ * taken from the organisation's reference rates (400 field amountZar when
+ * there is no rate for that currency within 7 days before the receipt date);
+ * the receipt then records fx { source: "table" | "typed", rate, rateDate,
+ * tableRate, tableRateDate }. GET /api/expenses/fx-rate gives the prefill.
  * Adds a manually entered receipt to an open expense claim (match or resolve
  * stage). The receipt is screened by the audit rules at once. No OCR: the
  * response says entry is manual.
@@ -34,7 +39,7 @@ export async function POST(req: Request) {
     if (!trip || (ctx.required && !canViewTrip(ctx.user, trip))) return json({ error: "claim not found" }, 404);
     if (ctx.required && !canEnterReceipts(ctx.user, trip)) return forbidden("Only the claim's owner, finance or an administrator can add receipts.");
     assertClaimOpenForAdd(trip);
-    const fields = validateFields(body);
+    const fields = validateFields(body, trip.orgId);
     const checked = file ? await checkFile(file) : null;
     const actorId = actorIdFor(ctx, body.actorId) ?? trip.ownerId;
     if (checked) key = await receiptFileStore().put(checked.bytes);

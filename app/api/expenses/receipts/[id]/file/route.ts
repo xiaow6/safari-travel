@@ -5,8 +5,9 @@
  * everyone else (and a receipt without a document) gets 404.
  */
 import { ensureBooted } from "@/lib/server/bootstrap";
-import { canViewReceipt, requireActor } from "@/lib/auth/access";
+import { requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
+import { canSeeReceipt } from "@/lib/expenses/access";
 import { receiptFileStore } from "@/lib/expenses/storage";
 
 export const runtime = "nodejs";
@@ -19,7 +20,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (ctx instanceof Response) return ctx;
   const { id } = await params;
   const receipt = db.state.receipts.find((candidate) => candidate.id === id);
-  if (!receipt || (ctx.required && !canViewReceipt(ctx.user, receipt)) || !receipt.file) return notFound();
+  if (!receipt || (ctx.required && !canSeeReceipt(ctx.user, receipt)) || !receipt.file) return notFound();
   const bytes = await receiptFileStore().get(receipt.file.key);
   if (!bytes) return notFound();
   const extension = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png" }[receipt.file.contentType];

@@ -9,8 +9,10 @@
  */
 import { createHash } from "node:crypto";
 import { appendAudit, db, newId } from "../db/store";
-import type { Receipt, Trip } from "../db/schema";
+import type { Receipt, ReceiptFx, Trip } from "../db/schema";
 import { getDemoNow, getRuntimeMode } from "../server/config";
+import { convert } from "./fx-rates";
+import { employeeAsk } from "./employee-ask";
 import { dropVatClaim, QueueError, recheckDuplicates, recheckRule, screenClaim, syncExpenseTotal } from "./queue";
 import type { AllowedContentType, InvoiceDetails, ReceiptFileMeta } from "./types";
 
@@ -48,6 +50,8 @@ export interface ReceiptFields {
   vatZar: number;
   invoice?: Pick<InvoiceDetails, "kind" | "supplierVatNumber" | "invoiceNumber" | "recipientName" | "recipientVatNumber">;
   description?: string;
+  /** Foreign currency: where amountZar came from. */
+  fx?: ReceiptFx;
 }
 
 export class EntryError extends Error {
@@ -83,8 +87,10 @@ export function unknownField(body: Record<string, unknown>, extra: string[]): st
 /**
  * Validate a complete receipt. For an edit, pass the stored values merged
  * with the changed ones. Throws EntryError(400) naming the field.
+ * A foreign-currency receipt without amountZar takes it from the
+ * organisation's reference rates (`orgId`); with it, the typed amount stays.
  */
-export function validateFields(raw: Record<string, unknown>): ReceiptFields {
+export function validateFields(raw: Record<string, unknown>, orgId?: string): ReceiptFields {
   const bad = (field: string, message: string): never => { throw new EntryError(message, 400, field); };
   if (!text(raw.vendor, 120)) bad("vendor", "vendor must be 1–120 characters.");
   if (!validDate(raw.date)) bad("date", "date must be a calendar date as YYYY-MM-DD.");
@@ -100,15 +106,23 @@ export function validateFields(raw: Record<string, unknown>): ReceiptFields {
   }
   const amount = raw.amount as number;
   let amountZar: number;
+  let fx: ReceiptFx | undefined;
   if (currency === "ZAR") {
-    if (raw.amountZar !== undefined && raw.amountZar !== null && raw.amountZar !== amount) bad("amountZar", "amountZar must equal amount for a ZAR receipt (or be left out).");
+    if (raw.amountZar !== undefined && raw.amountZar !== null && raw.amountZar !== amount) bad("amountZar", "The rand amount must equal the amount for a rand receipt (or be left out).");
     amountZar = amount;
   } else {
-    // No exchange-rate service: the person states the rand amount actually charged.
-    if (!money(raw.amountZar) || (raw.amountZar as number) <= 0 || (raw.amountZar as number) > MAX_AMOUNT) {
-      bad("amountZar", "amountZar (the rand amount charged) is required for a non-ZAR receipt: above 0, at most two decimals.");
+    // No exchange-rate service: the administrator's reference rates, or the rand amount the person typed.
+    const typed = raw.amountZar === undefined || raw.amountZar === null ? null : raw.amountZar;
+    if (typed !== null && (!money(typed) || (typed as number) <= 0 || (typed as number) > MAX_AMOUNT)) {
+      bad("amountZar", "The rand amount must be above 0, with at most two decimals.");
     }
-    amountZar = raw.amountZar as number;
+    const converted = orgId ? convert(orgId, currency, date, amount, typed as number | null) : (typed === null ? { missing: true as const } : null);
+    if (converted && "missing" in converted) {
+      bad("amountZar", `There is no reference rate for ${currency} on or shortly before ${date}. Type the rand amount that was charged.`);
+    }
+    if (converted && !("missing" in converted)) { amountZar = converted.amountZar; fx = converted.fx; }
+    else amountZar = typed as number;
+    if (amountZar! > MAX_AMOUNT) bad("amountZar", `The rand amount cannot be more than ${MAX_AMOUNT}.`);
   }
   if (!CATEGORIES.includes(raw.category as Receipt["category"])) bad("category", `category must be one of ${CATEGORIES.join(", ")}.`);
   let vatZar = 0;
@@ -135,8 +149,9 @@ export function validateFields(raw: Record<string, unknown>): ReceiptFields {
   }
   if (raw.description !== undefined && raw.description !== null && !text(raw.description, 500)) bad("description", "description must be 1–500 characters.");
   return {
-    vendor: (raw.vendor as string).trim(), date, amount, currency, amountZar, category: raw.category as Receipt["category"], vatZar,
+    vendor: (raw.vendor as string).trim(), date, amount, currency, amountZar: amountZar!, category: raw.category as Receipt["category"], vatZar,
     ...(invoice ? { invoice } : {}),
+    ...(fx ? { fx } : {}),
     ...(typeof raw.description === "string" ? { description: raw.description.trim() } : {}),
   };
 }
@@ -184,11 +199,11 @@ export function assertClaimOpenForAdd(trip: Trip) {
 
 export function assertReceiptEditable(trip: Trip, receipt: Receipt) {
   if (trip.pipeline !== "expense" || trip.stage !== "match" || trip.status === "cancelled") {
-    throw new EntryError("Receipts can only be changed or removed while the claim is in the match stage.", 409, undefined, "claim_closed");
+    throw new EntryError("This claim has been submitted or closed; its receipts can no longer be changed or removed.", 409, undefined, "claim_closed");
   }
   const state = receipt.review?.state;
   if (state === "approved" || state === "rejected") {
-    throw new EntryError(`Finance has already decided this receipt (${state}); it can no longer be changed.`, 409, undefined, "already_decided");
+    throw new EntryError(`Finance has already ${state === "approved" ? "approved" : "rejected"} this receipt; it can no longer be changed.`, 409, undefined, "already_decided");
   }
 }
 
@@ -199,13 +214,19 @@ const fileView = (file?: ReceiptFileMeta) => file
 /** Receipt as sent to clients: the storage key stays on the server. */
 export function publicReceipt(receipt: Receipt) {
   const { file, ...rest } = receipt;
-  return { ...rest, file: fileView(file), ...(file ? { fileUrl: `/api/expenses/receipts/${encodeURIComponent(receipt.id)}/file` } : {}) };
+  const open = receipt.review?.state === "pending" || receipt.review?.state === "awaiting-employee";
+  return {
+    ...rest, file: fileView(file), ...(file ? { fileUrl: `/api/expenses/receipts/${encodeURIComponent(receipt.id)}/file` } : {}),
+    /** While open: what the employee is asked, following the rules that matched (lib/expenses/employee-ask.ts). */
+    employeeAsk: open ? employeeAsk(receipt.review!.hits) : null,
+  };
 }
 
 export function auditSummary(receipt: Receipt) {
   return {
     tripId: receipt.tripId, vendor: receipt.vendor, date: receipt.date, amountZar: receipt.amountZar,
     currency: receipt.currency ?? "ZAR", category: receipt.category, vatZar: receipt.vatZar,
+    ...(receipt.fx ? { fx: { source: receipt.fx.source, rate: receipt.fx.rate, rateDate: receipt.fx.rateDate } } : {}),
     file: receipt.file ? { sha256: receipt.file.sha256, size: receipt.file.size, contentType: receipt.file.contentType } : null,
   };
 }
@@ -216,6 +237,8 @@ function apply(receipt: Receipt, fields: ReceiptFields) {
   receipt.amountOriginal = fields.amount;
   receipt.currency = fields.currency;
   receipt.amountZar = fields.amountZar;
+  if (fields.fx) receipt.fx = fields.fx;
+  else delete receipt.fx;
   receipt.category = fields.category;
   receipt.vatZar = fields.vatZar;
   if (fields.invoice) receipt.invoice = { ...fields.invoice, sample: false };

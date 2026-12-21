@@ -9,9 +9,10 @@ import { db } from "@/lib/db/store";
 import { revokeUserSessions } from "@/lib/auth/session";
 import { revokeSetupTokens } from "@/lib/auth/setup-token";
 import {
-  adminUserView, auditAdmin, conflict, findOrgUser, json, readObject, requireAdmin, badRequest, unknownKey,
+  auditAdmin, conflict, findOrgUser, json, readObject, requireAdmin, badRequest, unknownKey,
   userNotFound, wouldRemoveLastAdmin,
 } from "@/lib/auth/admin";
+import { adminUserRow as adminUserView } from "@/lib/org/identity";
 import { approvalPolicyFor } from "@/lib/org/approval-policy";
 
 export const runtime = "nodejs";
