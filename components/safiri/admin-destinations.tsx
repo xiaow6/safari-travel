@@ -14,6 +14,7 @@ import { Chip, Icon, RunDot } from "./atoms";
 import { ApiError, apiJson } from "./demo-context";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
 import { formatDateTime, fullName, useUsersById } from "./admin-shared";
+import { putVersioned, SettingsChangedError, SettingsChangedPanel } from "./settings-version";
 
 type Level = "blocked" | "extra-approval" | "advisory";
 type Row = { code: string; level: Level; note: string; advisory: string | null; scope: "city" | "country"; name: string; country: string | null; knownCountry: boolean };
@@ -30,6 +31,22 @@ const toDraft = (v: DestView): DraftRow[] => v.destinations.map((d) => ({ key: d
 const body = (rows: DraftRow[]) => ({
   destinations: rows.map((r) => ({ code: r.code.trim().toUpperCase(), level: r.level, note: r.note.trim(), advisory: r.advisory.trim() || null })),
 });
+
+/** What another administrator's saved list changed, compared with the one this page started from. */
+function destinationDifferences(from: DestView, to: DestView): string[] {
+  const out: string[] = [];
+  const a = new Map(from.destinations.map((d) => [d.code, d]));
+  const b = new Map(to.destinations.map((d) => [d.code, d]));
+  for (const [code, d] of b) if (!a.has(code)) out.push(`${code} added (${LEVEL_TEXT[d.level].label}).`);
+  for (const [code] of a) if (!b.has(code)) out.push(`${code} removed.`);
+  for (const [code, d] of b) {
+    const old = a.get(code);
+    if (!old) continue;
+    if (old.level !== d.level) out.push(`${code}: ${LEVEL_TEXT[old.level].label} → ${LEVEL_TEXT[d.level].label}.`);
+    else if (old.note !== d.note || (old.advisory ?? "") !== (d.advisory ?? "")) out.push(`${code}: note or advice changed.`);
+  }
+  return out;
+}
 
 /** What the code names, as far as the page can tell (the server checks it). */
 function describe(code: string): string {
@@ -63,7 +80,8 @@ export const AdminDestinationsPage = () => {
   const [saving, setSaving] = useState(false);
   const [showProblems, setShowProblems] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
-  const lookup = useUsersById([view?.updatedBy]);
+  const [conflict, setConflict] = useState<DestView | null>(null);
+  const lookup = useUsersById([view?.updatedBy, conflict?.updatedBy]);
 
   useEffect(() => {
     let dead = false;
@@ -83,13 +101,15 @@ export const AdminDestinationsPage = () => {
     if (Object.keys(problems).length) { setShowProblems(true); setResult({ ok: false, message: "Fix the highlighted rows, then save." }); return; }
     setSaving(true);
     setResult(null);
+    setConflict(null);
     try {
-      const next = await apiJson<DestView>("/api/admin/destinations", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body(rows)) });
+      const next = await putVersioned<DestView>("/api/admin/destinations", body(rows), view?.updatedAt ?? null);
       setView(next);
       setRows(toDraft(next));
       setShowProblems(false);
       setResult({ ok: true, message: next.changed ? "Destinations saved. Trips submitted from now on are checked against this list; trips already submitted keep the list they were checked against." : "Saved. Nothing had changed." });
     } catch (err) {
+      if (err instanceof SettingsChangedError) { setConflict(err.current as DestView); return; }
       const message = err instanceof Error ? err.message : "The destinations could not be saved.";
       setResult({ ok: false, message: err instanceof ApiError && err.status === 400 ? `Not saved: ${message}` : message });
     } finally {
@@ -163,7 +183,13 @@ export const AdminDestinationsPage = () => {
                 <button type="button" className="btn btn--secondary" onClick={add}><Icon name="plus" size={12}/> Add destination</button>
               </section>
               <div className="policy-savebar">
-                {result && (
+                {conflict && view && (
+                  <SettingsChangedPanel testId="destinations-result" updatedAt={conflict.updatedAt}
+                    updatedBy={conflict.updatedBy ? (lookup(conflict.updatedBy) ? fullName(lookup(conflict.updatedBy)!) : conflict.updatedBy) : null}
+                    differences={destinationDifferences(view, conflict)}
+                    onReload={() => { setView(conflict); setRows(toDraft(conflict)); setConflict(null); setShowProblems(false); setResult({ ok: true, message: "Loaded the current destinations. Make your change again, then save." }); }}/>
+                )}
+                {result && !conflict && (
                   <div role={result.ok ? "status" : "alert"} className={result.ok ? "admin-saved" : "login-alert"} data-testid="destinations-result">
                     <Icon name={result.ok ? "check" : "alert"} size={14}/><div><strong>{result.message}</strong></div>
                   </div>

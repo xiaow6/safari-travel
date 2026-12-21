@@ -13,6 +13,7 @@ import { AdminNotificationsPage } from "./admin-notifications";
 import { AdminExpenseRulesPage } from "./admin-expense-rules";
 import { AdminHotelCapsPage } from "./admin-hotel-caps";
 import { AdminDestinationsPage } from "./admin-destinations";
+import { MyProfilePage } from "./my-profile";
 import { ReportsPage } from "./reports";
 import { PageHeader } from "./page-chrome";
 import { Icon } from "./atoms";
@@ -83,6 +84,7 @@ const Inner = () => {
       case "admin-hotel-caps": return <AdminHotelCapsPage/>;
       case "admin-destinations": return <AdminDestinationsPage/>;
       case "expense-review": return <ExpenseReviewPage onOpenTrip={openLiveTrip}/>;
+      case "profile":      return <MyProfilePage/>;
       case "blueprint":    return <Blueprint/>;
       case "onboarding":
         if (onbStage === "org") return <OrgInference onBack={() => setOnbStage("wizard")} onNext={() => setOnbStage("policy")}/>;

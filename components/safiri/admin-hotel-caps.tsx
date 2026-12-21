@@ -13,6 +13,7 @@ import { Chip, Icon, Rand, RunDot } from "./atoms";
 import { ApiError, apiJson } from "./demo-context";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
 import { formatDateTime, fullName, useUsersById } from "./admin-shared";
+import { putVersioned, SettingsChangedError, SettingsChangedPanel } from "./settings-version";
 
 type Season = { id: string; label: string; from: string; to: string };
 type Column = { id: string; label: string; from: string | null; to: string | null };
@@ -33,6 +34,21 @@ type Draft = { def: string; seasons: DraftSeason[]; cities: DraftCity[] };
 
 const cityLabel = (code: string) => CITIES.find((c) => c.iata === code)?.name ?? code;
 const capText = (n: number | null | undefined) => (typeof n === "number" ? String(n) : "");
+
+/** What another administrator's saved version changed, compared with the one this page started from. */
+function capsDifferences(from: CapsView, to: CapsView): string[] {
+  const out: string[] = [];
+  const rand = (n: number | null) => (n == null ? "no default" : `R ${n.toLocaleString("en-ZA")}`);
+  if (from.defaultNightlyCapZar !== to.defaultNightlyCapZar) out.push(`Default nightly cap: ${rand(from.defaultNightlyCapZar)} → ${rand(to.defaultNightlyCapZar)}.`);
+  const seasonText = (list: Season[]) => list.map((x) => `${x.label} ${x.from}–${x.to}`).join(", ") || "none";
+  if (seasonText(from.seasons) !== seasonText(to.seasons)) out.push(`Seasons: ${seasonText(from.seasons)} → ${seasonText(to.seasons)}.`);
+  const fromCities = new Map(from.rows.map((r) => [r.city, JSON.stringify(r.caps)]));
+  const toCities = new Map(to.rows.map((r) => [r.city, JSON.stringify(r.caps)]));
+  for (const [city] of toCities) if (!fromCities.has(city)) out.push(`${cityLabel(city)} added.`);
+  for (const [city] of fromCities) if (!toCities.has(city)) out.push(`${cityLabel(city)} removed.`);
+  for (const [city, caps] of toCities) if (fromCities.has(city) && fromCities.get(city) !== caps) out.push(`${cityLabel(city)}: caps changed.`);
+  return out;
+}
 
 const toDraft = (v: CapsView): Draft => ({
   def: capText(v.defaultNightlyCapZar),
@@ -111,10 +127,11 @@ export const AdminHotelCapsPage = () => {
   const [reload, setReload] = useState(0);
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [conflict, setConflict] = useState<CapsView | null>(null);
   const [serverField, setServerField] = useState<{ field: string; message: string } | null>(null);
   const [showProblems, setShowProblems] = useState(false);
   const [addCity, setAddCity] = useState("");
-  const lookup = useUsersById([view?.updatedBy]);
+  const lookup = useUsersById([view?.updatedBy, conflict?.updatedBy]);
 
   useEffect(() => {
     let dead = false;
@@ -145,15 +162,17 @@ export const AdminHotelCapsPage = () => {
     if (Object.keys(built.problems).length) { setShowProblems(true); setResult({ ok: false, message: "Fix the highlighted values, then save." }); return; }
     setSaving(true);
     setResult(null);
+    setConflict(null);
     setServerField(null);
     try {
-      const next = await apiJson<CapsView>("/api/admin/hotel-caps", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(built.body) });
+      const next = await putVersioned<CapsView>("/api/admin/hotel-caps", built.body as Record<string, unknown>, view?.updatedAt ?? null);
       setView(next);
       setDraft(toDraft(next));
       setShowProblems(false);
       const changed = (next.changed ?? []).map((c) => CHANGED_WORDS[c] ?? c);
       setResult({ ok: true, message: changed.length ? `Saved: ${listWords(changed)} changed. New searches and trips submitted from now on use these caps.` : "Saved. Nothing had changed." });
     } catch (err) {
+      if (err instanceof SettingsChangedError) { setConflict(err.current as CapsView); return; }
       const message = err instanceof Error ? err.message : "The hotel caps could not be saved.";
       if (err instanceof ApiError && err.status === 400 && err.field) setServerField({ field: err.field, message });
       setResult({ ok: false, message });
@@ -281,7 +300,13 @@ export const AdminHotelCapsPage = () => {
 
               {serverField && !["defaultNightlyCapZar", "seasons", "cities"].includes(serverField.field) && fieldError(serverField.field)}
               <div className="policy-savebar">
-                {result && (
+                {conflict && view && (
+                  <SettingsChangedPanel testId="hotel-caps-result" updatedAt={conflict.updatedAt}
+                    updatedBy={conflict.updatedBy ? (lookup(conflict.updatedBy) ? fullName(lookup(conflict.updatedBy)!) : conflict.updatedBy) : null}
+                    differences={capsDifferences(view, conflict)}
+                    onReload={() => { setView(conflict); setDraft(toDraft(conflict)); setConflict(null); setShowProblems(false); setServerField(null); setResult({ ok: true, message: "Loaded the current hotel caps. Make your change again, then save." }); }}/>
+                )}
+                {result && !conflict && (
                   <div role={result.ok ? "status" : "alert"} className={result.ok ? "admin-saved" : "login-alert"} data-testid="hotel-caps-result">
                     <Icon name={result.ok ? "check" : "alert"} size={14}/><div><strong>{result.message}</strong></div>
                   </div>

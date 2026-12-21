@@ -131,6 +131,9 @@ export const Shell = ({
             <div title={displayName}>{displayName}</div>
             <div>{displayRole}</div>
           </div>
+          <button type="button" className={`btn btn--ghost btn--icon${active === "profile" ? " is-active" : ""}`} onClick={() => onNavigate("profile")} title="My profile" aria-label="My profile" aria-current={active === "profile" ? "page" : undefined}>
+            <Icon name="user" size={15} />
+          </button>
           <ThemeToggle />
           {sessionRequired && (
             <button type="button" className="btn btn--ghost btn--icon" onClick={() => void signOut()} title="Sign out" aria-label="Sign out">

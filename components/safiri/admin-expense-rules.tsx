@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Chip, Icon, RunDot } from "./atoms";
 import { apiJson } from "./demo-context";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
+import { AllowanceRatesSection } from "./admin-allowances";
 import { formatDateTime, fullName, useUsersById } from "./admin-shared";
 
 type ParamType = { type: "number"; min: number; max: number } | { type: "boolean" } | { type: "strings"; maxItems: number; maxLength: number };
@@ -193,6 +194,7 @@ export const AdminExpenseRulesPage = () => {
               </div>
             </form>
           )}
+          {view && <AllowanceRatesSection/>}
         </div>
       </div>
     </div>
