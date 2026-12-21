@@ -253,7 +253,10 @@ describe("what the client loads for the current user", () => {
     assert.equal(me.body.organization.id, ORG);
     assert.equal(me.body.organization.name, org().name);
     assert.equal(me.body.organization.displayShortName, "Std Bank");
-    assert.deepEqual(me.body.user.baseCity, { code: "CPT", name: "Cape Town", source: "person" });
+    assert.equal(me.body.user.baseCity, "CPT", "the stored field: the IATA code");
+    assert.equal(me.body.user.baseCityName, "Cape Town");
+    assert.equal(me.body.user.effectiveBaseCity, "CPT");
+    assert.equal(me.body.user.effectiveBaseCitySource, "person");
     assert.doesNotMatch(me.text, /sfe1\.|legalSurname|legalGivenNames|passportEnc|"number"/, "no protected profile values");
   });
 });
