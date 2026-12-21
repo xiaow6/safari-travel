@@ -52,6 +52,7 @@ before(async () => {
     erase: "../app/api/profile/protected/route",
     profileUser: "../app/api/profile/[userId]/route",
     readiness: "../app/api/profile/readiness/route",
+    preferences: "../app/api/profile/preferences/route",
     me: "../app/api/auth/me/route",
     start: "../app/api/trips/start/route",
     collect: "../app/api/trips/[id]/collect/route",
@@ -405,6 +406,146 @@ describe("booking use", () => {
     const next = store.db.state.collectionSessions.find((item) => item.tripId === trip.id && item.travellerId !== "USR-sipho" && item.token !== session.token)!;
     userOf(next.travellerId).deactivatedAt = new Date().toISOString();
     assert.equal((await call(r.submit.POST(req(`/api/collect/${next.token}/submit`, { body: { fields, acceptNotice: "2026-12-draft-1" } }), tokenParams(next.token)))).status, 404, "a deactivated person's link writes nothing");
+  });
+});
+
+describe("collection residue", () => {
+  async function openLink(): Promise<{ trip: Trip; token: string; travellerId: string }> {
+    const fixture = SCENARIOS.find((scenario) => scenario.id === "03")!;
+    const started = await call(r.start.POST(req("/api/trips/start", { cookie: await cookieFor("USR-sipho"), body: { prompt: fixture.seedPrompt, pipeline: "booking", tripSeed: structuredClone(fixture.seedTrip) } })));
+    const trip = started.body.trip as Trip;
+    const opened = await call(r.collect.POST(req(`/api/trips/${trip.id}/collect`, { cookie: await cookieFor("USR-sipho"), body: {} }), { params: Promise.resolve({ id: trip.id }) }));
+    assert.equal(opened.status, 200, opened.text);
+    const session = store.db.state.collectionSessions.find((item) => item.tripId === trip.id && item.travellerId !== "USR-sipho" && item.status === "pending")!;
+    return { trip, token: session.token, travellerId: session.travellerId };
+  }
+  const record = (token: string) => store.db.state.collectionSessions.find((item) => item.token === token)!;
+  const scan = (token: string) => call(r.ocr.POST(req(`/api/collect/${token}/ocr`, { body: { image: "data:image/png;base64,AAAA" } }), tokenParams(token)));
+
+  it("scanned fields wait encrypted until submit; the link holder still sees them for review", async () => {
+    const { token } = await openLink();
+    const scanned = await scan(token);
+    assert.equal(scanned.status, 200, scanned.text);
+    const fields = scanned.body.extracted;
+    assert.equal(record(token).status, "review");
+    assert.equal(record(token).extracted, undefined, "nothing in clear on the record");
+    assert.match(record(token).extractedEnc!, /^sfe1\./);
+    assert.ok(!JSON.stringify(store.db.state).includes(fields.passportNumber), "the number is nowhere in clear before submit");
+    assert.ok(!JSON.stringify(store.db.state.collectionSessions).includes(fields.dateOfBirth));
+    const reopened = await call(r.collectToken.GET(req(`/api/collect/${token}`), tokenParams(token)));
+    assert.deepEqual(reopened.body.context.extracted, fields, "a reload of the page restores the fields");
+
+    const saved = await call(r.submit.POST(req(`/api/collect/${token}/submit`, { body: { fields, acceptNotice: "2026-12-draft-1" } }), tokenParams(token)));
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal(record(token).extractedEnc, undefined, "the encrypted copy goes on submit");
+  });
+
+  it("without a data key nothing scanned is kept; the page still has the fields from the scan answer", async () => {
+    const { token } = await openLink();
+    delete process.env.SAFIRI_DATA_KEY;
+    const scanned = await scan(token);
+    assert.equal(scanned.status, 200, scanned.text);
+    assert.ok(scanned.body.extracted.passportNumber);
+    assert.equal(record(token).extracted, undefined);
+    assert.equal(record(token).extractedEnc, undefined);
+  });
+
+  it("a scan left unconfirmed for over 24 hours is cleared on next access and the link starts again", async () => {
+    const { trip, token } = await openLink();
+    await scan(token);
+    record(token).updatedAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+    // The organizer's dashboard already reads it as pending.
+    const board = await call(r.collect.GET(req(`/api/trips/${trip.id}/collect`, { cookie: await cookieFor("USR-sipho") }), { params: Promise.resolve({ id: trip.id }) }));
+    assert.equal(board.body.sessions.find((s: { token: string }) => s.token === token).status, "pending");
+    assert.ok(record(token).extractedEnc, "the dashboard changes nothing");
+    const opened = await call(r.collectToken.GET(req(`/api/collect/${token}`), tokenParams(token)));
+    assert.equal(opened.status, 200);
+    assert.equal(opened.body.context.status, "pending");
+    assert.equal(opened.body.context.extracted, undefined);
+    assert.equal(record(token).extractedEnc, undefined);
+    assert.equal(record(token).status, "pending");
+    assert.ok(store.db.state.auditLog.some((entry) => entry.action === "collect:expired" && entry.subjectId === trip.id));
+    // A fresh scan works again.
+    assert.equal((await scan(token)).status, 200);
+  });
+
+  it("a recent scan is kept; erasure drops an unconfirmed one", async () => {
+    const { token, travellerId } = await openLink();
+    await scan(token);
+    record(token).updatedAt = new Date(Date.now() - 23 * 60 * 60 * 1000).toISOString();
+    assert.ok((await call(r.collectToken.GET(req(`/api/collect/${token}`), tokenParams(token)))).body.context.extracted.passportNumber);
+    const erased = await call(r.erase.DELETE(req("/api/profile/protected", { cookie: await cookieFor(travellerId), method: "DELETE" })));
+    assert.equal(erased.status, 200, erased.text);
+    assert.equal(record(token).extractedEnc, undefined);
+    assert.equal(record(token).status, "pending");
+  });
+
+  it("demo sign-in keeps the labelled demonstration fixture as before", async () => {
+    process.env.SAFIRI_AUTH_MODE = "demo";
+    const { token } = await openLink();
+    const scanned = await scan(token);
+    assert.match(scanned.body.extracted.passportNumber, /^DEMO-/);
+    assert.deepEqual(record(token).extracted, scanned.body.extracted);
+    assert.equal(record(token).extractedEnc, undefined);
+  });
+});
+
+describe("preferences", () => {
+  const getPrefs = (cookie: string) => call(r.preferences.GET(req("/api/profile/preferences", { cookie })));
+  const putPrefs = (cookie: string, body: unknown) => call(r.preferences.PUT(req("/api/profile/preferences", { cookie, method: "PUT", body })));
+
+  it("keeps the first-run checklist per role, merges per role and follows the person", async () => {
+    const cookie = await cookieFor("USR-sipho");
+    const empty = await getPrefs(cookie);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(empty.body.preferences, { role: userOf("USR-sipho").role, firstRun: {} });
+
+    const first = await putPrefs(cookie, { firstRun: { employee: { opened: ["plan", "follow"] } } });
+    assert.equal(first.status, 200, first.text);
+    assert.deepEqual(first.body.preferences.firstRun.employee.opened, ["plan", "follow"]);
+    assert.equal(first.body.preferences.firstRun.employee.dismissed, false);
+    const second = await putPrefs(cookie, { firstRun: { employee: { dismissed: true }, manager: { opened: ["queue"] } } });
+    assert.deepEqual(second.body.preferences.firstRun.employee.opened, ["plan", "follow"], "a role's fields not given are kept");
+    assert.equal(second.body.preferences.firstRun.employee.dismissed, true);
+    assert.deepEqual(second.body.preferences.firstRun.manager.opened, ["queue"]);
+    // Another session (another browser) of the same person reads the same.
+    const elsewhere = await getPrefs(await cookieFor("USR-sipho"));
+    assert.deepEqual(elsewhere.body.preferences, second.body.preferences);
+    const cleared = await putPrefs(cookie, { firstRun: { manager: null } });
+    assert.deepEqual(Object.keys(cleared.body.preferences.firstRun), ["employee"]);
+    // Someone else's are their own.
+    assert.deepEqual((await getPrefs(await cookieFor("USR-mandla"))).body.preferences.firstRun, {});
+    assert.equal(store.db.state.auditLog.some((entry) => /preferences/.test(entry.action)), false, "interface state is not audited");
+  });
+
+  it("refuses unknown keys, roles, bad step ids, too many steps, repeats, oversize bodies and actorId of someone else", async () => {
+    const cookie = await cookieFor("USR-sipho");
+    for (const [body, field] of [
+      [{ theme: "dark" }, "theme"],
+      [{ firstRun: [] }, "firstRun"],
+      [{ firstRun: { pilot: { dismissed: true } } }, "firstRun.pilot"],
+      [{ firstRun: { employee: { dismissed: "yes" } } }, "firstRun.employee.dismissed"],
+      [{ firstRun: { employee: { done: [] } } }, "firstRun.employee.done"],
+      [{ firstRun: { employee: {} } }, "firstRun.employee"],
+      [{ firstRun: { employee: { opened: ["Plan"] } } }, "firstRun.employee.opened"],
+      [{ firstRun: { employee: { opened: ["a".repeat(33)] } } }, "firstRun.employee.opened"],
+      [{ firstRun: { employee: { opened: ["plan", "plan"] } } }, "firstRun.employee.opened"],
+      [{ firstRun: { employee: { opened: Array.from({ length: 21 }, (_, i) => `s${i}`) } } }, "firstRun.employee.opened"],
+      [{ firstRun: { employee: { opened: [1] } } }, "firstRun.employee.opened"],
+    ] as Array<[unknown, string]>) {
+      const refused = await putPrefs(cookie, body);
+      assert.equal(refused.status, 400, `${JSON.stringify(body)}: ${refused.text}`);
+      assert.equal(refused.body.code, "invalid_preferences");
+      assert.equal(refused.body.field, field);
+    }
+    assert.equal((await putPrefs(cookie, {})).status, 400, "nothing to change");
+    assert.equal((await putPrefs(cookie, { firstRun: { employee: { opened: ["x".repeat(4100)] } } })).status, 413);
+    assert.equal(userOf("USR-sipho").preferences, undefined, "nothing stored by a refused request");
+    const sneaky = await putPrefs(cookie, { actorId: "USR-mandla", firstRun: { employee: { dismissed: true } } });
+    assert.equal(sneaky.status, 200);
+    assert.equal(userOf("USR-mandla").preferences, undefined, "actorId is ignored with real sign-in");
+    assert.equal(userOf("USR-sipho").preferences!.firstRun!.employee!.dismissed, true);
+    assert.equal((await call(r.preferences.GET(req("/api/profile/preferences")))).status, 401);
   });
 });
 

@@ -189,6 +189,14 @@ export interface User {
    * lib/profile: protected fields hold AES-256-GCM envelopes, never plaintext.
    */
   profile?: TravellerProfile;
+  /** Non-sensitive interface preferences (lib/profile/preferences.ts). */
+  preferences?: UserPreferences;
+}
+
+/** Interface state that follows the person between browsers. Nothing sensitive. */
+export interface UserPreferences {
+  /** First sign-in checklist, per role (a role change shows that role's list). */
+  firstRun?: Partial<Record<Role, { dismissed: boolean; opened: string[]; updatedAt: string }>>;
 }
 
 /** Envelope "sfe1.<keyId>.<iv>.<ciphertext>.<tag>" (lib/profile/crypto.ts). */
@@ -717,6 +725,9 @@ export interface CollectionSession {
    *  review → fields extracted, awaiting traveller confirm. collected → done. */
   status: "pending" | "scanning" | "review" | "collected";
   extracted?: PassportFields;
+  /** Scanned fields awaiting the traveller's confirmation, encrypted like
+   *  profile fields (lib/collect/sessions.ts); cleared on submit or expiry. */
+  extractedEnc?: string;
   /** Extra travel prefs we collect at the same time. */
   dietary?: string;
   seatPreference?: "window" | "aisle" | "no-preference";
@@ -823,6 +834,8 @@ export interface AuthSession {
   tokenHash: string;
   createdAt: string;
   expiresAt: string;
+  /** The person's role when signed in; a session ends when the role changes. */
+  role?: Role;
 }
 
 /**

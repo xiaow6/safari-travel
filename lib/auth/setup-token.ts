@@ -6,6 +6,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { db } from "../db/store";
 import type { PasswordSetupToken, User } from "../db/schema";
+import { revokeUserSessions } from "./session";
 
 export const SETUP_TOKEN_TTL_MS = 72 * 60 * 60 * 1000;
 export const MAX_SETUP_TOKEN_LENGTH = 200;
@@ -14,9 +15,13 @@ const hashToken = (token: string) => createHash("sha256").update(token).digest("
 
 const tokens = () => (db.state.passwordSetupTokens ??= []);
 
-/** Must run inside db.tx. Revokes the person's earlier unused links. */
+/**
+ * Must run inside db.tx. Revokes the person's earlier unused links and ends
+ * all their sessions: a new link means the account is being reset.
+ */
 export function issueSetupToken(user: User, createdBy: string, now = Date.now()): { token: string; record: PasswordSetupToken } {
   revokeSetupTokens(user.id, now);
+  revokeUserSessions(user.id);
   // Records long past expiry can never be used again; keep the table small.
   db.state.passwordSetupTokens = tokens().filter((record) => Date.parse(record.expiresAt) > now - SETUP_TOKEN_TTL_MS);
   const token = randomBytes(32).toString("base64url");

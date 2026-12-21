@@ -15,6 +15,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { appendAudit, db } from "../db/store";
 import { getRuntimeMode } from "../server/config";
 import { consentCurrent, consentEnforced, maskDocumentNumber, PROFILE_NOTICE, writeBackFromCollection } from "../profile";
+import { DataKeyMissingError, DecryptError, decryptField, encryptField } from "../profile/crypto";
 import type {
   CollectionSession,
   PassportFields,
@@ -68,12 +69,82 @@ export function ensureSessions(trip: Trip): CollectionSession[] {
   return sessionsForTrip(trip.id);
 }
 
+/**
+ * A scan nobody confirmed is abandoned after this long without activity: its
+ * fields are cleared and the link starts again from "pending" on next access.
+ */
+export const COLLECTION_REVIEW_TTL_MS = 24 * 60 * 60 * 1000;
+
+const abandoned = (session: CollectionSession, now = Date.now()) =>
+  (session.status === "review" || session.status === "scanning") &&
+  now - Date.parse(session.updatedAt) > COLLECTION_REVIEW_TTL_MS;
+
+/** Organizer view: an abandoned scan reads as pending (nothing is changed here). */
 export function sessionsForTrip(tripId: string): CollectionSession[] {
-  return db.state.collectionSessions.filter((s) => s.tripId === tripId);
+  return db.state.collectionSessions
+    .filter((s) => s.tripId === tripId)
+    .map((s) => (abandoned(s) ? { ...s, status: "pending" as const, extracted: undefined, extractedEnc: undefined } : s));
 }
 
+/**
+ * The session for a link. Clears an abandoned scan first (call inside db.tx
+ * so the clearing is saved).
+ */
 export function getSession(token: string): CollectionSession | undefined {
-  return db.state.collectionSessions.find((s) => s.token === token);
+  const session = db.state.collectionSessions.find((s) => s.token === token);
+  if (session && abandoned(session)) {
+    delete session.extracted;
+    delete session.extractedEnc;
+    session.status = "pending";
+    session.updatedAt = new Date().toISOString();
+    const trip = db.state.trips.find((t) => t.id === session.tripId);
+    appendAudit({
+      orgId: trip?.orgId ?? "",
+      actorId: "SYSTEM",
+      actorKind: "system",
+      action: "collect:expired",
+      subjectKind: "trip",
+      subjectId: session.tripId,
+      payload: { travellerId: session.travellerId },
+    });
+  }
+  return session;
+}
+
+/*
+ * Between scan and submit the fields are held encrypted (the profile data
+ * key, bound to the traveller and this link), never in clear — except the
+ * labelled demonstration fixture under demo sign-in, kept for the
+ * presentation. With no usable key they are not kept at all: the page has
+ * them from the OCR answer and sends them back on submit.
+ */
+const pendingField = (token: string) => `collect.extracted|${token}`;
+const keepClearBeforeSubmit = (simulated: boolean) => simulated && !consentEnforced();
+
+function holdScanned(session: CollectionSession, fields: PassportFields, simulated: boolean): void {
+  delete session.extracted;
+  delete session.extractedEnc;
+  if (keepClearBeforeSubmit(simulated)) {
+    session.extracted = fields;
+    return;
+  }
+  try {
+    session.extractedEnc = encryptField(session.travellerId, pendingField(session.token), JSON.stringify(fields));
+  } catch (error) {
+    if (!(error instanceof DataKeyMissingError)) throw error;
+  }
+}
+
+/** The scanned fields awaiting confirmation, for the link holder only. */
+function scannedFields(session: CollectionSession): PassportFields | undefined {
+  if (session.status !== "review") return session.extracted;
+  if (!session.extractedEnc) return session.extracted;
+  try {
+    return JSON.parse(decryptField(session.travellerId, pendingField(session.token), session.extractedEnc)) as PassportFields;
+  } catch (error) {
+    if (error instanceof DecryptError || error instanceof DataKeyMissingError || error instanceof SyntaxError) return undefined;
+    throw error;
+  }
 }
 
 /** Public-safe view for the mobile page (traveller + light trip context). */
@@ -88,7 +159,7 @@ export function sessionContext(token: string) {
   return {
     token: session.token,
     status: session.status,
-    extracted: session.extracted,
+    extracted: scannedFields(session),
     dietary: session.dietary,
     seatPreference: session.seatPreference,
     ocrMode: getRuntimeMode().mode,
@@ -141,7 +212,7 @@ export async function runOcr(
   }
   const source = simulated ? "demo-fixture" : "live-vision";
 
-  session.extracted = extracted;
+  holdScanned(session, extracted, simulated);
   session.status = "review";
   session.updatedAt = new Date().toISOString();
 
@@ -185,6 +256,7 @@ export function submitSession(
     // Demonstration fixture values (labelled DEMO-…), kept for the presentation.
     session.extracted = fields;
   }
+  delete session.extractedEnc;
   session.dietary = extras.dietary;
   session.seatPreference = extras.seatPreference;
   session.status = "collected";

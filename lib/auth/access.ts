@@ -121,7 +121,8 @@ function isApproverOf(user: User, trip: Trip): boolean {
 /**
  * How much of a trip the actor may see:
  * - "full": admin, owner or delegate, approver, finance on expense work
- * - "traveller": listed traveller only — itinerary without money (tripViewFor)
+ * - "traveller": listed traveller on a booking only — itinerary without money
+ *   (tripViewFor); never on an expense claim
  * - "none": everything else, including every trip of another organisation
  */
 export type TripAccess = "none" | "traveller" | "full";
@@ -130,6 +131,9 @@ export function tripAccess(user: User, trip: Trip): TripAccess {
   if (!inOrg(user, trip.orgId)) return "none";
   if (isAdmin(user) || actsForOwner(user, trip) || isApproverOf(user, trip) ||
     (isFinance(user) && trip.pipeline === "expense")) return "full";
+  // An expense claim is the owner's spending, not an itinerary: being listed
+  // as a traveller on it (copied from the booking) gives no view at all.
+  if (trip.pipeline === "expense") return "none";
   return trip.travellerIds.includes(user.id) ? "traveller" : "none";
 }
 
