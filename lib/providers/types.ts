@@ -94,6 +94,33 @@ export interface FlightOffer extends SupplierQuoteInfo {
   aircraft?: string;
   co2Kg?: number;
   onTimePct?: number;
+  /** 0 for a direct flight; 1 when it connects. */
+  stops?: number;
+  /** Where a connecting flight changes planes (IATA city) and for how long. */
+  via?: string;
+  layoverMinutes?: number;
+  /** What the fare includes, so a screen can show it next to the price. */
+  baggage?: FareBaggage;
+  fareRules?: FareRules;
+}
+
+export interface FareBaggage {
+  /** Cabin bag allowance per passenger. */
+  cabinKg: number;
+  /** Checked bags included per passenger (0 = none) and the weight of each. */
+  checkedBags: number;
+  checkedKgEach?: number;
+}
+
+export interface FareRules {
+  /** Can the date or time be changed, and for what fee per passenger (0 = free). */
+  changeable: boolean;
+  changeFeeZar?: number;
+  /** Can it be refunded, and what is kept per passenger (0 = full refund). */
+  refundable: boolean;
+  refundFeeZar?: number;
+  /** One line in plain words, e.g. "Changes R 650 · no refund". */
+  summary: string;
 }
 
 export interface FlightSearchResult {

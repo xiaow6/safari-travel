@@ -20,6 +20,8 @@
 import { generateFlights, generateHotels, resolveCity, type GeneratedFare, type GeneratedHotel } from "../../agents/inventory-gen";
 import { addDays, businessNowMs, daysBetween, flightSchedule, isoDate, timeZoneOf } from "../../travel/time";
 import type {
+  FareBaggage,
+  FareRules,
   BeeLevel,
   CabinClass,
   FlightOffer,
@@ -157,7 +159,7 @@ function deepenFares(base: readonly Fare[], from: string, to: string, cabin: Cab
   if (domesticZa && out.length < MIN_OPTIONS && out.every((f) => (f.bbeeLevel ?? 1) <= 2)) {
     add({ ...template, carrier: REGIONAL_ZA.carrier, flightCode: `${REGIONAL_ZA.iata}${100 + (toMinutes(template.depTime) % 800)}`, bbeeLevel: REGIONAL_ZA.bbeeLevel, pricePerSeatZar: Math.round(template.pricePerSeatZar * 0.94), seatsAvailable: Math.max(template.seatsAvailable, 9) });
   }
-  const generated = generateFlights({ from, to, paxCount: 1, cabin }).filter((g) => !out.some((f) => f.flightCode === g.flightCode));
+  const generated = generatedFares(from, to, 1, cabin).filter((g) => !out.some((f) => f.flightCode === g.flightCode));
   for (const g of generated) {
     if (out.length >= MIN_OPTIONS) break;
     if (!codes().has(g.flightCode)) add(g);
@@ -174,16 +176,169 @@ function deepenFares(base: readonly Fare[], from: string, to: string, cabin: Cab
 
 type Hotel = (CatalogueHotel & { withinPolicy: boolean }) | GeneratedHotel;
 
-/** At least MIN_OPTIONS hotels, every one rated; added hotels come after the base list. */
+/**
+ * Every city offers at least one hotel at or under this nightly rate, so a
+ * traveller can stay inside the usual default cap (R 2 400 a night).
+ */
+export const ECONOMY_NIGHTLY_ZAR = 2_250;
+
+/** A plain business-economy hotel for a city whose list has none under ECONOMY_NIGHTLY_ZAR. */
+function economyHotel(list: readonly Hotel[], city: string): Hotel {
+  const entry = resolveCity(city);
+  const place = entry?.name ?? city;
+  const za = entry?.region === "ZA";
+  const cheapest = Math.min(...list.map((h) => h.perNightZar));
+  const perNightZar = Math.max(650, Math.min(ECONOMY_NIGHTLY_ZAR - 60, Math.round((cheapest * 0.72) / 10) * 10));
+  const tenPointScale = list.some((h) => h.rating > 5);
+  const name = za ? `City Lodge ${place}` : entry?.region === "CN" ? `Atour Hotel ${place}` : `ibis Styles ${place}`;
+  return {
+    name,
+    area: list[0]?.area ?? "City centre",
+    city,
+    perNightZar,
+    bbeeLevel: za ? 2 : supplierBeeLevel(name),
+    rating: tenPointScale ? 7.4 : 3.9,
+    eskomBackup: za,
+    walkingMinutesToHub: 18,
+    withinPolicy: true,
+  };
+}
+
+/**
+ * At least MIN_OPTIONS hotels, every one rated, one of them at an economy
+ * rate; added hotels come after the base list, so its first hotel and any
+ * fixture's named hotel stay as they were.
+ */
 function deepenHotels(base: readonly Hotel[], city: string): Hotel[] {
   const rated = (h: Hotel): Hotel => ({ ...h, bbeeLevel: h.bbeeLevel ?? supplierBeeLevel(h.name) });
   const out = base.map(rated);
-  if (out.length >= MIN_OPTIONS) return out;
-  for (const g of generateHotels({ city, nights: 1, rooms: 1 })) {
-    if (out.length >= MIN_OPTIONS) break;
-    if (!out.some((h) => h.name === g.name)) out.push(rated(g));
+  if (out.length < MIN_OPTIONS) {
+    for (const g of generateHotels({ city, nights: 1, rooms: 1 })) {
+      if (out.length >= MIN_OPTIONS) break;
+      if (!out.some((h) => h.name === g.name)) out.push(rated(g));
+    }
   }
+  if (out.length > 0 && !out.some((h) => h.perNightZar <= ECONOMY_NIGHTLY_ZAR)) out.push(economyHotel(out, city));
   return out;
+}
+
+/* Schedules, connections and fare conditions for simulated fares (P8). */
+
+/** Home hub of carriers that connect passengers through it. */
+const CARRIER_HUBS: Record<string, string> = {
+  EK: "DXB", QR: "DOH", EY: "AUH", KQ: "NBO", ET: "ADD", MS: "CAI", SA: "JNB",
+  BA: "LHR", VS: "LHR", LH: "FRA", AF: "CDG", KL: "AMS", SQ: "SIN", CX: "HKG",
+  TG: "BKK", NH: "NRT", KE: "ICN", QF: "SYD",
+};
+const LOW_COST = new Set(["FA", "JE", "GE", "9C", "AK", "5Z"]);
+
+const fareHash = (s: string) => { let h = 2166136261; for (const ch of s) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0; return h; };
+function km(a: string, b: string): number | undefined {
+  const x = resolveCity(a);
+  const y = resolveCity(b);
+  if (!x || !y) return undefined;
+  const r = (d: number) => (d * Math.PI) / 180;
+  const h = Math.sin(r(y.lat - x.lat) / 2) ** 2 + Math.sin(r(y.lng - x.lng) / 2) ** 2 * Math.cos(r(x.lat)) * Math.cos(r(y.lat));
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+}
+const block = (distance: number) => Math.round(30 + (distance / 850) * 60);
+
+/** Carriers that fly long-haul from each region (the rest are domestic or regional). */
+const LONG_HAUL: Record<string, Array<{ carrier: string; iata: string; bbeeLevel?: BeeLevel }>> = {
+  ZA: [{ carrier: "SAA", iata: "SA", bbeeLevel: 1 }],
+  AFR: [{ carrier: "Kenya Airways", iata: "KQ" }, { carrier: "Ethiopian", iata: "ET" }],
+  EU: [{ carrier: "British Airways", iata: "BA" }, { carrier: "Lufthansa", iata: "LH" }, { carrier: "Air France", iata: "AF" }, { carrier: "KLM", iata: "KL" }],
+  ME: [{ carrier: "Emirates", iata: "EK" }, { carrier: "Qatar Airways", iata: "QR" }, { carrier: "Etihad", iata: "EY" }],
+  CN: [{ carrier: "Air China", iata: "CA" }, { carrier: "China Eastern", iata: "MU" }],
+  ASIA: [{ carrier: "Singapore Airlines", iata: "SQ" }, { carrier: "Cathay Pacific", iata: "CX" }],
+  NA: [{ carrier: "Delta", iata: "DL" }, { carrier: "United", iata: "UA" }],
+  OCE: [{ carrier: "Qantas", iata: "QF" }],
+};
+const LONG_HAUL_KM = 3_000;
+/** Carriers that fly only inside their own country. */
+const DOMESTIC_ONLY = new Set(["FA", "JE", "GE", "5Z", "9C"]);
+/** A connection is offered only when it is not much further than flying direct. */
+const MAX_DETOUR = 1.8;
+
+/** Generated fares for a route, with plausible carriers, schedules and connections. */
+function generatedFares(from: string, to: string, pax: number, cabin: CabinClass): GeneratedFare[] {
+  return plausibleCarriers(generateFlights({ from, to, paxCount: pax, cabin })).map(routeFare).filter((f): f is RoutedFare => f !== null);
+}
+
+/**
+ * Low-cost and regional carriers do not fly long-haul: on a route over
+ * LONG_HAUL_KM such a fare is flown by a long-haul carrier of either end's
+ * region, or a Gulf carrier connecting at its hub. Price and departure stay.
+ */
+function plausibleCarriers(fares: GeneratedFare[]): GeneratedFare[] {
+  if (fares.length === 0) return fares;
+  const distance = km(fares[0].from, fares[0].to);
+  const from = resolveCity(fares[0].from);
+  const to = resolveCity(fares[0].to);
+  if (distance === undefined || !from || !to) return fares;
+  const domestic = from.country === to.country;
+  const longHaul = distance > LONG_HAUL_KM;
+  if (domestic && !longHaul) return fares;
+  const pool = [...(LONG_HAUL[from.region] ?? []), ...(LONG_HAUL[to.region] ?? []), ...(from.region !== to.region ? LONG_HAUL.ME : [])];
+  // A regional carrier (not low-cost, not domestic-only) may fly a short international route.
+  const regional = (code: string) => !longHaul && !DOMESTIC_ONLY.has(code) && !LOW_COST.has(code);
+  const allowed = new Set([...pool.map((c) => c.iata), ...fares.map((f) => f.flightCode.replace(/\d+$/, "")).filter(regional)]);
+  const used = new Set(fares.map((f) => f.flightCode.replace(/\d+$/, "")).filter((code) => allowed.has(code)));
+  const spare = pool.filter((c, i) => pool.findIndex((d) => d.iata === c.iata) === i && !used.has(c.iata));
+  return fares.flatMap((f) => {
+    const code = f.flightCode.replace(/\d+$/, "");
+    if (allowed.has(code)) return [f];
+    const next = spare.shift();
+    if (!next) return [];
+    const number = f.flightCode.match(/\d+$/)?.[0] ?? "100";
+    return [{ ...f, carrier: next.carrier, flightCode: `${next.iata}${number}`, bbeeLevel: next.bbeeLevel as GeneratedFare["bbeeLevel"] }];
+  });
+}
+
+/**
+ * A generated fare as it would really fly: a carrier whose hub is on neither
+ * end connects there (one stop, two sectors and a layover); a direct flight's
+ * time varies a little by flight. Catalogue fares (the fixtures) keep their
+ * schedules.
+ */
+type RoutedFare = GeneratedFare & { stops: number; via?: string; layoverMinutes?: number };
+function routeFare(f: GeneratedFare): RoutedFare | null {
+  const code = f.flightCode.replace(/\d+$/, "");
+  const hub = CARRIER_HUBS[code];
+  const h = fareHash(f.flightCode);
+  const first = hub && hub !== f.from && hub !== f.to ? km(f.from, hub) : undefined;
+  const second = hub && first !== undefined ? km(hub, f.to) : undefined;
+  if (hub && first !== undefined && second !== undefined && f.from !== f.to) {
+    // A carrier whose hub is far off the route does not sell it.
+    if (first + second > MAX_DETOUR * (km(f.from, f.to) ?? Infinity)) return null;
+    const layoverMinutes = 75 + (h % 7) * 15;
+    const durationMinutes = block(first) + block(second) + layoverMinutes;
+    return { ...f, durationMinutes, arrTime: hhmm(toMinutes(f.depTime) + durationMinutes), stops: 1, via: hub, layoverMinutes };
+  }
+  const durationMinutes = Math.max(40, f.durationMinutes + [-10, -5, 0, 5, 10, 15][h % 6]);
+  return { ...f, durationMinutes, arrTime: hhmm(toMinutes(f.depTime) + durationMinutes), stops: 0 };
+}
+
+/** Baggage and change / refund conditions by cabin and kind of carrier. */
+export function fareConditions(carrierCode: string, cabin: CabinClass): { baggage: FareBaggage; fareRules: FareRules } {
+  const rand = (n: number) => `R ${n.toLocaleString("en-ZA")}`;
+  const make = (baggage: FareBaggage, changeFeeZar: number | null, refundFeeZar: number | null): { baggage: FareBaggage; fareRules: FareRules } => ({
+    baggage,
+    fareRules: {
+      changeable: changeFeeZar !== null,
+      ...(changeFeeZar !== null ? { changeFeeZar } : {}),
+      refundable: refundFeeZar !== null,
+      ...(refundFeeZar !== null ? { refundFeeZar } : {}),
+      summary: [
+        changeFeeZar === null ? "No changes" : changeFeeZar === 0 ? "Free changes" : `Changes ${rand(changeFeeZar)}`,
+        refundFeeZar === null ? "no refund" : refundFeeZar === 0 ? "full refund" : `refund less ${rand(refundFeeZar)}`,
+      ].join(" · "),
+    },
+  });
+  if (cabin === "biz") return make({ cabinKg: 14, checkedBags: 2, checkedKgEach: 32 }, 0, 0);
+  if (cabin === "premium-eco") return make({ cabinKg: 10, checkedBags: 2, checkedKgEach: 23 }, 450, 1_200);
+  if (LOW_COST.has(carrierCode)) return make({ cabinKg: 7, checkedBags: 0 }, 650, null);
+  return make({ cabinKg: 8, checkedBags: 1, checkedKgEach: 23 }, 950, 1_500);
 }
 
 function searchFlightsAt(query: FlightSearchQuery, quotedMs: number): FlightSearchResult {
@@ -199,12 +354,16 @@ function searchFlightsAt(query: FlightSearchQuery, quotedMs: number): FlightSear
     (f) => f.from === from && f.to === to && f.classCabin === query.cabin && f.seatsAvailable >= pax,
   ).sort((a, b) => a.bbeeLevel - b.bbeeLevel || a.pricePerSeatZar - b.pricePerSeatZar);
   // Fallback: procedural generator. Works for any pair of known cities.
-  const base: Fare[] = fixed.length > 0 ? fixed : generateFlights({ from, to, paxCount: pax, cabin: query.cabin });
+  const base: Fare[] = fixed.length > 0
+    ? fixed.map((f) => ({ ...f, stops: 0 }))
+    : generatedFares(from, to, pax, query.cabin);
   const fares = deepenFares(base, from, to, query.cabin, pax);
   const stamp = quoteStamp(quotedMs);
   return {
     offers: fares.map((f): FlightOffer => ({
       ...f,
+      stops: (f as { stops?: number }).stops ?? 0,
+      ...fareConditions(f.flightCode.replace(/\d+$/, ""), f.classCabin),
       ...flightSchedule({ from: f.from, to: f.to, departureDate, depTime: f.depTime, arrTime: f.arrTime, durationMinutes: f.durationMinutes }),
       passengers: pax,
       totalForPaxZar: f.pricePerSeatZar * pax,

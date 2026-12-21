@@ -259,7 +259,7 @@ describe("hotel caps by city and season (R4)", () => {
     const over = policy.evaluateItem({ ...hotel, amountZar: 5_600 }, ctx).find((r) => r.ruleId === "R06-hotel-band")!;
     assert.equal(over.outcome, "over");
     assert.equal(over.overByZar, 600);
-    assert.match(over.message, /CPT cap of R 5[  ]000/);
+    assert.match(over.message, /Cape Town hotel limit of R 5[  ]000/);
     assert.equal(policy.evaluateItem({ ...hotel, amountZar: 5_000 }, ctx).find((r) => r.ruleId === "R06-hotel-band")!.outcome, "within");
     const noCaps = policy.evaluateItem({ ...hotel, amountZar: 99_000, withinHotelBand: false }, { ...ctx, hotelCaps: null });
     assert.equal(noCaps.find((r) => r.ruleId === "R06-hotel-band")!.outcome, "approval-required", "without caps the hotel band still applies");

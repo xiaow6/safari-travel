@@ -4,7 +4,7 @@
  */
 
 import { demoReference } from "../../agents/demo-reference";
-import { getDemoNow, getRuntimeMode } from "../../server/config";
+import { calendarNowMs } from "../../pipeline/calendar";
 import type {
   CancellationRequest,
   CancellationResult,
@@ -21,9 +21,9 @@ function referencePrefix(kind: ReservationRequest["kind"]): string {
   return kind === "flight" ? "PNR" : kind === "hotel" ? "HTL" : "GRD";
 }
 
-/** Business clock: the fixed demo calendar in demo mode, wall time otherwise. */
+/** Business clock: the fixed demo calendar when it applies (../../pipeline/calendar.ts), wall time otherwise. */
 function businessNow(): number {
-  return getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
+  return calendarNowMs();
 }
 
 export interface DemoReservationProviderOptions {

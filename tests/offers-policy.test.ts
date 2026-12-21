@@ -229,7 +229,7 @@ describe("out-of-policy justification", () => {
     assert.equal((audit[0].payload as { text: string }).text, reason.trim());
     const approverOutput = JSON.stringify(saved.stageOutputs ?? saved);
     assert.match(approverOutput, /Client board meeting moved to Cape Town at short notice\./, "the approver's stage output shows the reason");
-    assert.match(approverOutput, /R02-tier-cap over by R 6/);
+    assert.match(approverOutput, /Trip limit for the traveller's grade: [^;]* \(over by R 6/);
   });
 
   it("a within-policy plan needs no reason", async () => {

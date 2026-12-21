@@ -4,9 +4,10 @@
  * change-request times, quote issue and expiry, reservation holds and
  * cancellations, simulated delivery).
  *
- *   live mode   the real clock.
- *   demo mode   the demo calendar (getDemoNow(), SAFIRI_DEMO_DATE at 09:00
- *               UTC) plus one second per audit entry written so far.
+ *   real calendar   the real clock (live model mode, required sign-in, or
+ *                   SAFIRI_CALENDAR=real; see ./calendar.ts).
+ *   demo calendar   the demo calendar (getDemoNow(), SAFIRI_DEMO_DATE at 09:00
+ *                   UTC) plus one second per audit entry written so far.
  *
  * The demo rule keeps a demonstration on its own calendar (a trip paid in
  * the demonstration is paid in September, not on the day of the demo) while
@@ -22,13 +23,14 @@
  * and export DTSTAMP.
  */
 import { db } from "../db/store";
-import { getDemoNow, getRuntimeMode } from "../server/config";
+import { getDemoNow } from "../server/config";
+import { usesDemoCalendar } from "./calendar";
 
 let override: (() => number) | undefined;
 
 export function businessNowMs(): number {
   if (override) return override();
-  if (getRuntimeMode().mode !== "demo") return Date.now();
+  if (!usesDemoCalendar()) return Date.now();
   return getDemoNow().getTime() + db.state.auditLog.length * 1000;
 }
 

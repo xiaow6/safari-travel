@@ -25,6 +25,10 @@ export function legFromFlightOffer(f: FlightOffer, vatContext: VatContext = {}):
     durationMinutes: f.durationMinutes,
     arrivalDayOffset: f.arrivalDayOffset,
     bee: f.bbeeLevel,
+    ...(f.stops !== undefined ? { stops: f.stops } : {}),
+    ...(f.via ? { via: f.via, layoverMinutes: f.layoverMinutes } : {}),
+    ...(f.baggage ? { baggage: f.baggage } : {}),
+    ...(f.fareRules ? { fareRules: f.fareRules } : {}),
     simulated: f.source === "demo",
   };
   const vat = vatForBookingLeg({ kind: "flight", amountZar: f.totalForPaxZar, metadata }, vatContext);
