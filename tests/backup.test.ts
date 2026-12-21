@@ -101,11 +101,13 @@ describe("sample data, backup and restore from the command line (JSON file)", ()
  * /api/profile and prints the status and the date of birth it got back.
  */
 const PROFILE_IO = `
-const { bootStore, ensureBooted, shutdownStore } = await import("./lib/server/bootstrap.ts");
-const { db } = await import("./lib/db/store.ts");
-const session = await import("./lib/auth/session.ts");
-const { PROFILE_NOTICE } = await import("./lib/profile/notice.ts");
-const route = await import("./app/api/profile/route.ts");
+// Node 22 gives a TypeScript module's named exports under 'default' here; Node 24 gives them directly.
+const load = async (path) => { const m = await import(path); return { ...(m.default ?? {}), ...m }; };
+const { bootStore, ensureBooted, shutdownStore } = await load("./lib/server/bootstrap.ts");
+const { db } = await load("./lib/db/store.ts");
+const session = await load("./lib/auth/session.ts");
+const { PROFILE_NOTICE } = await load("./lib/profile/notice.ts");
+const route = await load("./app/api/profile/route.ts");
 await bootStore();
 ensureBooted();
 const user = db.state.users.find((u) => u.id === "USR-sipho");
