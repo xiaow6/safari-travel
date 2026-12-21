@@ -32,6 +32,8 @@ import { sampleExpenseReceipts, scenarioForSeedCart } from "./scenarios";
 import { assertDestinationAllowed, assertSubmissionJustified, cleanJustification, evaluateTripPolicy, holdForJustification, recordJustification, recordPolicyAtSubmission, refreshTripPolicy, submissionNeedsJustification } from "../policy";
 import { RequoteError, requoteExpiredLegs } from "../providers/requote";
 import { recordAlternatives } from "../policy/alternatives";
+import { businessNowIso, businessNowMs } from "./clock";
+import { checkProfilesBeforeBooking } from "./readiness";
 import { CHANGE_REQUEST_OPS, ChangeRequestError, decideChangeRequest, openChangeRequest, pendingChangeRequest } from "./changes";
 import { personas, safiriDslPrimer } from "../agents/prompts";
 import { parseDSL, type DSLNode } from "../parser/dsl";
@@ -283,7 +285,7 @@ export async function startTrip(
   let onBehalfGrantId: string | undefined;
   if (explicitOwnerId && explicitOwnerId !== initiator.id) {
     const grants = initiator.onBehalfGrants ?? [];
-    const now = getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
+    const now = businessNowMs();
     const valid = grants.find((g) =>
       g.grantorId === explicitOwnerId &&
       Number.isFinite(Date.parse(g.validUntil)) &&
@@ -326,7 +328,7 @@ export async function startTrip(
   }
 
   const tripId = newId("TRIP");
-  const businessNow = getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
+  const businessNow = businessNowMs();
   const trip: Trip = {
     id: tripId,
     orgId: initiator.orgId,
@@ -822,6 +824,13 @@ export async function advanceTrip(
     }
   }
 
+  // Traveller profiles before booking (lib/pipeline/readiness.ts): the owner's
+  // confirm-cart is also the retry of a trip waiting for profiles.
+  if (stageKey === "search" && opKey === "confirm-cart" && checkProfilesBeforeBooking(trip, actorId) === "hold") {
+    trip.updatedAt = new Date().toISOString();
+    return trip;
+  }
+
   // Apply effects.
   for (const effect of op.effects) {
     await applyEffect(effect, { trip, op, stage, actorId, note: opts.note });
@@ -900,6 +909,7 @@ async function onEnterStage(trip: Trip) {
           deltaPct: Math.round((delta / approved) * 10000) / 10000,
           cartTotalZar: cartTotal,
           approvedCapZar: approved,
+          businessAt: businessNowIso(),
         },
       });
       return;
@@ -1006,6 +1016,7 @@ async function autoCascade(
     const stage = getStage(stageKey);
     const op = stage && operationFor(stageKey, decision.opKey);
     if (!stage || !op) break;
+    if (stageKey === "search" && decision.opKey === "confirm-cart" && checkProfilesBeforeBooking(trip, "SYSTEM") === "hold") break;
 
     appendAudit({
       orgId: trip.orgId,
@@ -1264,7 +1275,7 @@ async function applyEffect(
         approverId,
         decision: effect.decision,
         note,
-        decidedAt: new Date().toISOString(),
+        decidedAt: businessNowIso(),
       });
       appendAudit({
         orgId: trip.orgId,
@@ -1294,7 +1305,8 @@ async function applyEffect(
         action: effect.action,
         subjectKind: "trip",
         subjectId: trip.id,
-        payload: { stage: stage.key, opKey: op.key },
+        // Business time of the step (lib/pipeline/clock.ts); the entry's own `at` is the real clock.
+        payload: { stage: stage.key, opKey: op.key, businessAt: businessNowIso() },
       });
       return;
 
@@ -1361,12 +1373,12 @@ async function checkSelfServicePolicy(trip: Trip): Promise<boolean> {
   trip.totalZar = total;
   if (!eligible) {
     trip.approvalWorkflow = createApprovalWorkflow(trip, "single");
-    appendAudit({ orgId: trip.orgId, actorId: "Approval-01", actorKind: "ai", action: "approval:self-service:escalated", subjectKind: "trip", subjectId: trip.id, payload: { totalZar: total, selfCapZar: cap } });
+    appendAudit({ orgId: trip.orgId, actorId: "Approval-01", actorKind: "ai", action: "approval:self-service:escalated", subjectKind: "trip", subjectId: trip.id, payload: { totalZar: total, selfCapZar: cap, businessAt: businessNowIso() } });
     return false;
   }
   if (!hasGateApproval(trip, "policy-auto")) {
-    trip.approvals.push({ stepId: "policy-auto", round: trip.approvalWorkflow?.round ?? 1, approverId: "Approval-01", decision: "auto", note: `Within the R ${cap} self-service allowance and configured policy. Traveller confirmation is still required.`, decidedAt: new Date().toISOString() });
-    appendAudit({ orgId: trip.orgId, actorId: "Approval-01", actorKind: "ai", action: "approval:auto:self-service", subjectKind: "trip", subjectId: trip.id, payload: { totalZar: total, selfCapZar: cap } });
+    trip.approvals.push({ stepId: "policy-auto", round: trip.approvalWorkflow?.round ?? 1, approverId: "Approval-01", decision: "auto", note: `Within the R ${cap} self-service allowance and configured policy. Traveller confirmation is still required.`, decidedAt: businessNowIso() });
+    appendAudit({ orgId: trip.orgId, actorId: "Approval-01", actorKind: "ai", action: "approval:auto:self-service", subjectKind: "trip", subjectId: trip.id, payload: { totalZar: total, selfCapZar: cap, businessAt: businessNowIso() } });
   }
   trip.approvedCapZar = total;
   return true;

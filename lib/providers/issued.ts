@@ -25,7 +25,7 @@ export function issuedOffersOf(trip: Trip): IssuedOffer[] {
 /** Remember offers a search returned for this trip. Drops expired entries. Call inside db.tx. */
 export function recordIssuedOffers(trip: Trip, kind: IssuedOffer["kind"], offers: ReadonlyArray<{ offerId: string; quoteExpiresAt: string }>): void {
   const now = providerNowMs();
-  const issuedAt = new Date().toISOString();
+  const issuedAt = new Date(now).toISOString();
   const kept = issuedOffersOf(trip).filter((o) => Date.parse(o.quoteExpiresAt) > now && !offers.some((n) => n.offerId === o.offerId));
   const added = offers.map((o) => ({ offerId: o.offerId, kind, issuedAt, quoteExpiresAt: o.quoteExpiresAt }));
   trip.issuedOffers = [...kept, ...added].slice(-MAX_ISSUED_OFFERS_PER_TRIP);

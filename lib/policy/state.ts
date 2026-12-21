@@ -18,11 +18,12 @@ export function refreshTripPolicy(trip: Trip): TripPolicyState | undefined {
   }
   // Alternatives (lib/policy/alternatives.ts) are searched, so they are not
   // recomputed here; they are kept while the legs they describe are unchanged.
-  const previous = trip.policy?.alternatives;
-  const alternatives = previous?.every((entry) => {
+  const unchanged = (entries: ReadonlyArray<{ legIndex: number; vendor: string; amountZar: number }> | undefined) => entries?.every((entry) => {
     const leg = trip.bookings[entry.legIndex];
     return leg && leg.status !== "cancelled" && leg.vendor === entry.vendor && leg.amountZar === entry.amountZar;
-  }) ? previous : undefined;
+  }) ? entries : undefined;
+  const alternatives = unchanged(trip.policy?.alternatives) as TripPolicyState["alternatives"];
+  const targetPrices = unchanged(trip.policy?.targetPrices) as TripPolicyState["targetPrices"];
   trip.policy = {
     outcome: evaluation.outcome,
     results: evaluation.results,
@@ -31,6 +32,7 @@ export function refreshTripPolicy(trip: Trip): TripPolicyState | undefined {
     destination: destinationNoticeForTrip(trip),
     cap: capCheckFor(trip)!,
     ...(alternatives ? { alternatives } : {}),
+    ...(targetPrices ? { targetPrices } : {}),
   };
   return trip.policy;
 }

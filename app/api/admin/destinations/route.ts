@@ -20,11 +20,18 @@
  * Both return { configured, levels[], destinations[{ code, level, note,
  * advisory, scope, name, country, knownCountry }], updatedAt, updatedBy };
  * PUT adds `changed` (true/false). Sending { destinations: [] } clears the list.
+ *
+ * Lost updates: PUT takes `updatedAt`, the value the page loaded (null when
+ * no list was configured). If the list was saved since → 409
+ * { code: "settings_changed", current: <view> }. Without `updatedAt` the save
+ * is accepted and the response carries `deprecation`. A save that changes
+ * nothing is accepted either way.
  */
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { db } from "@/lib/db/store";
 import { auditAdmin, badRequest, json, readObject, requireAdmin } from "@/lib/auth/admin";
 import { parseRestrictedDestinations, restrictedDestinationsView } from "@/lib/policy/destinations";
+import { nextVersion, SETTINGS_VERSION_DEPRECATION, settingsChangedBody, takeExpectedVersion, versionConflict } from "@/lib/policy/settings-version";
 
 export const runtime = "nodejs";
 
@@ -43,7 +50,10 @@ export async function PUT(req: Request) {
   if (admin instanceof Response) return admin;
   const body = await readObject(req);
   if (body instanceof Response) return body;
-  const parsed = parseRestrictedDestinations(body);
+  const version = takeExpectedVersion(body);
+  if ("error" in version) return badRequest(version.error, "updatedAt");
+  const deprecation = version.expected.present ? {} : { deprecation: SETTINGS_VERSION_DEPRECATION };
+  const parsed = parseRestrictedDestinations(version.rest);
   if (!parsed.ok) return badRequest(parsed.error, parsed.field || undefined);
 
   return db.tx(() => {
@@ -51,7 +61,8 @@ export async function PUT(req: Request) {
     if (!org) return json({ error: "organisation not found" }, 404);
     const before = org.restrictedDestinations?.destinations ?? [];
     const after = parsed.policy.destinations;
-    if (JSON.stringify(before) === JSON.stringify(after)) return json({ ...restrictedDestinationsView(org.restrictedDestinations), changed: false });
+    if (JSON.stringify(before) === JSON.stringify(after)) return json({ ...restrictedDestinationsView(org.restrictedDestinations), changed: false, ...deprecation });
+    if (versionConflict(org.restrictedDestinations?.updatedAt, version.expected)) return json(settingsChangedBody(restrictedDestinationsView(org.restrictedDestinations)), 409);
 
     const key = (d: { code: string }) => d.code;
     const added = after.filter((d) => !before.some((b) => key(b) === key(d)));
@@ -62,8 +73,8 @@ export async function PUT(req: Request) {
     });
     const cleared = after.length === 0;
     if (cleared) delete org.restrictedDestinations;
-    else org.restrictedDestinations = { destinations: after, updatedAt: new Date().toISOString(), updatedBy: admin.id };
+    else org.restrictedDestinations = { destinations: after, updatedAt: nextVersion(org.restrictedDestinations?.updatedAt), updatedBy: admin.id };
     auditAdmin(admin, "admin:destinations:update", "policy", org.id, { added, removed, updated, cleared });
-    return json({ ...restrictedDestinationsView(org.restrictedDestinations), changed: true });
+    return json({ ...restrictedDestinationsView(org.restrictedDestinations), changed: true, ...deprecation });
   });
 }

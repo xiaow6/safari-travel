@@ -155,8 +155,23 @@ export interface ReservationRequest {
   /** Offer chosen at search time, when the supplier issued one. */
   offerId?: string;
   travellerIds: string[];
+  /**
+   * Passenger identity for a real supplier, read through lib/profile
+   * bookingIdentityFor (audited). Only for the request: a provider must not
+   * echo it back, and callers never store it. The demo provider ignores it.
+   */
+  identities?: ReadonlyArray<BookingIdentity>;
   /** Same key for a retried request of the same reservation. */
   idempotencyKey: string;
+}
+
+export interface BookingIdentity {
+  travellerId: string;
+  givenNames: string;
+  surname: string;
+  nationality: string | null;
+  dateOfBirth: string;
+  document: { type: string; country: string; expiresOn: string; number: string };
 }
 
 export interface ReservationResult {

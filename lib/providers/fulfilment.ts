@@ -7,6 +7,10 @@
  * current provider and is written back to the trip the same way.
  */
 
+import { bookingIdentityFor, travellersReadyForBooking } from "../profile";
+import { getAuthMode } from "../server/config";
+import type { BookingIdentity } from "./types";
+import { businessNowIso } from "../pipeline/clock";
 import type { BookingLeg, Trip } from "../db/schema";
 import { appendAudit } from "../db/store";
 import { assertBookingAuthorised } from "../pipeline/approval";
@@ -22,10 +26,23 @@ export function needsReservation(leg: BookingLeg): boolean {
  * Already held or confirmed legs are left unchanged. Returns the legs reserved
  * by this call. Throws before contacting the provider if booking is not authorised.
  */
+/**
+ * With real sign-in, the identity of every traveller whose profile is
+ * complete, read through lib/profile bookingIdentityFor so each read is in
+ * the access trail. Passed to the provider with the reservation and never
+ * stored on the trip. Demonstration sign-in reads none.
+ */
+function passengerIdentities(trip: Trip): BookingIdentity[] | undefined {
+  if (getAuthMode() !== "required") return undefined;
+  const ready = travellersReadyForBooking(trip).travellers.filter((traveller) => traveller.ready);
+  return ready.map((traveller) => ({ travellerId: traveller.travellerId, ...bookingIdentityFor(trip, traveller.travellerId, "SYSTEM", "reservation") }));
+}
+
 export async function reserveBookings(trip: Trip, legs: readonly BookingLeg[] = trip.bookings): Promise<BookingLeg[]> {
   assertBookingAuthorised(trip);
   const provider = getReservationProvider();
   const reserved: BookingLeg[] = [];
+  const identities = legs.some(needsReservation) ? passengerIdentities(trip) : undefined;
   for (const leg of legs) {
     if (!needsReservation(leg)) continue;
     const legIndex = trip.bookings.indexOf(leg);
@@ -38,6 +55,7 @@ export async function reserveBookings(trip: Trip, legs: readonly BookingLeg[] = 
       amountZar: leg.amountZar,
       ...(offerIdOf(leg) ? { offerId: offerIdOf(leg) } : {}),
       travellerIds: [...trip.travellerIds],
+      ...(identities?.length ? { identities } : {}),
       idempotencyKey: `reserve:${trip.id}:${legIndex}:${leg.vendor}:${leg.amountZar}`,
     });
     // A planned flight's reference is its flight number; keep it once the PNR replaces it.
@@ -103,7 +121,7 @@ export async function settleTripPayment(trip: Trip): Promise<PaymentRecord> {
   trip.paymentRecord = {
     chargedZar,
     cardLast4: result.cardLast4 ?? "",
-    settledAt: result.settledAt ?? new Date().toISOString(),
+    settledAt: result.settledAt ?? businessNowIso(),
     reference: result.reference,
   };
   for (const leg of trip.bookings) {

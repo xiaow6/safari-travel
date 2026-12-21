@@ -36,6 +36,7 @@ import { cleanJustification, MIN_JUSTIFICATION_CHARS } from "../policy/justifica
 import { refreshTripPolicy } from "../policy/state";
 import { vatForBookingLeg } from "../tax/vat";
 import { addDays, daysBetween, isoDate } from "../travel/time";
+import { businessNowIso } from "./clock";
 import { auditConflicts, createApprovalWorkflow } from "./approval";
 import type { StageKey } from "./stages";
 
@@ -106,7 +107,7 @@ export async function openChangeRequest(trip: Trip, stageKey: StageKey, opKey: s
     type,
     reason,
     requestedBy: actorId,
-    requestedAt: new Date().toISOString(),
+    requestedAt: businessNowIso(),
     fromStage: stageKey as TripChangeRequest["fromStage"],
     round,
     status: "pending",
@@ -125,7 +126,7 @@ export async function openChangeRequest(trip: Trip, stageKey: StageKey, opKey: s
     orgId: trip.orgId, actorId, actorKind: "human", action: "trip:change:requested",
     subjectKind: "trip", subjectId: trip.id,
     payload: {
-      changeRequestId: request.id, type, reason, round, fromStage: request.fromStage,
+      changeRequestId: request.id, type, reason, round, fromStage: request.fromStage, businessAt: request.requestedAt,
       currentTotalZar, proposedTotalZar, deltaZar: request.deltaZar,
       legs: legs.map((leg) => ({ legIndex: leg.legIndex, action: leg.action, vendor: leg.from.vendor, fromZar: leg.from.amountZar, toZar: leg.to?.amountZar ?? null })),
       approvers: workflow.steps.map((step) => `${step.key}:${step.actorId}`),
@@ -254,7 +255,7 @@ export async function decideChangeRequest(trip: Trip, stageKey: StageKey, opKey:
   const dual = trip.approvalWorkflow?.kind === "dual";
   const hint = stageKey === "finance-approve" ? "cfo" : dual ? "dept-head" : "manager";
   const decision = approve ? "approve" : "decline";
-  const decidedAt = new Date().toISOString();
+  const decidedAt = businessNowIso();
   trip.approvals.push({ stepId: stageKey, round: request.round, approverId: actorId, decision, ...(note ? { note } : {}), decidedAt });
   appendAudit({
     orgId: trip.orgId, actorId, actorKind: "human", action: `approval:${decision}:${hint}`,
@@ -275,7 +276,7 @@ export async function decideChangeRequest(trip: Trip, stageKey: StageKey, opKey:
     // The same entry as a booking's first decision, so the finance approver is asked.
     appendAudit({
       orgId: trip.orgId, actorId, actorKind: "human", action: "stage:approve:approve",
-      subjectKind: "trip", subjectId: trip.id, payload: { stage: stageKey, opKey, changeRequestId: request.id },
+      subjectKind: "trip", subjectId: trip.id, payload: { stage: stageKey, opKey, changeRequestId: request.id, businessAt: decidedAt },
     });
   } else {
     Object.assign(request, { decidedBy: actorId, decidedAt, ...(note ? { note } : {}) });
@@ -330,7 +331,7 @@ async function carryOut(trip: Trip, request: TripChangeRequest, actorId: string)
     paymentReference = result.reference;
     (record.adjustments ??= []).push({
       kind: paymentDeltaZar > 0 ? "charge" : "refund", amountZar: amount.amount, reference: result.reference,
-      settledAt: result.settledAt ?? new Date().toISOString(), changeRequestId: request.id,
+      settledAt: result.settledAt ?? businessNowIso(), changeRequestId: request.id,
     });
     record.chargedZar += paymentDeltaZar;
   }
@@ -348,7 +349,7 @@ async function carryOut(trip: Trip, request: TripChangeRequest, actorId: string)
   }
   refreshTripPolicy(trip);
   request.status = "completed";
-  request.result = { completedAt: new Date().toISOString(), paymentDeltaZar, paymentReference, cancelledReferences, newReferences };
+  request.result = { completedAt: businessNowIso(), paymentDeltaZar, paymentReference, cancelledReferences, newReferences };
   appendAudit({
     orgId: trip.orgId, actorId: "SYSTEM", actorKind: "system", action: "trip:change:completed",
     subjectKind: "trip", subjectId: trip.id,
@@ -362,7 +363,7 @@ async function carryOut(trip: Trip, request: TripChangeRequest, actorId: string)
 }
 
 function markLinkedClaims(trip: Trip, request: TripChangeRequest, refundedZar: number, actorId: string): void {
-  const at = new Date().toISOString();
+  const at = businessNowIso();
   for (const claim of db.state.trips.filter((candidate) => candidate.pipeline === "expense" && candidate.sourceTripId === trip.id)) {
     claim.sourceBookingCancelled = { at, changeRequestId: request.id, refundedZar };
     claim.updatedAt = at;

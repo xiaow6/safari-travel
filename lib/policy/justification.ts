@@ -7,6 +7,7 @@
  * (`policyJustification`), written to the audit log, and shown to approvers.
  * The runner checks it at plan → approval (advanceTrip, confirm-plan).
  */
+import { businessNowIso } from "../pipeline/clock";
 import { appendAudit } from "../db/store";
 import type { PolicyJustification, SubmissionHold, Trip } from "../db/schema";
 import type { PolicyEvaluation, PolicyRuleId } from "./rules";
@@ -71,7 +72,7 @@ export function recordJustification(trip: Trip, text: string, actorId: string, e
   const record: PolicyJustification = {
     text,
     submittedBy: actorId,
-    at: new Date().toISOString(),
+    at: businessNowIso(),
     outcome: evaluation?.outcome ?? "within",
     ruleIds: evaluation ? exceptionIds(evaluation) : [],
     round: trip.approvalWorkflow?.round ?? 1,
@@ -103,7 +104,7 @@ export function holdForJustification(trip: Trip): boolean {
       outcome: evaluation?.outcome ?? "within",
       ruleIds: evaluation ? exceptionIds(evaluation) : [],
       results: evaluation?.results ?? [],
-      at: new Date().toISOString(),
+      at: businessNowIso(),
       destination,
     };
     return true;
@@ -119,7 +120,7 @@ export function holdForJustification(trip: Trip): boolean {
     outcome: evaluation.outcome,
     ruleIds: exceptionIds(evaluation),
     results: evaluation.results,
-    at: new Date().toISOString(),
+    at: businessNowIso(),
   };
   trip.submissionHold = hold;
   return true;

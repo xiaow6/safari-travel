@@ -11,6 +11,7 @@ import type { LegAlternative, Trip } from "../db/schema";
 import { getInventoryProvider } from "../providers";
 import { evaluateOfferForTrip, itemFromFlightOffer, itemFromHotelOffer, itemFromLeg, policyContextFor } from "./trip";
 import { evaluateOption } from "./rules";
+import { legTargetPrices } from "./target-price";
 
 export async function computeAlternatives(trip: Trip): Promise<LegAlternative[]> {
   const ctx = policyContextFor(trip.ownerId, trip.costCentreId, trip);
@@ -42,14 +43,16 @@ export async function computeAlternatives(trip: Trip): Promise<LegAlternative[]>
 }
 
 /**
- * Store the alternatives on trip.policy and, when the trip has a submission
+ * Store the alternatives and target prices (lib/policy/target-price.ts) on trip.policy and, when the trip has a submission
  * record for this round, on policyAtSubmission. Call inside db.tx.
  */
 export async function recordAlternatives(trip: Trip): Promise<LegAlternative[]> {
   const alternatives = await computeAlternatives(trip);
-  if (trip.policy) trip.policy.alternatives = alternatives;
+  const targetPrices = await legTargetPrices(trip);
+  if (trip.policy) Object.assign(trip.policy, { alternatives, targetPrices });
   if (trip.policyAtSubmission && trip.policyAtSubmission.round === (trip.approvalWorkflow?.round ?? 1)) {
     trip.policyAtSubmission.alternatives = structuredClone(alternatives);
+    trip.policyAtSubmission.targetPrices = structuredClone(targetPrices);
   }
   return alternatives;
 }

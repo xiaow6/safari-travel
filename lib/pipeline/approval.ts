@@ -1,4 +1,5 @@
 import { appendAudit, db } from "../db/store";
+import { businessNowIso } from "./clock";
 import type { Trip, TripApprovalWorkflow } from "../db/schema";
 import type { User } from "../db/schema";
 import {
@@ -153,7 +154,7 @@ export function resolveRouteAtSubmission(trip: Trip, actorId: string): void {
   appendAudit({
     orgId: trip.orgId, actorId, actorKind: "human", action: "approval:route:resolved",
     subjectKind: "trip", subjectId: trip.id,
-    payload: { requestedKind: before.kind, route: routeSummary(trip.approvalWorkflow), totalZar: cartTotal(trip), travellers: trip.travellerIds.length },
+    payload: { requestedKind: before.kind, route: routeSummary(trip.approvalWorkflow), totalZar: cartTotal(trip), travellers: trip.travellerIds.length, businessAt: businessNowIso() },
   });
 }
 
@@ -175,7 +176,7 @@ export function resolveRouteForReapproval(trip: Trip): void {
   appendAudit({
     orgId: trip.orgId, actorId: "SYSTEM", actorKind: "system", action: "approval:route:re-resolved",
     subjectKind: "trip", subjectId: trip.id,
-    payload: { from, to, routeChanged: from.kind !== to.kind || from.approvers.join() !== to.approvers.join(), totalZar: cartTotal(trip) },
+    payload: { from, to, routeChanged: from.kind !== to.kind || from.approvers.join() !== to.approvers.join(), totalZar: cartTotal(trip), businessAt: businessNowIso() },
   });
 }
 

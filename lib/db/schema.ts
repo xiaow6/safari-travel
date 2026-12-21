@@ -38,6 +38,23 @@ export interface Organization {
   hotelCaps?: HotelCapPolicy;
   /** Destinations that are blocked, need extra approval or carry an advisory (Navan R13). Missing means none. */
   restrictedDestinations?: RestrictedDestinationPolicy;
+  /** Whether traveller profiles must be complete before booking (lib/pipeline/readiness.ts). Missing means off. */
+  profileRequirement?: ProfileRequirementPolicy;
+}
+
+export interface ProfileRequirementPolicy {
+  /** On: with real sign-in a trip waits before booking until every traveller's profile is complete. */
+  requireCompleteBeforeBooking: boolean;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+/** A traveller whose profile a booking still needs; field names only, never values. */
+export interface ProfileGapEntry {
+  travellerId: string;
+  name: string;
+  /** lib/profile MissingItem values: legal-name, travel-document, document-expired, date-of-birth, nationality. */
+  missing: string[];
 }
 
 /**
@@ -428,6 +445,14 @@ export interface Trip {
    * after the claim was created. The claim stays open; see changes.ts.
    */
   sourceBookingCancelled?: { at: string; changeRequestId: string; refundedZar: number };
+  /**
+   * Booking waits for traveller profiles (organisation setting on, real
+   * sign-in): set at search → book, re-checked on the owner's confirm-cart,
+   * removed when complete. `since` is when it started waiting.
+   */
+  profileHold?: { since: string; checkedAt: string; travellers: ProfileGapEntry[] };
+  /** Setting off (or demonstration sign-in): booked anyway with these gaps; set at search → book. */
+  profileWarning?: { at: string; travellers: ProfileGapEntry[] };
   totalZar: number;
   bookings: BookingLeg[];
   approvals: ApprovalDecision[];
@@ -481,6 +506,8 @@ export interface TripPolicyState {
    * policy, the cheapest in-policy option from the search it came from.
    */
   alternatives?: LegAlternative[];
+  /** Target price per searched leg (Navan P3, display only; lib/policy/target-price.ts). */
+  targetPrices?: LegTargetPrice[];
 }
 
 /** The trip total against the tier cap and the cost-centre budget. */
@@ -494,6 +521,25 @@ export interface PolicyCapCheck {
   differenceZar: number | null;
   /** Cost-centre budget still available; null when unknown. */
   budgetRemainingZar: number | null;
+}
+
+/** What a search suggests a leg should cost, and the chosen option's saving against it. */
+export interface TargetPrice {
+  /** Reference price for the whole leg (all travellers / all rooms and nights); null when the search returned nothing. */
+  referenceZar: number | null;
+  /** "hotel-cap": the stay's nightly caps × nights × rooms; "median": the median of the options returned. */
+  basis: "hotel-cap" | "median" | null;
+  /** Options the search returned. */
+  optionCount: number;
+}
+
+export interface LegTargetPrice extends TargetPrice {
+  legIndex: number;
+  kind: "flight" | "hotel";
+  vendor: string;
+  amountZar: number;
+  /** referenceZar − amountZar: positive when the chosen option is cheaper than the target; null without a reference. */
+  savingZar: number | null;
 }
 
 export interface LegAlternative {
@@ -600,6 +646,8 @@ export interface PolicySubmissionRecord {
   cap?: PolicyCapCheck;
   /** Cheapest in-policy option per leg that was not within policy, at submission. */
   alternatives?: LegAlternative[];
+  /** Target price per searched leg (Navan P3, display only; lib/policy/target-price.ts). */
+  targetPrices?: LegTargetPrice[];
 }
 
 export interface ApprovalDecision {

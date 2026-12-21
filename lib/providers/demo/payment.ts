@@ -15,6 +15,8 @@ type RecordedPayment = NonNullable<Trip["paymentRecord"]>;
 export interface DemoPaymentProviderOptions {
   /** Where previously settled demo payments are found. Defaults to the local trip store. */
   findRecorded?: (reference: string) => RecordedPayment | undefined;
+  /** Business clock for settlement times. Defaults to the real clock. */
+  now?: () => number;
 }
 
 function findInStore(reference: string): RecordedPayment | undefined {
@@ -23,6 +25,7 @@ function findInStore(reference: string): RecordedPayment | undefined {
 
 export function createDemoPaymentProvider(options: DemoPaymentProviderOptions = {}): PaymentProvider {
   const findRecorded = options.findRecorded ?? findInStore;
+  const now = options.now ?? Date.now;
   return {
     id: "demo",
 
@@ -35,7 +38,7 @@ export function createDemoPaymentProvider(options: DemoPaymentProviderOptions = 
         reference: demoReference("CHG", request.tripId, request.amount.amount, ...(request.idempotencyKey.startsWith("change:") ? [request.idempotencyKey] : [])),
         status: "settled",
         amount: { ...request.amount },
-        settledAt: new Date().toISOString(),
+        settledAt: new Date(now()).toISOString(),
         cardLast4: DEMO_CARD_LAST4,
       };
     },
@@ -49,7 +52,7 @@ export function createDemoPaymentProvider(options: DemoPaymentProviderOptions = 
         reference: demoReference("RFD", request.tripId, request.originalReference, request.amount.amount),
         status: "settled",
         amount: { ...request.amount },
-        settledAt: new Date().toISOString(),
+        settledAt: new Date(now()).toISOString(),
         cardLast4: DEMO_CARD_LAST4,
       };
     },
