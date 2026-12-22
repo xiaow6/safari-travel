@@ -293,3 +293,89 @@ function FeedbackRow({ note: n, onOpenTrip, onChanged }: { note: Note; onOpenTri
     </li>
   );
 }
+
+/* ---------- Round 12b: pilot readiness (GET /api/admin/pilot-readiness; org-admin.md "Round 12" O4) ---------- */
+
+type ReadinessStatus = "ok" | "warning" | "action" | "unknown";
+type ReadinessCheck = { id: string; title: string; status: ReadinessStatus; detail: string; action: string | null; people?: Array<{ id: string; name: string; reason: string }>; count?: number };
+type PilotReadiness = { generatedAt: string; ready: boolean; counts: Record<ReadinessStatus, number>; checks: ReadinessCheck[] };
+
+const STATUS_TEXT: Record<ReadinessStatus, string> = { ok: "Ready", warning: "Check", action: "Needs action", unknown: "Cannot check" };
+const STATUS_TONE: Record<ReadinessStatus, string | undefined> = { ok: "savanna", warning: "amber", action: "rose", unknown: undefined };
+/** Where an administrator fixes each line. */
+const CHECK_PAGE: Record<string, { target: string; label: string }> = {
+  "sign-in": { target: "admin-organisation", label: "Open Organisation" },
+  mail: { target: "admin-notifications", label: "Open Notifications" },
+  "privacy-notice": { target: "admin-users", label: "Open Users" },
+  approvers: { target: "admin-users", label: "Open Users" },
+  "base-city": { target: "admin-organisation", label: "Open Organisation" },
+  "travel-desk": { target: "admin-users", label: "Open Users" },
+};
+
+export function AdminReadinessPage({ onNavigate }: { onNavigate: (id: string) => void }) {
+  const [data, setData] = useState<PilotReadiness | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [reload, setReload] = useState(0);
+  const [mail, setMail] = useState<{ busy: boolean; text: string | null; failed: boolean }>({ busy: false, text: null, failed: false });
+  useEffect(() => {
+    let dead = false;
+    setError(null);
+    apiJson<PilotReadiness>("/api/admin/pilot-readiness").then((j) => { if (!dead) setData(j); }).catch((e) => { if (!dead) setError(e); });
+    return () => { dead = true; };
+  }, [reload]);
+  const sendTest = async () => {
+    setMail({ busy: true, text: null, failed: false });
+    try {
+      const j = await apiJson<{ queued: boolean; to: string }>("/api/admin/pilot-readiness/test-email", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      setMail({ busy: false, failed: false, text: `A test message is queued for ${j.to}. The mail line below follows it: sent, or the reason it failed.` });
+      setReload((n) => n + 1);
+    } catch (e) {
+      setMail({ busy: false, failed: true, text: e instanceof ApiError ? e.message : "The test message could not be queued." });
+    }
+  };
+  return (
+    <div className="page">
+      <PageHeader section="Administration · System" title="Pilot readiness">
+        {data && (data.ready ? <Chip tone="savanna" dot>Ready for the pilot</Chip> : <Chip tone="rose" dot>{data.counts.action} to fix</Chip>)}
+      </PageHeader>
+      <div className="page-scroll"><div className="page-content admin-content">
+        <p className="admin-intro">What Safiri can check before real travellers use it. A line marked Needs action blocks the pilot; Check is worth a look. Nothing on this page changes a setting.</p>
+        <div className="desk-tools">
+          <button type="button" className="btn btn--secondary" onClick={() => void sendTest()} disabled={mail.busy} data-testid="readiness-test-email">
+            <Icon name="mail" size={12}/> {mail.busy ? "Queuing…" : "Send me a test e-mail"}
+          </button>
+          <button type="button" className="btn btn--ghost" onClick={() => setReload((n) => n + 1)}><Icon name="refresh" size={12}/> Check again</button>
+          {data && <span className="admin-muted">Checked {formatDateTime(data.generatedAt)}</span>}
+        </div>
+        {mail.text && <div role={mail.failed ? "alert" : "status"} className={mail.failed ? "login-alert" : "admin-saved"} data-testid="readiness-test-email-result">{mail.text}</div>}
+        {error != null && <PageError error={error} onRetry={() => setReload((n) => n + 1)}/>}
+        {!data && error == null && <PageLoading label="Checking…"/>}
+        {data && (
+          <section className="card readiness-list" aria-label="Readiness checks" data-testid="readiness-checks">
+            <ul>
+              {data.checks.map((c) => (
+                <li key={c.id} className={`is-${c.status}`} data-testid="readiness-check" data-check={c.id} data-status={c.status}>
+                  <div className="readiness-line">
+                    <Chip tone={STATUS_TONE[c.status]} dot>{STATUS_TEXT[c.status]}</Chip>
+                    <strong>{c.title}</strong>
+                    {CHECK_PAGE[c.id] && c.status !== "ok" && (
+                      <button type="button" className="btn btn--ghost btn--sm" onClick={() => onNavigate(CHECK_PAGE[c.id].target)}>{CHECK_PAGE[c.id].label}</button>
+                    )}
+                  </div>
+                  <p>{c.detail}</p>
+                  {c.action && <p className="readiness-action"><Icon name="arrow" size={11}/> {c.action}</p>}
+                  {c.people && c.people.length > 0 && (
+                    <details>
+                      <summary>{(c.count ?? c.people.length) === 1 ? "1 person" : `${c.count ?? c.people.length} people`}{c.count && c.count > c.people.length ? ` (first ${c.people.length} shown)` : ""}</summary>
+                      <ul className="readiness-people">{c.people.map((p) => <li key={p.id}><strong>{p.name}</strong> <span className="admin-muted">{p.reason}</span></li>)}</ul>
+                    </details>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </div></div>
+    </div>
+  );
+}

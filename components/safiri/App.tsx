@@ -1,6 +1,6 @@
 "use client";
 
-import { AdminFeedbackPage, WhoIsTravellingPage, maySeeTravelling } from "./ops-pages";
+import { AdminFeedbackPage, AdminReadinessPage, WhoIsTravellingPage, maySeeTravelling } from "./ops-pages";
 import { TravelDeskPage, mayUseTravelDesk } from "./travel-desk";
 import { AdminAuditPage, AdminCostCentresPage, AdminFxRatesPage, AdminOrganisationPage } from "./admin-org";
 import { useEffect, useState } from "react";
@@ -104,6 +104,7 @@ const Inner = () => {
       case "admin-fx-rates": return <AdminFxRatesPage/>;
       case "admin-audit": return <AdminAuditPage onOpenTrip={openLiveTrip}/>;
       case "admin-feedback": return <AdminFeedbackPage onOpenTrip={openLiveTrip}/>;
+      case "admin-readiness": return <AdminReadinessPage onNavigate={navigate}/>;
       case "travelling":   return sessionRequired && maySeeTravelling(user) ? <WhoIsTravellingPage onOpenTrip={openLiveTrip}/> : <DeskOnly title="Who is travelling" text="Administrators, finance, the travel desk and managers see who is away."/>;
       case "expense-review": return <ExpenseReviewPage onOpenTrip={openLiveTrip}/>;
       case "travel-desk":  return sessionRequired && mayUseTravelDesk(user) ? <TravelDeskPage onOpenTrip={openLiveTrip}/> : <DeskOnly/>;

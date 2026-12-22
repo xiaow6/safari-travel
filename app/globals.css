@@ -1474,3 +1474,50 @@ html:has(.safiri-shell) { overflow: hidden; overflow: clip; height: 100%; }
 .brief-travellers li { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2); font-size: 12.5px; color: var(--text-strong); }
 .brief-traveller-tag { font-size: 10px; color: var(--brand); }
 .brief-traveller-sub { font-size: 11px; color: var(--text-3); }
+/* Round 12b: who to ticket */
+.desk-travellers { margin: 4px 0 12px; }
+.desk-travellers ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 8px; }
+.desk-travellers li { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); display: grid; gap: 6px; font-size: 12.5px; }
+.desk-travellers li.is-incomplete { border-color: var(--amber); }
+.desk-traveller-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.desk-traveller-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; margin: 0; }
+.desk-traveller-facts dt { font-size: 9px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.08em; font-family: var(--font-mono); }
+.desk-traveller-facts dd { margin: 0; color: var(--text-strong); overflow-wrap: anywhere; }
+.desk-traveller-facts .is-missing, .desk-traveller-facts dd.is-missing { color: var(--amber); }
+.desk-travellers p { margin: 0; font-size: 12px; }
+/* Round 12b: brief form and people picker (V4) */
+.brief-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+.brief-travellers li.is-unnamed, .brief-form-people li.is-unnamed { border-style: dashed; color: var(--amber); }
+.brief-form { display: grid; gap: 14px; margin-bottom: 16px; }
+.brief-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 14px; }
+.brief-form label, .people-picker label { display: grid; gap: 5px; font-size: 12px; color: var(--text-2); min-width: 0; }
+.brief-form label > span:first-child, .people-picker label > span:first-child, .brief-form-people legend { font-size: 9px; text-transform: uppercase; letter-spacing: 0.08em; font-family: var(--font-mono); color: var(--text-3); }
+.brief-form .input { width: 100%; min-width: 0; }
+.brief-form-wide { grid-column: 1 / -1; }
+.brief-form .is-invalid .input, .brief-form-people.is-invalid { border-color: var(--rose); }
+.brief-form-error { color: var(--rose); font-size: 11.5px; }
+.brief-form-people { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 0; display: grid; gap: 10px; }
+.brief-form-people legend { padding: 0 4px; }
+.brief-form-people ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.brief-form-people li { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; background: var(--surface-2); }
+.people-picker { display: grid; gap: 6px; position: relative; }
+.people-picker-results { list-style: none; margin: 0; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); max-height: 240px; overflow: auto; }
+.people-picker-results li > .admin-muted { padding: 6px 8px; display: block; }
+.people-picker-results button { all: unset; box-sizing: border-box; cursor: pointer; display: flex; flex-wrap: wrap; gap: 2px 10px; width: 100%; padding: 6px 8px; border-radius: 6px; font-size: 12.5px; }
+.people-picker-results button:hover, .people-picker-results button:focus-visible { background: var(--surface-2); outline: 1px solid var(--brand-border); }
+.brief-form-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.brief-form-actions .admin-muted { margin-right: auto; font-size: 12px; }
+.btn.btn--sm { height: 28px; padding: 0 10px; font-size: 12px; }
+.brief-form-people li .btn.btn--sm { height: 22px; width: 22px; padding: 0; justify-content: center; border-radius: 999px; }
+/* Round 12b: pilot readiness */
+.readiness-list ul { list-style: none; margin: 0; padding: 0; }
+.readiness-list > ul > li { padding: 12px 16px; border-top: 1px solid var(--border); display: grid; gap: 4px; font-size: 13px; }
+.readiness-list > ul > li:first-child { border-top: 0; }
+.readiness-list > ul > li.is-action { box-shadow: inset 3px 0 0 var(--rose); }
+.readiness-list > ul > li.is-warning { box-shadow: inset 3px 0 0 var(--amber); }
+.readiness-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.readiness-line .btn { margin-left: auto; }
+.readiness-list p { margin: 0; color: var(--text-2); }
+.readiness-action { color: var(--text-strong) !important; display: flex; gap: 6px; align-items: baseline; }
+.readiness-list details summary { cursor: pointer; font-size: 12px; color: var(--text-2); }
+.readiness-people { display: grid; gap: 3px; margin-top: 6px !important; font-size: 12px; }

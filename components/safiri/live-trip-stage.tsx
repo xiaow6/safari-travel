@@ -93,6 +93,7 @@ const DECISION_OPS = new Set(["approve", "decline", "finance-approve", "finance-
 const CHANGE_ERRORS: Record<string, string> = {
   change_not_allowed: "This trip can't be changed or cancelled at this point.",
   change_pending: "A change or cancellation request is already waiting for a decision on this trip.",
+  travellers_unnamed: "Some travellers are still to be named. Choose who they are under Your trip → Change details, then submit.",
   change_unavailable: "The supplier no longer offers this change in the simulated inventory. Nothing was changed.",
   offer_not_issued: "That option was not offered for this trip. Choose one of the listed options.",
   offer_unknown: "That option is no longer known. Load the options again.",
@@ -133,11 +134,12 @@ function whatHappened(fresh: LiveTrip, body: StaleBody): string {
 
 export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }: { tripId: string; onBack: () => void; backLabel?: string; onOpenTrip?: (id: string) => void }) => {
   const [trip, setTrip] = useState<LiveTrip | null>(null);
+  const sameIds = (a?: string[], b?: string[]) => (a ?? []).join() === (b ?? []).join();
   // Round 12: action responses carry the stored trip only; keep the GET's display extras (names, route preview).
   const setTripKeeping = (next: LiveTrip) => setTrip((cur: any) => {
     const n: any = next;
     if (!cur || cur.id !== n.id) return next;
-    return { ...n, travellers: n.travellers ?? cur.travellers, ownerName: n.ownerName ?? cur.ownerName, approvalDue: n.approvalDue ?? (n.stage === cur.stage ? cur.approvalDue : undefined), approvalPreview: (n.stage ?? "plan") === "plan" ? (n.approvalPreview ?? cur.approvalPreview) : n.approvalPreview };
+    return { ...n, travellers: n.travellers ?? (sameIds(n.travellerIds, cur.travellerIds) ? cur.travellers : undefined), ownerName: n.ownerName ?? cur.ownerName, approvalDue: n.approvalDue ?? (n.stage === cur.stage ? cur.approvalDue : undefined), approvalPreview: (n.stage ?? "plan") === "plan" ? (n.approvalPreview ?? cur.approvalPreview) : n.approvalPreview };
   });
   // Set right after the signed-in person decides someone else's request (U10).
   const [decided, setDecided] = useState<DecisionMade | null>(null);
@@ -438,7 +440,7 @@ export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }
       <div className="trip-summary">
         <Kv l={trip.pipeline === "expense" ? "Expense claim" : "Trip"} v={`${trip.origin && trip.pipeline !== "expense" ? `${trip.origin} → ` : ""}${trip.destination || "—"}`}/>
         <Kv l="Workflow" v={workflowLabel(trip)}/>
-        <Kv l="Travellers" v={String(trip.travellerIds?.length ?? 0)}/>
+        <Kv l="Travellers" v={(() => { const named = trip.travellerIds?.length ?? 0; const unnamed = (trip as { unnamedTravellers?: number }).unnamedTravellers ?? 0; return unnamed > 0 ? `${named + unnamed} · ${unnamed} to be named` : String(named); })()}/>
         <Kv l={isTerminal ? "Status" : myDecision ? "Your decision" : waitingOn ? "Waiting on" : "Next step"} v={isTerminal ? (trip.status === "cancelled" ? "Cancelled" : trip.pipeline === "expense" ? "Reconciled" : "Completed") : waitingOn ? `${waitingOn.actorName} · ${waitingOn.roleLabel}` : stepLabel(trip, { finance: financeReader })} strong={Boolean(waitingOn)}/>
         <Kv l={trip.pipeline === "expense" ? "Claim total" : "Trip total"} v={<Rand amount={totalZar}/>} mono total/>
       </div>
