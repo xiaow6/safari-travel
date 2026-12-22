@@ -442,6 +442,22 @@ describe("round 10 R1: a typed request waits for its traveller", () => {
   });
 });
 
+describe("round 11 Y2: the guided cart only for a party the organisation can staff", () => {
+  it("with nobody to travel with, the five-person fixture is not used and the cart is priced for the one traveller", async () => {
+    const fixture = (await import("../lib/pipeline/scenarios")).SCENARIOS.find((s) => s.id === "03")!;
+    userOf(fixture.seedActorId!).department = "Solo desk"; // no colleagues to fill the party
+    const trip = await tx(() => runner.startTrip(fixture.seedPrompt, { initiatorId: fixture.seedActorId, tripSeed: structuredClone(fixture.seedTrip) as never })) as Trip;
+    assert.deepEqual(trip.travellerIds, [fixture.seedActorId]);
+    assert.notEqual(trip.totalZar, 29_860, "not the five-person price");
+    assert.ok(trip.bookings.length > 0, "a cart for the one traveller");
+    assert.ok(trip.bookings.every((leg) => !leg.metadata || leg.metadata.pax === undefined || leg.metadata.pax === 1), JSON.stringify(trip.bookings.map((l) => l.metadata)));
+    assert.equal(trip.stage, "plan", "it waits for review like a typed request");
+    assert.equal(trip.reviewBeforeSubmit, true);
+    const audit = store.db.state.auditLog.find((e) => e.subjectId === trip.id && e.action === runner.SHORT_PARTY_ACTION)!;
+    assert.deepEqual({ requested: (audit.payload as any).requested, found: (audit.payload as any).found }, { requested: 5, found: 1 });
+  });
+});
+
 describe("round 10 R6: policy wording", () => {
   it("hotel limits count nights and rooms, flights name cities, and the reason error names rules, not ids", async () => {
     const { evaluateItem } = await import("../lib/policy/rules");

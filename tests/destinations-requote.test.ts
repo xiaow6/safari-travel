@@ -477,3 +477,32 @@ describe("clarify and search access", () => {
     assert.ok((tripOf(trip.id).issuedOffers?.length ?? 0) > issued);
   });
 });
+
+describe("round 11 Y3: a route nobody can decide says why", () => {
+  it("the department head's own two-step request names the conflict and the setting to change", async () => {
+    setDestinations([{ code: "NG", level: "extra-approval", note: "Security review for Nigeria." }]);
+    process.env.SAFIRI_AUTH_MODE = "required";
+    try {
+      const trip = await tx(() => runner.startTrip("Fly me from Johannesburg to Lagos on 2026-10-06, returning 2026-10-07, for a client meeting.", { initiatorId: "USR-tshabalala" }));
+      assert.equal(trip.stage, "plan");
+      const { ApprovalConflictError } = await import("../lib/pipeline/approval");
+      const { ApprovalRoutingError } = await import("../lib/org/approval-policy");
+      await assert.rejects(
+        tx(() => runner.advanceTrip(trip.id, "confirm-plan", { actorId: "USR-tshabalala", justification: "Client meeting in Lagos, needed." })),
+        (error: InstanceType<typeof ApprovalConflictError>) => {
+          assert.ok(error instanceof ApprovalRoutingError, "still a routing failure: 409 approval_routing_unresolved");
+          assert.equal(error.code, "approval_routing_unresolved");
+          assert.equal(error.reason, "conflict_no_approver");
+          assert.equal(error.stage, "approve");
+          assert.equal(error.userMessage, "You are the department head for Risk & Compliance, so you cannot decide your own request. You have no manager in Safiri, and the finance approver, Mandla Pieterse, already decides step two as CFO. Ask an administrator to name another approver for step one.");
+          assert.match(error.adminAction, /^Approval settings: name another department head for Risk & Compliance \(Department heads\), or set Lerato Tshabalala's manager \(People\)/);
+          assert.doesNotMatch(error.userMessage, /no approver is set up|USR-/);
+          return true;
+        },
+      );
+      assert.equal(tripOf(trip.id).stage, "plan", "nothing was submitted");
+    } finally {
+      delete process.env.SAFIRI_AUTH_MODE;
+    }
+  });
+});

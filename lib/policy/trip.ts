@@ -8,6 +8,7 @@ import type { BookingLeg, HotelCapPolicy, PolicyCapCheck, Trip } from "../db/sch
 import { resolveCity } from "../agents/inventory-gen";
 import type { FlightOffer, HotelOffer } from "../providers/types";
 import { destinationNoticeForTrip, orgRestrictedDestinations } from "./destinations";
+import { budgetPosition } from "./budget";
 import { evaluateCart, evaluateOption, TIER_CAP_ZAR, type PolicyContext, type PolicyEvaluation, type PolicyItem } from "./rules";
 
 /** The organisation's current hotel caps, if it has any. */
@@ -36,7 +37,8 @@ export function policyContextFor(travellerId: string, costCentreId?: string, tri
   const cc = db.state.costCentres.find((c) => c.id === (costCentreId ?? traveller.costCentreId));
   return {
     travellerTier: traveller.tier,
-    budgetRemainingZar: cc ? cc.budgetZarFy - cc.spentZarFy : undefined,
+    // Budget left: computed spend and committed trips (./budget), never the stored spentZarFy.
+    budgetRemainingZar: cc ? budgetPosition(cc, { excludeTripId: trip?.id }).remainingZar : undefined,
     hotelCaps: trip ? hotelCapsForTrip(trip) : orgHotelCaps(traveller.orgId),
   };
 }

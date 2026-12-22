@@ -310,3 +310,58 @@ export interface PaymentProvider {
   /** Look up a previous charge by its reference; undefined if unknown. */
   getPayment(reference: string): Promise<PaymentResult | undefined>;
 }
+
+/* ------------------------------------------------------------------ */
+/* Receipt reading (round 11 Y4)                                        */
+/* ------------------------------------------------------------------ */
+
+/** The receipt entry fields a reader may fill in. Everything else is typed. */
+export type ReadableReceiptField = "vendor" | "date" | "amount" | "currency" | "vatZar" | "invoiceKind";
+
+/** One value read from a document, with the reader's confidence from 0 (a guess) to 1 (certain). */
+export interface ReadValue<T> {
+  value: T;
+  confidence: number;
+}
+
+export interface ReceiptReadFields {
+  /** Supplier name as printed. */
+  vendor?: ReadValue<string>;
+  /** Invoice date, YYYY-MM-DD. */
+  date?: ReadValue<string>;
+  /** Total charged, in `currency`. */
+  amount?: ReadValue<number>;
+  /** ISO 4217 code. */
+  currency?: ReadValue<string>;
+  /** VAT shown on the document, in rand (South African receipts only). */
+  vatZar?: ReadValue<number>;
+  /** Tax invoice type: full, abridged, or not a tax invoice. */
+  invoiceKind?: ReadValue<"full" | "abridged" | "none">;
+}
+
+export interface ReceiptReadInput {
+  bytes: Uint8Array;
+  contentType: string;
+  /** SHA-256 of the bytes, hex. */
+  sha256: string;
+  name?: string;
+  orgId: string;
+}
+
+export interface ReceiptReading {
+  /** Which reader produced this, e.g. "local-none". */
+  reader: string;
+  fields: ReceiptReadFields;
+  /** A sentence for the person entering the receipt. */
+  note: string;
+}
+
+/**
+ * Reads a receipt document and suggests entry fields. It only suggests:
+ * nothing is saved until the person submits the entry form, and the person
+ * can change every value. Implementations must not keep the document.
+ */
+export interface ReceiptReader {
+  readonly name: string;
+  read(input: ReceiptReadInput): Promise<ReceiptReading>;
+}

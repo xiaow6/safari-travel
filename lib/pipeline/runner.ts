@@ -12,6 +12,7 @@
  * effects with AI calls. Everything else is a pure helper.
  */
 
+import { budgetPosition } from "../policy/budget";
 import { appendAudit, db, newId } from "../db/store";
 import { getGLM } from "../llm/glm";
 import { runAgentWith } from "../agents/runner";
@@ -351,6 +352,7 @@ export async function startTrip(
   // Merge order: tripSeed wins > brief > defaults. paxCount comes from seed
   // first, then brief, then 1.
   const paxCount = Number(tripSeed.paxCount ?? brief.paxCount ?? 1);
+  const seedPartySize = Number.isInteger(tripSeed.paxCount) ? Number(tripSeed.paxCount) : null;
   delete tripSeed.paxCount;
 
   // Resolve traveller list: explicit > paxCount-based teammate lookup > [initiator].
@@ -363,6 +365,16 @@ export async function startTrip(
     } else {
       travellerIds = [initiator.id];
     }
+  }
+
+  // A fixture cart is priced for its party (the guided demo: five people).
+  // When the organisation cannot staff that party, the fixture is not used:
+  // the plan prices a cart for the people actually on the trip, and the
+  // trip waits for review like a typed request (round 11 Y2).
+  let shortParty: { requested: number; found: number } | null = null;
+  if (pipeline === "booking" && seedPartySize !== null && Array.isArray(tripSeed.bookings) && tripSeed.bookings.length > 0 && seedPartySize > travellerIds.length) {
+    shortParty = { requested: seedPartySize, found: travellerIds.length };
+    delete tripSeed.bookings;
   }
 
   const tripId = newId("TRIP");
@@ -433,6 +445,13 @@ export async function startTrip(
   }
   db.state.trips.push(trip);
   if (pipeline === "booking") refreshTripPolicy(trip);
+  if (shortParty) {
+    appendAudit({
+      orgId: trip.orgId, actorId: "SYSTEM", actorKind: "system", action: SHORT_PARTY_ACTION,
+      subjectKind: "trip", subjectId: trip.id,
+      payload: { ...shortParty, travellerIds: trip.travellerIds, note: "The example cart is for a larger party than the organisation can staff; the cart is priced for these travellers instead." },
+    });
+  }
 
   if (seedReceipts) {
     seedJoburgReceipts(trip);
@@ -790,6 +809,9 @@ async function requoteTrip(trip: Trip, stageKey: StageKey, actorId: string): Pro
 }
 
 /** Audit action of a withdrawn request; lib/notify tells the approver who was waiting on it. */
+/** Audit action: a fixture cart was not used because the party could not be staffed (round 11 Y2). */
+export const SHORT_PARTY_ACTION = "trip:fixture:party-not-staffed";
+
 export const WITHDRAW_ACTION = "trip:request:withdrawn";
 
 /**
@@ -1582,19 +1604,22 @@ interface StageContext {
 
 function materialiseContext(trip: Trip): StageContext {
   const initiator = db.state.users.find((u) => u.id === trip.ownerId) ?? null;
-  const costCentre = findCostCentre(trip.costCentreId);
+  const costCentre = findCostCentre(trip.costCentreId, trip.id);
   const travellers = trip.travellerIds
     .map((id) => db.state.users.find((u) => u.id === id))
     .filter((u): u is User => Boolean(u));
   return { trip, initiator, costCentre, travellers };
 }
 
-function findCostCentre(id: string) {
+function findCostCentre(id: string, tripId?: string) {
   const cc = db.state.costCentres.find((c) => c.id === id);
   if (!cc) return null;
+  const position = budgetPosition(cc, { excludeTripId: tripId });
   return {
     ...cc,
-    remainingZarFy: cc.budgetZarFy - cc.spentZarFy,
+    spentZarFy: position.spentZar,
+    committedZarFy: position.committedZar,
+    remainingZarFy: position.remainingZar,
   };
 }
 
