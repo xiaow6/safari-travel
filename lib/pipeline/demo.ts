@@ -1,11 +1,14 @@
 /** Local planning uses the same inventory, tools and stage contracts as live AI. */
 import { CITIES, resolveCity } from "../agents/inventory-gen";
+import { cityMentions } from "../parser/cities";
+import { partyFromTurns, partyQuestion, readCount, type PartyPerson } from "../parser/party";
 import { callTool } from "../agents/tools";
 import { db } from "../db/store";
 import { findDates, findNights, extractPurpose, resolveDayOfMonth, humanDate, humanDateRange, plural, type DateMention } from "../parser/intake";
 import { RULE_LABELS } from "../policy/rules";
 import { needsReservation } from "../providers/fulfilment";
 import { businessNowMs } from "./clock";
+import { partySize } from "./party-size";
 import { approvalKind } from "./approval";
 import { justificationOf } from "../policy/justification";
 import type { AiToolCall, Trip } from "../db/schema";
@@ -13,25 +16,7 @@ import type { BriefParseResult, BriefTurn, ParsedBrief } from "./runner";
 import type { StageSpec } from "./stages";
 
 const DAY = 86_400_000;
-const extraAliases: Record<string, string[]> = {
-  JNB: ["约翰内斯堡", "约堡"], CPT: ["开普敦"], DUR: ["德班"],
-  LOS: ["拉各斯"], NBO: ["内罗毕"], CAI: ["开罗"], CMN: ["卡萨布兰卡"],
-  JFK: ["纽约"], LAX: ["洛杉矶"], SFO: ["旧金山"], SYD: ["悉尼"],
-};
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const iso = (date: Date) => `${date.toISOString().slice(0, 10)}T09:00:00.000Z`;
-
-function cityMentions(text: string) {
-  return CITIES.flatMap((city) => {
-    const names = [city.name, city.iata, ...city.aliases, ...(extraAliases[city.iata] ?? [])];
-    const matches = names.flatMap((name) => {
-      const pattern = /[\u3400-\u9fff]/.test(name) ? escapeRe(name) : `\\b${escapeRe(name)}\\b`;
-      const match = new RegExp(pattern, "i").exec(text);
-      return match ? [{ city, index: match.index, length: match[0].length }] : [];
-    });
-    return matches.sort((a, b) => a.index - b.index || b.length - a.length).slice(0, 1);
-  }).sort((a, b) => a.index - b.index);
-}
 
 const dayOf = (value: string) => value.slice(0, 10);
 
@@ -39,6 +24,21 @@ const dayOf = (value: string) => value.slice(0, 10);
 export interface BriefContext {
   /** The requester's base city (user field, else the organisation default). */
   baseCity?: string;
+  /** Active people of the requester's organisation other than the requester, for names (round 12 Z2). */
+  people?: PartyPerson[];
+  /** The requester, so their own name is not read as a colleague. */
+  self?: PartyPerson;
+}
+
+/** Who travels, from the conversation, when the organisation's people are known (round 12 Z2). */
+export function applyParty(result: BriefParseResult, turns: BriefTurn[], context: BriefContext, zh: boolean): BriefParseResult {
+  if (!context.people) return result;
+  const party = partyFromTurns(turns, context.people, context.self);
+  const brief = { ...result.brief, paxCount: party.total, party: { namedIds: party.namedIds, unnamed: party.unnamed } };
+  const question = partyQuestion(party, zh);
+  if (!question) return { ...result, brief };
+  if (result.status === "needs-clarification") return { ...result, brief, missing: [...result.missing, "travellers"] };
+  return { status: "needs-clarification", question, missing: ["travellers"], brief };
 }
 
 /** The base city of a user: User.baseCity, else Organization.defaultBaseCity, if it names a known city. */
@@ -72,9 +72,13 @@ export function parseDemoBrief(turns: BriefTurn[], now: Date = new Date(business
     const text = turn.content.trim();
     const cities = cityMentions(text);
     const from = cities.find((m) => /(?:\bfrom\s*|从)\s*$/i.test(text.slice(0, m.index)));
-    const to = cities.find((m) => /(?:\bto\s*|到|去|前往)\s*$/i.test(text.slice(0, m.index)));
+    const to = cities.find((m) => m !== from && /(?:\bto\s*|到|去|前往)\s*$/i.test(text.slice(0, m.index)))
+      ?? cities.find((m) => m !== from && /\b(?:be|been|meet(?:ing)?|visit(?:ing)?|stay(?:ing)?)?\s*in\s*$/i.test(text.slice(0, m.index)));
+    // With a departure city named, the other city is where they go, whatever the order.
+    const other = from && !to ? cities.find((m) => m !== from) : undefined;
     if (from) { brief.origin = from.city.name; originFromBase = false; }
     if (to && to !== from) brief.destination = to.city.name;
+    else if (other) brief.destination = other.city.name;
     else if (cities.length >= 2) {
       brief.origin = cities[0].city.name;
       brief.destination = cities[1].city.name;
@@ -126,12 +130,8 @@ export function parseDemoBrief(turns: BriefTurn[], now: Date = new Date(business
     const nights = findNights(text);
     if (brief.startDate && nights && !turnEnd) brief.endDate = iso(new Date(Date.parse(brief.startDate) + nights * DAY));
 
-    const pax = /(?:take|team of|group of)\s*(\d+)|\bfor\s+(\d+)\b(?!\s*(?:nights?|days?|weeks?|st|nd|rd|th|\/|[-–]))(?!\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))|([一二两三四五六七八九十\d]+)\s*(?:人|位)|\b(\d+)\s*(?:people|travellers|travelers|colleagues|teammates|pax)/i.exec(text);
-    if (pax) {
-      const raw = pax[1] ?? pax[2] ?? pax[3] ?? pax[4];
-      const n = Number(raw) || ({ 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 } as Record<string, number>)[raw];
-      if (n > 0 && n <= 50) brief.paxCount = n;
-    }
+    const pax = readCount(text);
+    if (pax) brief.paxCount = pax;
     const arrival = /(?:arrive|arrival|by|before)\s*(?:by\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?!\s*(?:st|nd|rd|th|\/|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|[a-z]))|(?:下午|晚上)([一二三四五六七八九十\d]+)点(?:前)?(?:到|抵达)/i.exec(text);
     if (arrival?.[1]) {
       let hour = Number(arrival[1]);
@@ -175,9 +175,9 @@ export function parseDemoBrief(turns: BriefTurn[], now: Date = new Date(business
     };
     const ask = questions[missing[0]][chinese ? 1 : 0];
     const question = understood ? `${understood}${chinese ? "" : " "}${ask}` : ask;
-    return { status: "needs-clarification", question, missing, brief };
+    return applyParty({ status: "needs-clarification", question, missing, brief }, turns, context, chinese);
   }
-  return { status: "complete", brief };
+  return applyParty({ status: "complete", brief }, turns, context, chinese);
 }
 
 /** What the intake has understood so far, in plain words ("" when nothing yet). */
@@ -207,6 +207,28 @@ function offerInPolicy(offer: Record<string, any>): boolean {
 function cheapest<T extends Record<string, any>>(offers: T[], field: string): T | undefined {
   // Stable: equal prices keep the search's preferred order.
   return offers.reduce<T | undefined>((best, offer) => (best === undefined || Number(offer[field]) < Number(best[field]) ? offer : best), undefined);
+}
+
+/**
+ * A direct flight is chosen over a cheaper one with stops when it is in
+ * policy and costs at most this much more per traveller: 15% of the cheaper
+ * fare or R 500, whichever is larger (round 12 Z5).
+ */
+export const DIRECT_FLIGHT_MARGIN = { share: 0.15, zar: 500 } as const;
+
+const isDirect = (fare: Record<string, any>) => Number(fare.stops ?? 0) === 0;
+
+/**
+ * The default fare among in-policy options: `preferred` (the cheapest
+ * outbound, the best-timed return), unless it has stops and a direct fare is
+ * within DIRECT_FLIGHT_MARGIN of it. Fares keep their order otherwise.
+ */
+export function preferDirect<T extends Record<string, any>>(preferred: T | undefined, inPolicy: T[], paxCount: number): T | undefined {
+  if (!preferred || isDirect(preferred)) return preferred;
+  const each = (fare: T) => Number(fare.totalForPaxZar) / Math.max(1, paxCount);
+  const limit = each(preferred) + Math.max(each(preferred) * DIRECT_FLIGHT_MARGIN.share, DIRECT_FLIGHT_MARGIN.zar);
+  const direct = inPolicy.filter((fare) => isDirect(fare) && each(fare) <= limit);
+  return (preferred === cheapest(inPolicy, "totalForPaxZar") ? cheapest(direct, "totalForPaxZar") : direct[0]) ?? preferred;
 }
 
 const wholeRand = (amount: number) => `R ${Math.round(amount).toLocaleString("en-ZA")}`;
@@ -248,7 +270,7 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
       const from = resolveCity(trip.origin)?.iata;
       const to = resolveCity(trip.destination)?.iata;
       if (!from || !to || from === to) throw new Error("Please provide two supported, different cities.");
-      const paxCount = trip.travellerIds.length;
+      const paxCount = partySize(trip);
       const cabin = /biz|business class|商务舱/i.test(trip.initialPrompt ?? "") ? "biz" : "eco";
       const flights: RecordValue[] = [];
       for (const [origin, target, date] of [[from, to, trip.startDate], [to, from, trip.endDate]]) {
@@ -265,10 +287,9 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
         if (!outbound) fares.sort((a: RecordValue, b: RecordValue) => minutes(b.depTime) - minutes(a.depTime));
         // In policy whenever possible (D2): the cheapest in-policy outbound
         // fare, the preferred in-policy return; otherwise the first option.
+        // A direct flight wins within DIRECT_FLIGHT_MARGIN (Z5).
         const inPolicy = fares.filter(offerInPolicy);
-        const fare = outbound
-          ? cheapest(inPolicy, "totalForPaxZar") ?? fares[0]
-          : inPolicy[0] ?? fares[0];
+        const fare = preferDirect(outbound ? cheapest(inPolicy, "totalForPaxZar") : inPolicy[0], inPolicy, paxCount) ?? fares[0];
         if (!fare) {
           const question = say(
             `No demo flight on ${origin} → ${target} meets those constraints. Please change your arrival time (for example 17:00), departure/return dates, or traveller count.`,
@@ -306,7 +327,7 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
       });
       trip.approvedCapZar = approvedCap;
     }
-    const n = trip.travellerIds.length;
+    const n = partySize(trip);
     const sameDay = dayOf(trip.startDate) === dayOf(trip.endDate);
     const when = sameDay ? say(`on ${humanDate(trip.startDate)}, back the same day`, `${humanDate(trip.startDate, true)}当天往返`) : say(humanDateRange(trip.startDate, trip.endDate), humanDateRange(trip.startDate, trip.endDate, true));
     const base = trip.brief?.originFromBase ? say(` Leaving from ${esc(trip.origin)}, your base city; edit the brief to leave from somewhere else.`, ` 从你的常驻城市${esc(trip.origin)}出发；如需更改，请编辑行程需求。`) : "";
@@ -316,9 +337,14 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
     const review = !trip.reviewBeforeSubmit ? "" : selfService
       ? say(" Check the flights and hotel, change them if you like, then confirm to book. Nothing is reserved or paid before you do.", " 请检查航班和酒店，可按需更换，然后确认预订。你确认前不会预订或付款。")
       : say(" Check the flights and hotel, change them if you like, then submit it for approval. Nothing goes to your approver before you do.", " 请检查航班和酒店，可按需更换，然后提交审批。你提交前不会发给审批人。");
+    // Seats counted but not named (round 12 Z2) are priced, and must be named before submitting.
+    const open = trip.unnamedTravellers ?? 0;
+    const unnamed = open > 0
+      ? say(` ${open === 1 ? "One seat still needs a name" : `${open} seats still need names`}: add ${open === 1 ? "the person" : "the people"} with Edit brief before you submit.`, ` 还有 ${open} 位出行人未确定姓名：提交前请通过“编辑需求”补充。`)
+      : "";
     narrative = say(
-      `I prepared a trip for ${plural(n, "traveller")} to ${destination}, ${esc(when)}. The estimate is ${total}, using simulated flights and hotels.${inPolicy}${base}${review}`,
-      `已为 ${n} 位旅客准备前往${destination}的行程，${esc(when)}，预计 ${total}。航班与酒店来自演示库存。${inPolicy}${base}${review}`,
+      `I prepared a trip for ${plural(n, "traveller")} to ${destination}, ${esc(when)}. The estimate is ${total}, using simulated flights and hotels.${inPolicy}${base}${unnamed}${review}`,
+      `已为 ${n} 位旅客准备前往${destination}的行程，${esc(when)}，预计 ${total}。航班与酒店来自演示库存。${inPolicy}${base}${unnamed}${review}`,
     );
   } else if (stage.key === "self-confirm") {
     const selfCap = wholeRand(trip.approvalWorkflow?.selfCapZar ?? 12_000);
@@ -329,7 +355,7 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
     narrative = say(`${dept} approved the department request. ${fin} now decides on the ${total} request as finance approver. Nothing is reserved and no payment has been made.`, `${dept} 已批准部门申请。现在由财务审批人 ${fin} 审核合计 ${total} 的申请。尚未预留，也未付款。`);
   } else if (stage.key === "approve") {
     await invoke("lookup_cost_centre", { id: trip.costCentreId });
-    const policy = await invoke("evaluate_policy", { travellerId: trip.ownerId, costCentreId: trip.costCentreId, totalZar: trip.totalZar, paxCount: trip.travellerIds.length, cabin: trip.bookings.find((b) => b.kind === "flight")?.metadata.class ?? "eco" });
+    const policy = await invoke("evaluate_policy", { travellerId: trip.ownerId, costCentreId: trip.costCentreId, totalZar: trip.totalZar, paxCount: partySize(trip), cabin: trip.bookings.find((b) => b.kind === "flight")?.metadata.class ?? "eco" });
     await invoke("route_approval", { flowId: policy.routeFlowId, travellerId: trip.ownerId });
     // Per-rule results from lib/policy (same rules as the search options), then the traveller's reason.
     // Written to be read by the traveller and the approver alike: who decides is named, never "you".

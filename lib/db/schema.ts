@@ -541,6 +541,13 @@ export interface Trip {
     };
     /** Back-and-forth between user and brief-parser AI before the trip is fully specified. */
     conversation?: Array<{ role: "user" | "assistant"; content: string; at: string }>;
+    /**
+     * An open edit of a planned trip (round 12 Z1, Z3): opened by "Edit
+     * brief", closed when the answer is applied or the person keeps the trip
+     * as it is. The trip, its cart and its total stay as they were until then.
+     * `since` is the conversation index of the edit question.
+     */
+    editing?: { openedAt: string; since: number };
   };
   /** Set by Stage PAY when the current total exceeds the approved cap by > tolerance. */
   dynamicReapprovalDeltaZar?: number;
@@ -612,6 +619,12 @@ export interface Trip {
    * which keep the plan → approve cascade.
    */
   reviewBeforeSubmit?: boolean;
+  /**
+   * Seats counted in the request but not yet named (round 12 Z2): "3 people"
+   * with nobody named leaves 2. The cart is priced for travellerIds plus
+   * these, and the trip cannot be submitted until everyone is named.
+   */
+  unnamedTravellers?: number;
   /**
    * The owner (or their delegate) took back a request that was still waiting
    * for a decision (operation "withdraw"). The trip is cancelled; nothing was
