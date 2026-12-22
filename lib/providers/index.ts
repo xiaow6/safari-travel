@@ -13,7 +13,8 @@
 import { createDemoInventoryProvider } from "./demo/inventory";
 import { createDemoPaymentProvider } from "./demo/payment";
 import { createDemoReservationProvider } from "./demo/reservation";
-import type { InventoryProvider, PaymentProvider, ReservationProvider } from "./types";
+import { createDemoReceiptReader } from "./demo/receipt-reader";
+import type { InventoryProvider, PaymentProvider, ReceiptReader, ReservationProvider } from "./types";
 import { businessNowMs, setBusinessClock } from "../pipeline/clock";
 
 export type * from "./types";
@@ -21,6 +22,7 @@ export type * from "./types";
 let inventory: InventoryProvider | undefined;
 let reservation: ReservationProvider | undefined;
 let payment: PaymentProvider | undefined;
+let receiptReader: ReceiptReader | undefined;
 
 
 /**
@@ -53,4 +55,18 @@ export function getReservationProvider(): ReservationProvider {
 /** Charges and payment lookup. */
 export function getPaymentProvider(): PaymentProvider {
   return (payment ??= createDemoPaymentProvider({ now: providerNowMs }));
+}
+
+/**
+ * Receipt reading (round 11 Y4): the local stand-in, which reads nothing,
+ * in every runtime mode. A real reader is another ReceiptReader selected
+ * here (docs/INTEGRATIONS.zh-CN.md).
+ */
+export function getReceiptReader(): ReceiptReader {
+  return (receiptReader ??= createDemoReceiptReader());
+}
+
+/** Tests only: replace the receipt reader; pass nothing to restore the stand-in. */
+export function setReceiptReader(reader?: ReceiptReader): void {
+  receiptReader = reader;
 }

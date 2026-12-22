@@ -13,6 +13,34 @@ export function approvalKind(trip: Trip): TripApprovalWorkflow["kind"] {
   return trip.approvalWorkflow?.kind ?? "single";
 }
 
+/**
+ * No approver is left for a step after the conflict-of-interest rule
+ * (round 11 Y3). Same 409 code as any routing failure
+ * (approval_routing_unresolved); `reason` marks this case, `userMessage`
+ * says to the person who submitted why, and `adminAction` names the setting
+ * an administrator should change.
+ */
+export class ApprovalConflictError extends ApprovalRoutingError {
+  readonly reason = "conflict_no_approver";
+  constructor(detail: string, readonly userMessage: string, readonly adminAction: string, readonly stage: string) {
+    super(detail);
+    this.name = "ApprovalConflictError";
+  }
+}
+
+/** The 409 body for a routing failure: code and message, plus the reason and the setting to change when it is known. */
+export function routingErrorBody(error: ApprovalRoutingError): Record<string, unknown> {
+  return {
+    error: error.message,
+    code: error.code,
+    ...(error instanceof ApprovalConflictError
+      ? { reason: error.reason, userMessage: error.userMessage, adminAction: error.adminAction, stage: error.stage }
+      : {}),
+  };
+}
+
+const personName = (user: User | undefined, fallback: string) => (user ? `${user.firstName} ${user.lastName}` : fallback);
+
 type Workflow = TripApprovalWorkflow;
 type Step = Workflow["steps"][number];
 
@@ -88,20 +116,56 @@ export function routeWithoutConflicts(trip: Trip, kind: TripApprovalWorkflow["ki
       ["finance-approver", () => approverForRole(owner, "cfo")],
     ];
     let chosen: { user: User; via: Conflict["via"] } | undefined;
+    const rejected: Array<{ via: Conflict["via"]; user?: User; why: "missing" | "taken" | "conflict" }> = [];
     for (const [via, find] of candidates) {
       let user: User;
-      try { user = find(); } catch (error) { if (error instanceof ApprovalRoutingError) continue; throw error; }
-      if (conflictOf(user.id) || user.id === trip.ownerId || taken.has(user.id)) continue;
+      try { user = find(); } catch (error) { if (error instanceof ApprovalRoutingError) { rejected.push({ via, why: "missing" }); continue; } throw error; }
+      if (conflictOf(user.id) || user.id === trip.ownerId) { rejected.push({ via, user, why: "conflict" }); continue; }
+      if (taken.has(user.id)) { rejected.push({ via, user, why: "taken" }); continue; }
       chosen = { user, via };
       break;
     }
     if (!chosen) {
-      throw new ApprovalRoutingError(`the ${step.roleLabel.toLowerCase()} resolved for this trip (${step.actorId}) is ${reason === "owner" ? "its owner" : "a traveller on it"}, and neither their manager nor the finance approver can decide instead.`);
+      throw conflictError(trip, step, steps, reason, person, rejected);
     }
     step.conflict = { originalActorId: step.actorId, reason, via: chosen.via };
     step.actorId = chosen.user.id;
   }
   return { kind: dual ? "dual" : "single", steps };
+}
+
+/** Words for a step nobody can decide: to the person who submitted, and to an administrator. */
+function conflictError(
+  trip: Trip, step: RoutedStep, steps: RoutedStep[], reason: Conflict["reason"], person: User | undefined,
+  rejected: Array<{ via: Conflict["via"]; user?: User; why: "missing" | "taken" | "conflict" }>,
+): ApprovalConflictError {
+  const owner = db.state.users.find((user) => user.id === trip.ownerId);
+  const role = step.roleLabel.toLowerCase();
+  const you = person?.id === trip.ownerId;
+  const who = you ? "You are" : `${personName(person, step.actorId)} is`;
+  const why = reason === "owner" ? "" : " and travels on this trip";
+  const stepOf = (id: string) => steps.find((other) => other !== step && other.actorId === id);
+  const explain = rejected.map(({ via, user, why: cause }) => {
+    const title = via === "manager" ? (you ? "your manager" : "their manager") : "the finance approver";
+    if (cause === "missing") return via === "manager" ? `${you ? "you have" : "they have"} no manager in Safiri` : "no finance approver is set";
+    const name = personName(user, title);
+    if (cause === "taken") {
+      const other = stepOf(user!.id);
+      return `${title}, ${name}, already decides ${other ? (other.key === "finance-approve" ? "step two" : "step one") : "another step"}${other ? ` as ${other.roleLabel}` : ""}`;
+    }
+    return user!.id === trip.ownerId ? `${title} is you` : `${title}, ${name}, travels on this trip`;
+  });
+  const dept = owner?.department;
+  const stepName = step.key === "finance-approve" ? "step two" : steps.length > 1 ? "step one" : "this decision";
+  const cap = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+  const userMessage = `${who} the ${role}${dept && role.includes("department") ? ` for ${dept}` : ""}${why}, so ${you ? "you" : "they"} cannot decide ${you && reason === "owner" ? "your own request" : stepName}. ${cap(explain.join(", and "))}. Ask an administrator to name another approver for ${stepName}.`;
+  const adminAction = step.key === "finance-approve"
+    ? "Approval settings: choose a finance approver who is not on this trip and does not decide its first step."
+    : `Approval settings: name another ${role}${dept ? ` for ${dept}` : ""} (Department heads), or set ${personName(person, step.actorId)}'s manager (People) to someone who does not already decide this trip, so the ${role} step for ${personName(owner, trip.ownerId)}'s trips has an approver.`;
+  return new ApprovalConflictError(
+    `the ${role} resolved for this trip (${step.actorId}) is ${reason === "owner" ? "its owner" : "a traveller on it"}, and neither their manager nor the finance approver can decide instead.`,
+    userMessage, adminAction, step.key,
+  );
 }
 
 /**
