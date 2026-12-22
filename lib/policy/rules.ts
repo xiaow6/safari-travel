@@ -48,6 +48,9 @@ export interface PolicyItem {
   cabin?: string;
   /** Flights: longest sector, minutes. */
   durationMinutes?: number;
+  /** Flights: where the leg starts and ends (airport or city codes), for wording only. */
+  from?: string;
+  to?: string;
   /** Supplier B-BBEE level, when rated. */
   bbeeLevel?: number;
   /** Hotels: inside the configured hotel band. Unknown counts as inside. Used when no cap applies. */
@@ -110,9 +113,11 @@ export function evaluateItem(item: PolicyItem, ctx: PolicyContext, itemIndex?: n
   if (item.kind === "flight") {
     const cabin = item.cabin ?? "eco";
     const sector = item.durationMinutes ?? 0;
+    // City names, never airport codes (D5): "Johannesburg to Cape Town".
+    const route = item.from && item.to ? `${cityName(item.from)} to ${cityName(item.to)}` : undefined;
     results.push(cabinAllowed(cabin, ctx.travellerTier, sector)
-      ? { ruleId: "R03-class", outcome: "within", overByZar: null, message: `${cabinName(cabin)} is allowed for Tier ${ctx.travellerTier} on this sector.`, ...at }
-      : { ruleId: "R03-class", outcome: "approval-required", overByZar: null, message: `${cabinName(cabin)} needs approval for Tier ${ctx.travellerTier} on a ${flightLength(sector)} flight.`, ...at });
+      ? { ruleId: "R03-class", outcome: "within", overByZar: null, message: `${cabinName(cabin)} is allowed for Tier ${ctx.travellerTier} on ${route ? `the ${route} flight` : "this flight"}.`, ...at }
+      : { ruleId: "R03-class", outcome: "approval-required", overByZar: null, message: `${cabinName(cabin)} needs approval for Tier ${ctx.travellerTier} on a ${flightLength(sector)} flight${route ? ` from ${route}` : ""}.`, ...at });
   }
   if (item.kind === "flight" || item.kind === "hotel") {
     const level = item.bbeeLevel;
@@ -126,10 +131,11 @@ export function evaluateItem(item: PolicyItem, ctx: PolicyContext, itemIndex?: n
     ? stayCap(ctx.hotelCaps, { city: item.city, checkIn: item.checkIn, nights: item.nights, rooms: item.rooms ?? 1 })
     : undefined;
   if (cap) {
-    const roomNights = cap.nights.length * cap.rooms;
     const nightly = [...new Set(cap.nights.map((n) => n.capZar))].sort((a, b) => a - b);
     const rates = nightly.length === 1 ? `${zar(nightly[0])} a night` : `${zar(nightly[0])} to ${zar(nightly.at(-1)!)} a night, by season`;
-    const stay = `${roomNights} ${roomNights === 1 ? "room-night" : "room-nights"}`;
+    // "2 nights", or "2 nights in 5 rooms" for a group (D5: no "room-nights").
+    const nights = cap.nights.length;
+    const stay = `${nights} ${nights === 1 ? "night" : "nights"}${cap.rooms > 1 ? ` in ${cap.rooms} rooms` : ""}`;
     const place = cityName(cap.city);
     results.push(item.amountZar > cap.allowedZar
       ? { ruleId: "R06-hotel-band", outcome: "over", overByZar: item.amountZar - cap.allowedZar, message: `${item.vendor}: ${zar(item.amountZar)} for ${stay} is over the ${place} hotel limit of ${zar(cap.allowedZar)} (${rates}).`, ...at }

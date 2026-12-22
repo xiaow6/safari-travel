@@ -85,7 +85,6 @@ async function advance(tripId: string, body: Record<string, unknown>) {
 async function booked(): Promise<Trip> {
   const trip = await start("03");
   await advance(trip.id, { opKey: "approve", expectedStage: "approve" });
-  await advance(trip.id, { opKey: "finish", expectedStage: "distribute" });
   assert.equal(tripOf(trip.id).stage, "done");
   return tripOf(trip.id);
 }

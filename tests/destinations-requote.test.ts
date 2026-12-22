@@ -386,6 +386,10 @@ describe("owner's re-quote and quote expiry under the fixed demo clock", () => {
       prompt: "Go from Johannesburg to Cape Town on 2026-09-22 and return on 2026-09-24.",
     })));
     assert.equal(response.status, 200, JSON.stringify(response.body));
+    // A typed request waits at plan; the owner submits it.
+    assert.equal(response.body.trip.stage, "plan");
+    const submitted = await advance(response.body.trip.id, { opKey: "confirm-plan", actorId: response.body.trip.ownerId });
+    assert.equal(submitted.status, 200, JSON.stringify(submitted.body));
     return tripOf(response.body.trip.id);
   }
 

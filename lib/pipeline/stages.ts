@@ -80,6 +80,7 @@ export type EffectSpec =
   | { kind: "set-dynamic-reapproval"; deltaZar: number }
   /** Replace lapsed flight / hotel quotes with the same suppliers' current offers (lib/providers/requote.ts). */
   | { kind: "requote-offers" }
+  | { kind: "withdraw-request" }
   /** Open a change or cancellation request on a booked trip (lib/pipeline/changes.ts). */
   | { kind: "change-request"; type: "change" | "cancellation" };
 
@@ -175,6 +176,19 @@ export const REQUOTE_OPERATION: OperationSpec = {
   label: "Refresh expired quotes",
   tone: "secondary",
   effects: [{ kind: "requote-offers" }],
+};
+
+/**
+ * The owner takes back a request that still waits for a decision (round 10
+ * R4). Only the owner or a person holding their on-behalf grant; the trip is
+ * cancelled, the approver is told, and any reservation holds are released
+ * (runner withdrawRequest). Not a decision, so it is not the approver's.
+ */
+export const WITHDRAW_OPERATION: OperationSpec = {
+  key: "withdraw",
+  label: "Withdraw request",
+  tone: "danger",
+  effects: [{ kind: "withdraw-request" }],
 };
 
 /**
@@ -346,6 +360,7 @@ const APPROVE: StageSpec = {
       ],
     },
     REQUOTE_OPERATION,
+    WITHDRAW_OPERATION,
   ],
   tripStatusOnEnter: "awaiting-approval",
   tripStatusOnComplete: "approved",
@@ -400,6 +415,7 @@ const FINANCE_APPROVE: StageSpec = {
       { kind: "advance" },
     ] },
     REQUOTE_OPERATION,
+    WITHDRAW_OPERATION,
   ],
 };
 

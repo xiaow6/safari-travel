@@ -125,9 +125,7 @@ async function booked(id: "02" | "03" = "03"): Promise<Trip> {
     r = await advance(trip.id, { opKey: "finance-approve", expectedStage: "finance-approve" });
     assert.equal(r.status, 200, JSON.stringify(r.body));
   }
-  assert.equal(tripOf(trip.id).stage, "distribute");
-  r = await advance(trip.id, { opKey: "finish", expectedStage: "distribute" });
-  assert.equal(r.status, 200, JSON.stringify(r.body));
+  // Delivered bookings close by themselves (AUTO_CLOSE_DELIVERED).
   const done = tripOf(trip.id);
   assert.equal(done.stage, "done");
   assert.equal(done.status, "booked");

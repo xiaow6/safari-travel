@@ -442,11 +442,12 @@ describe("SAFIRI_AUTH_MODE=required", () => {
     const done = await advance(trip.id, { opKey: "finance-approve" }, cfo.cookie);
     assert.equal(done.status, 200);
     const final = done.body.trip as Trip;
-    assert.equal(final.stage, "distribute");
+    assert.equal(final.stage, "done", "delivered and closed by itself");
     assert.deepEqual(final.approvals.map((item) => item.approverId), ["USR-tshabalala", "USR-mandla"]);
     // A non-gate step belongs to the owner, not to an approver.
-    assert.equal((await advance(trip.id, { opKey: "finish" }, head.cookie)).status, 403);
-    assert.equal((await advance(trip.id, { opKey: "finish" }, sipho.cookie)).status, 200);
+    const ask = { opKey: "request-cancellation", expectedStage: "done", args: { reason: "The client cancelled the meeting." } };
+    assert.equal((await advance(trip.id, ask, head.cookie)).status, 403);
+    assert.equal((await advance(trip.id, ask, sipho.cookie)).status, 200);
   });
 
   it("an on-behalf delegate can book for the grantor; without a grant the owner cannot be chosen", async () => {
@@ -512,7 +513,7 @@ describe("SAFIRI_AUTH_MODE=demo (default) keeps the presentation behaviour", () 
     assert.equal((await advance(trip.id, { opKey: "approve", actorId: "USR-tshabalala" })).status, 200);
     const done = await advance(trip.id, { opKey: "finance-approve", actorId: "USR-mandla" });
     assert.equal(done.status, 200);
-    assert.equal((done.body.trip as Trip).stage, "distribute");
+    assert.equal((done.body.trip as Trip).stage, "done");
     const list = await read(await tripsRoute.GET(request()));
     assert.equal((list.body.trips as Trip[]).length, 1, "lists are not filtered");
     const health = await read(await healthRoute.GET(request()));
@@ -530,8 +531,7 @@ describe("required mode: tripSeed whitelist", () => {
   /** A paid, finished self-service booking owned by the signed-in user. */
   async function finishedBooking(cookie: string): Promise<Trip> {
     const trip = await startScenario("01", cookie);
-    assert.equal((await advance(trip.id, { opKey: "confirm-booking" }, cookie)).status, 200);
-    const done = await advance(trip.id, { opKey: "finish" }, cookie);
+    const done = await advance(trip.id, { opKey: "confirm-booking" }, cookie);
     assert.equal(done.status, 200);
     assert.equal((done.body.trip as Trip).stage, "done");
     return done.body.trip as Trip;

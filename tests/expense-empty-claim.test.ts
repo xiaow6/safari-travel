@@ -130,7 +130,7 @@ async function paidBooking(): Promise<Trip> {
     })));
     assert.ok(started.status < 300, started.text);
     const id = (started.body.trip ?? started.body).id as string;
-    for (const opKey of ["confirm-booking", "finish"]) {
+    for (const opKey of ["confirm-booking"]) {
       const response = await read(await advanceRoute.POST(request({ opKey, actorId: OWNER }), params(id)));
       assert.equal(response.status, 200, response.text);
     }

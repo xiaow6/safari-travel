@@ -545,6 +545,29 @@ export interface Trip {
    */
   submissionHold?: SubmissionHold;
   /**
+   * The traveller reviews the prepared cart and submits it themselves: set
+   * when the plan's cart was built from what a person typed (Hub prompt,
+   * clarify answers), not from a server fixture cart (scenario tiles,
+   * guided demo, seed-sample). Absent on fixture trips and old records,
+   * which keep the plan → approve cascade.
+   */
+  reviewBeforeSubmit?: boolean;
+  /**
+   * The owner (or their delegate) took back a request that was still waiting
+   * for a decision (operation "withdraw"). The trip is cancelled; nothing was
+   * booked or paid. `releasedReferences` are reservation holds cancelled
+   * through the provider.
+   */
+  withdrawal?: {
+    by: string;
+    at: string;
+    stage: "approve" | "finance-approve";
+    round: number;
+    approverId: string | null;
+    reason?: string;
+    releasedReferences: string[];
+  };
+  /**
    * The current cart against policy, refreshed whenever the cart changes at
    * plan (and at submission). The UI reads this, not tool output.
    */
