@@ -1350,7 +1350,10 @@ html:has(.safiri-shell) { overflow: hidden; overflow: clip; height: 100%; }
 .plan-footer-total strong { font-size: 17px; color: var(--text-strong); font-weight: 500; }
 .plan-footer-hint { font-size: 12px; color: var(--text-3); }
 .plan-footer-submit { min-width: 168px; justify-content: center; }
-.flight-facts { display: flex; flex-wrap: wrap; gap: 2px 6px; font-size: 11px; color: var(--text-3); }
+.flight-facts { display: block; overflow: hidden; font-size: 11px; color: var(--text-3); }
+/* Each fact carries a left rule; the row is pulled 9px left inside the clipping box, so the rule of the first fact on every line is cut off. */
+.flight-facts-row { display: flex; flex-wrap: wrap; row-gap: 2px; margin-left: -9px; }
+.flight-fact { margin-left: -1px; padding: 0 8px; border-left: 1px solid var(--border); line-height: 1.35; }
 .plan-offers-table th .flight-facts { margin-top: 2px; font-weight: 400; }
 .plan-offer-stops { display: block; font-size: 11px; color: var(--text-3); }
 .flight-facts--list { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px 16px; margin: 0; padding: 10px 16px; border-top: 1px solid var(--divider); }
@@ -1451,3 +1454,23 @@ html:has(.safiri-shell) { overflow: hidden; overflow: clip; height: 100%; }
 .sso-status strong { color: var(--text-strong); }
 .sign-in-choices { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
 .sign-in-choices legend { font-size: 12.5px; color: var(--text-2); margin-bottom: 6px; }
+/* ---------- Round 12: desk details ---------- */
+.desk-item-details { display: grid; gap: 1px; flex-basis: 100%; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.desk-departs { font-size: 11px; }
+.desk-departs.is-soon { color: var(--amber); }
+.desk-departs.is-past { color: var(--text-3); }
+
+/* Round 12 (V5): the date fields of Who is travelling keep their full width (the inbox's amount fields are narrow). */
+.inbox-filters.travelling-filters label .input { width: auto; min-width: 150px; }
+.travelling-empty { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.plan-footer-readiness { flex-basis: 100%; order: 10; }
+.readiness-footer { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 10px; padding-top: 8px; border-top: 1px solid var(--divider); font-size: 12px; color: var(--text-2); }
+.readiness-footer strong { color: var(--text-strong); font-weight: 600; }
+.readiness-footer > span { flex: 1 1 260px; }
+/* Round 12 (V4): travellers by name on the review page */
+.brief-travellers { margin: -4px 0 18px; }
+.brief-travellers-label { font-size: 9px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.08em; font-family: var(--font-mono); margin-bottom: 6px; }
+.brief-travellers ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.brief-travellers li { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2); font-size: 12.5px; color: var(--text-strong); }
+.brief-traveller-tag { font-size: 10px; color: var(--brand); }
+.brief-traveller-sub { font-size: 11px; color: var(--text-3); }
