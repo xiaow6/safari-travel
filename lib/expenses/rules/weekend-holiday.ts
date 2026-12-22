@@ -1,4 +1,5 @@
 import type { ExpenseRule } from "../types";
+import { dayText } from "../types";
 import { saHolidayName } from "../holidays";
 
 /** Spend on a Saturday, Sunday or South African public holiday. */
@@ -15,9 +16,9 @@ export const weekendHoliday: ExpenseRule = {
   evaluate(receipt, _ctx, params) {
     const date = receipt.date.slice(0, 10);
     const day = new Date(`${date}T00:00:00Z`).getUTCDay();
-    if (params.weekends && (day === 0 || day === 6)) return { message: `${date} is a ${day === 0 ? "Sunday" : "Saturday"}; check it was business travel.` };
+    if (params.weekends && (day === 0 || day === 6)) return { message: `${dayText(date)} is a ${day === 0 ? "Sunday" : "Saturday"}; check it was business travel.` };
     const holiday = params.publicHolidays ? saHolidayName(date) : undefined;
-    if (holiday) return { message: `${date} is a public holiday (${holiday}); check it was business travel.` };
+    if (holiday) return { message: `${dayText(date)} is a public holiday (${holiday}); check it was business travel.` };
     return null;
   },
 };

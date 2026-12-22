@@ -1,5 +1,5 @@
 import type { ExpenseRule } from "../types";
-import { randText } from "../types";
+import { dayText, randText } from "../types";
 
 /** A meals receipt on a day the claim already pays a per diem for. */
 export const perDiemMeals: ExpenseRule = {
@@ -18,7 +18,7 @@ export const perDiemMeals: ExpenseRule = {
       if (line.allowance?.kind !== "per-diem" || line.resolution === "personal") continue;
       const day = line.allowance.days.find((candidate) => candidate.date === receipt.date);
       if (day) {
-        return { message: `The claim already has a per diem of ${randText(day.rateZar)} for ${receipt.date}; meals that day are normally covered by it.` };
+        return { message: `The claim already has a per diem of ${randText(day.rateZar)} for ${dayText(receipt.date)}; meals that day are normally covered by it.` };
       }
     }
     return null;

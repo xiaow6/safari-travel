@@ -18,6 +18,9 @@ import type { InvoiceDetails, ReceiptReview, RuleContext, RuleHit, RuleSetting, 
 import { DEFAULT_WORKING_DAY, workingHoursBetween } from "../org/working-time";
 import { employeeAsk } from "./employee-ask";
 
+/** Rule titles as finance reads them ("Possible duplicate, Tax invoice incomplete"); the ids stay in hits[].ruleId. */
+const titles = (hits: RuleHit[]) => hits.map((hit) => hit.title).join(", ");
+
 /** Same as syncExpenseTotal in lib/pipeline/demo.ts: personal receipts are excluded. */
 export function syncExpenseTotal(trip: Trip) {
   trip.totalZar = db.state.receipts
@@ -140,8 +143,8 @@ export function screenClaim(trip: Trip, actorId: string): { pending: string[]; a
       hits,
       suggestedAction: suggestionFor(hits),
       basis: hits.length
-        ? `${hits.length} rule${hits.length === 1 ? "" : "s"} matched: ${hits.map((hit) => hit.ruleId).join(", ")}.`
-        : `Passed automatically: none of the ${evaluated.length} enabled rules (${RULES_VERSION}) matched.`,
+        ? `${hits.length === 1 ? "1 rule" : `${hits.length} rules`} matched: ${titles(hits)}.`
+        : `Passed automatically: none of the ${evaluated.length} enabled rules matched.`,
       rulesEvaluated: evaluated,
       matchStatus: receipt.status,
       history: [{ action: hits.length ? "screened:pending" : "screened:auto-approved", by: actorId, at: now() }],
@@ -266,7 +269,7 @@ export function respondToRequest(receipt: Receipt, input: EmployeeResponse, by: 
   review.rulesEvaluated = evaluated;
   review.suggestedAction = suggestionFor(hits);
   review.basis = hits.length
-    ? `After the employee's answer, ${hits.length} rule${hits.length === 1 ? "" : "s"} still match: ${hits.map((hit) => hit.ruleId).join(", ")}.`
+    ? `After the employee's answer, ${hits.length === 1 ? "1 rule still matches" : `${hits.length} rules still match`}: ${titles(hits)}.`
     : "After the employee's answer no enabled rule matches; finance still decides.";
   review.state = "pending";
   review.history.push({ action: "employee-response", by, note: input.message, at: now() });
@@ -335,7 +338,7 @@ export function recheckRule(trip: Trip, actorId: string, ruleId: string, reason:
     review.hits = hits;
     review.rulesEvaluated = evaluated;
     review.suggestedAction = suggestionFor(hits);
-    const matching = `${hits.length} rule${hits.length === 1 ? "" : "s"} match${hits.length === 1 ? "es" : ""}: ${hits.map((hit) => hit.ruleId).join(", ") || "none"}`;
+    const matching = hits.length ? `${hits.length === 1 ? "1 rule matches" : `${hits.length} rules match`}: ${titles(hits)}` : "no rule matches";
     if (has && review.state === "auto-approved") {
       review.state = "pending";
       receipt.status = "flag";
@@ -343,7 +346,7 @@ export function recheckRule(trip: Trip, actorId: string, ruleId: string, reason:
       review.basis = `Sent to finance after ${reason.after}: ${matching}.`;
     } else if (!has && review.state === "pending" && hits.length === 0 && onlyThatRule) {
       review.state = "auto-approved";
-      review.basis = `Passed automatically after ${reason.after}: none of the ${evaluated.length} enabled rules (${RULES_VERSION}) match now.`;
+      review.basis = `Passed automatically after ${reason.after}: none of the ${evaluated.length} enabled rules match now.`;
       receipt.status = review.matchStatus === "flag" ? "auto" : review.matchStatus;
       addVatClaim(trip, receipt);
     } else {

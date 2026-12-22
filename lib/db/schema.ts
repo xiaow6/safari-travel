@@ -53,6 +53,41 @@ export interface Organization {
   profileRequirement?: ProfileRequirementPolicy;
   /** Reference exchange rates kept by an administrator (lib/expenses/fx-rates.ts). Missing means none. */
   referenceRates?: ReferenceRateTable;
+  /** How far an issued price may exceed the approved one before the approver decides (lib/org/fulfilment.ts). Missing means 5 % or R 500. */
+  fulfilmentTolerance?: FulfilmentTolerance;
+  /** Notes pilot users sent from the app (lib/org/feedback.ts), newest last. Missing means none. */
+  feedback?: FeedbackNote[];
+  /** Daily e-mail to approvers of what waits for them (lib/org/digest.ts). Missing means off. */
+  approvalDigest?: ApprovalDigestSettings;
+}
+
+/** An increase above either limit goes back to the approver before the item can be issued. */
+export interface FulfilmentTolerance {
+  percent: number;
+  zar: number;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface FeedbackNote {
+  id: string;
+  userId: string;
+  /** The page the person was on (an app page id or path, as the client sends it). */
+  page: string;
+  text: string;
+  tripId?: string;
+  at: string;
+  handledAt?: string;
+  handledBy?: string;
+  handledNote?: string;
+}
+
+export interface ApprovalDigestSettings {
+  enabled: boolean;
+  /** Local hour (Africa/Johannesburg) from which the day's digest is sent, 0–23. */
+  hour: number;
+  updatedAt: string;
+  updatedBy: string;
 }
 
 /** Rand per one unit of a foreign currency on a date, as an administrator entered it. */
@@ -226,6 +261,8 @@ export interface User {
   department: string;
   /** IATA city code the person usually travels from (e.g. "JNB"); set by an administrator. Missing means the organisation's default base city. */
   baseCity?: string;
+  /** Granted by an administrator: may record the real tickets and vouchers of booked trips (lib/org/fulfilment.ts). */
+  travelDesk?: { grantedBy: string; grantedAt: string };
   salaryBand?: string;
   /** Set by an administrator: no sign-in, no new approvals; history is kept. */
   deactivatedAt?: string;
@@ -534,6 +571,12 @@ export interface Trip {
   approvals: ApprovalDecision[];
   /** Traveller's reason for an out-of-policy submission (lib/policy/justification.ts). */
   policyJustification?: PolicyJustification;
+  /**
+   * What the travel desk actually issued for the booked (simulated) legs:
+   * supplier references, prices paid, tickets and vouchers (lib/org/fulfilment.ts).
+   * A record after the pipeline's own book and pay steps, not a stage.
+   */
+  fulfilment?: TripFulfilment;
   /** Offers the server issued for this trip; required-mode carts accept only these (lib/providers/issued.ts). */
   issuedOffers?: IssuedOffer[];
   /** Policy result and hotel caps recorded when the trip was submitted for approval. */
@@ -574,6 +617,46 @@ export interface Trip {
   policy?: TripPolicyState;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TripFulfilment {
+  items: FulfilmentItem[];
+  /** Set when every current leg is issued; the travellers were told then. */
+  completedAt?: string;
+  updatedAt: string;
+}
+
+/** One booked leg as the travel desk issued it. `legKey` ties it to trip.bookings (lib/org/fulfilment.ts legKey). */
+export interface FulfilmentItem {
+  legKey: string;
+  kind: BookingLeg["kind"];
+  /** The price the approver approved for this leg, in rand, when the record was first made. */
+  approvedZar: number;
+  supplier?: string;
+  /** PNR, ticket number or hotel confirmation. */
+  supplierReference?: string;
+  paid?: { amount: number; currency: string; amountZar: number; paidOn: string; fx?: ReceiptFx };
+  /** paid.amountZar − approvedZar, and as a percentage of approvedZar. */
+  differenceZar?: number;
+  differencePercent?: number | null;
+  /** Set when the difference is above the organisation's tolerance. */
+  priceReview?: {
+    state: "pending" | "approved" | "declined";
+    approverId: string;
+    requestedAt: string;
+    /** The paid amount the review is about; a new price starts a new review. */
+    amountZar: number;
+    decidedAt?: string;
+    decidedBy?: string;
+    note?: string;
+  };
+  file?: { key: string; name: string; contentType: "application/pdf" | "image/jpeg" | "image/png"; size: number; sha256: string; uploadedAt: string; uploadedBy: string };
+  note?: string;
+  status: "open" | "issued";
+  issuedAt?: string;
+  issuedBy?: string;
+  updatedAt: string;
+  updatedBy: string;
 }
 
 export interface PolicyJustification {

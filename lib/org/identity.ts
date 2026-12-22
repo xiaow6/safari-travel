@@ -75,7 +75,7 @@ export function organizationSettingsView(org: Organization) {
 /** adminUserView plus the person's base city (adminUserView lives in lib/auth). */
 export function adminUserRow(user: User) {
   const base = baseCityFor(user);
-  return { ...adminUserView(user), baseCity: user.baseCity ?? null, baseCityName: cityName(user.baseCity), effectiveBaseCity: base.code, effectiveBaseCitySource: base.source };
+  return { ...adminUserView(user), baseCity: user.baseCity ?? null, baseCityName: cityName(user.baseCity), effectiveBaseCity: base.code, effectiveBaseCitySource: base.source, travelDesk: Boolean(user.travelDesk) };
 }
 
 function checkName(raw: unknown, label: string, max: number): { value: string } | { error: string } {

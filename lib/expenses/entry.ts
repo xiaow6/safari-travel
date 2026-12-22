@@ -12,6 +12,7 @@ import { appendAudit, db, newId } from "../db/store";
 import type { Receipt, ReceiptFx, Trip } from "../db/schema";
 import { calendarNowMs } from "../pipeline/calendar";
 import { convert } from "./fx-rates";
+import { randText } from "./types";
 import { employeeAsk } from "./employee-ask";
 import { dropVatClaim, QueueError, recheckDuplicates, recheckRule, screenClaim, syncExpenseTotal } from "./queue";
 import type { AllowedContentType, InvoiceDetails, ReceiptFileMeta } from "./types";
@@ -131,7 +132,7 @@ export function validateFields(raw: Record<string, unknown>, orgId?: string): Re
     vatZar = raw.vatZar as number;
     if (currency !== "ZAR" && vatZar > 0) bad("vatZar", "Foreign VAT cannot be claimed as South African input tax; leave vatZar at 0 for a non-ZAR receipt.");
     const ceiling = round2(amountZar * VAT_FRACTION);
-    if (vatZar > ceiling + 0.01) bad("vatZar", `vatZar cannot exceed the 15% VAT contained in the amount (${ceiling.toFixed(2)}).`);
+    if (vatZar > ceiling + 0.01) bad("vatZar", `The VAT cannot be more than the 15 % contained in the amount (${randText(ceiling)}).`);
   }
   let invoice: ReceiptFields["invoice"];
   if (raw.invoice !== undefined && raw.invoice !== null) {
