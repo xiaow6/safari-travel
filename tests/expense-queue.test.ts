@@ -182,7 +182,7 @@ describe("expense exception queue", () => {
     assert.deepEqual(uber.hits.map((hit: any) => hit.ruleId), ["duplicate"]);
     assert.equal(uber.suggestedAction, "request-info");
     for (const item of groups.autoApproved) {
-      assert.match(item.basis, /^Passed automatically: none of the \d+ enabled rules \(expense-rules-v2\) matched\.$/);
+      assert.match(item.basis, /^Passed automatically: none of the \d+ enabled rules matched\.$/);
       assert.deepEqual(item.hits, []);
     }
     // Queued receipts hold no VAT claim until decided.

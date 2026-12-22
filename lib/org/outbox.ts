@@ -48,3 +48,42 @@ export function queueGateEmail(mail: GateEmail): boolean {
   (db.state.notificationOutbox ??= []).push(row);
   return true;
 }
+
+export interface PersonEmail {
+  orgId: string;
+  /** The audit entry the e-mail belongs to; the row id is `<audit id>:<recipient>`, so it is sent once. */
+  entry: AuditLogEntry;
+  recipientId: string;
+  /** Outbox kind (stored as-is; lib/db/schema.ts types the first four only). */
+  kind: string;
+  /** "" when the e-mail is about no single trip (the approver digest). */
+  tripId: string;
+  subject: string;
+  /** Paragraphs of plain text; no amounts for travellers who are not the owner. */
+  paragraphs: string[];
+  /** Path in the app ("/trips/TRIP-1"); made absolute when the site address is configured. */
+  link?: string;
+  at: Date;
+}
+
+/** Queues a plain e-mail to a person of the organisation; false when they cannot receive it. Call inside db.tx. */
+export function queuePersonEmail(mail: PersonEmail): boolean {
+  const recipient = db.state.users.find((user) => user.id === mail.recipientId);
+  if (!recipient || recipient.orgId !== mail.orgId || recipient.deactivatedAt || !recipient.email) return false;
+  const id = `${mail.entry.id}:${recipient.id}`;
+  if ((db.state.notificationOutbox ?? []).some((row) => row.id === id)) return false;
+  let publicUrl: string | null = null;
+  try { publicUrl = getPublicUrl(); } catch { publicUrl = null; }
+  const url = mail.link && publicUrl ? `${publicUrl}${mail.link}` : null;
+  const paragraphs = [`Hello ${recipient.firstName},`, ...mail.paragraphs, ...(url ? [`Open in Safiri: ${url}`] : [])];
+  const at = mail.at.toISOString();
+  const row = {
+    id, orgId: mail.orgId, kind: mail.kind as OutboxNotification["kind"], auditId: mail.entry.id, tripId: mail.tripId,
+    recipientId: recipient.id, to: recipient.email, subject: mail.subject,
+    text: paragraphs.join("\n\n"),
+    html: `<!doctype html><html><body>${paragraphs.map((line) => `<p>${escapeHtml(line).replace(/\n/g, "<br>")}</p>`).join("")}</body></html>`,
+    status: "pending", attempts: 0, nextAttemptAt: at, createdAt: at, updatedAt: at,
+  } satisfies OutboxNotification;
+  (db.state.notificationOutbox ??= []).push(row);
+  return true;
+}

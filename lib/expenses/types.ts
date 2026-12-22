@@ -106,7 +106,29 @@ export function merchantOf(vendor: string): string {
   return vendor.split(" · ")[0].trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-export const randText = (amount: number) => `R ${amount.toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+/**
+ * Money and dates in messages people read (D5), one style everywhere:
+ * "R 1 200.00" (narrow-space grouping, decimal point; the browser's en-ZA
+ * format writes "1 200,00"), and calendar days as "8 Sept 2026", as
+ * components/safiri/format.ts does. Never an ISO date.
+ */
+export function randText(amount: number): string {
+  const fixed = Math.abs(amount).toFixed(2);
+  const [whole, cents] = fixed.split(".");
+  return `${amount < 0 && Number(fixed) !== 0 ? "−" : ""}R\u00A0${whole.replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0")}.${cents}`;
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** "8 Sept 2026" (or "Tuesday 8 Sept 2026"); the value as given when it is not a date. */
+export function dayText(value: string, { weekday = false } = {}): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value ?? "");
+  if (!match) return value;
+  const [y, m, d] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const wd = weekday ? `${WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ` : "";
+  return `${wd}${d} ${MONTHS[m - 1]} ${y}`;
+}
 
 /* ------------------------------------------------------------------ */
 /* Allowances (per diem and mileage): organisation settings and lines   */

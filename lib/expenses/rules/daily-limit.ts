@@ -1,5 +1,5 @@
 import type { ExpenseRule } from "../types";
-import { randText } from "../types";
+import { dayText, randText } from "../types";
 
 /** Meals above the daily standard, or a hotel receipt above the nightly standard. */
 export const dailyLimit: ExpenseRule = {
@@ -18,7 +18,7 @@ export const dailyLimit: ExpenseRule = {
       const dayTotal = ctx.claimReceipts
         .filter((candidate) => candidate.category === "meals" && candidate.date === receipt.date && candidate.resolution !== "personal")
         .reduce((sum, candidate) => sum + candidate.amountZar, 0);
-      return dayTotal > limit ? { message: `Meals on ${receipt.date} total ${randText(dayTotal)}, above the ${randText(limit)} daily standard.` } : null;
+      return dayTotal > limit ? { message: `Meals on ${dayText(receipt.date)} total ${randText(dayTotal)}, above the ${randText(limit)} daily standard.` } : null;
     }
     if (receipt.category === "hotel") {
       const limit = Number(params.hotelPerNightZar);

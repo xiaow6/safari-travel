@@ -45,7 +45,7 @@ const routes: Record<string, Record<string, (req: Request, ctx?: unknown) => Pro
 const originalFetch = globalThis.fetch;
 let networkCalls = 0;
 let snapshot: DBState;
-const ids = {} as Record<Actor, string> & { trip: string; claim: string; receipt: string; draft: string; draftReceipt: string; awaitingReceipt: string; paidBooking: string; collectToken: string; notification: string; orgA: string; orgB: string };
+const ids = {} as Record<Actor, string> & { trip: string; claim: string; receipt: string; draft: string; draftReceipt: string; awaitingReceipt: string; paidBooking: string; paidLeg: string; feedback: string; collectToken: string; notification: string; orgA: string; orgB: string };
 const cookies = {} as Record<Actor, string | undefined>;
 const bodies: string[] = [];
 
@@ -116,6 +116,20 @@ const ROUTE_FILES = {
   costCentres: "../app/api/admin/cost-centres/route",
   costCentre: "../app/api/admin/cost-centres/[id]/route",
   adminAudit: "../app/api/admin/audit/route",
+  deskTrips: "../app/api/travel-desk/trips/route",
+  deskTrip: "../app/api/travel-desk/trips/[id]/route",
+  deskItem: "../app/api/travel-desk/trips/[id]/items/[key]/route",
+  deskIssue: "../app/api/travel-desk/trips/[id]/items/[key]/issue/route",
+  deskReopen: "../app/api/travel-desk/trips/[id]/items/[key]/reopen/route",
+  deskPrice: "../app/api/travel-desk/trips/[id]/items/[key]/price-decision/route",
+  deskFile: "../app/api/travel-desk/trips/[id]/items/[key]/file/route",
+  priceReviews: "../app/api/travel-desk/price-reviews/route",
+  tolerance: "../app/api/admin/fulfilment-tolerance/route",
+  travelling: "../app/api/travelling/route",
+  feedback: "../app/api/feedback/route",
+  adminFeedback: "../app/api/admin/feedback/route",
+  adminFeedbackId: "../app/api/admin/feedback/[id]/route",
+  approvalDigest: "../app/api/admin/approval-digest/route",
 } as const;
 
 /** A test-only data key (random per run); protected profile fields need one with real sign-in. */
@@ -195,6 +209,15 @@ before(async () => {
     assert.equal(response.status, 200, await response.clone().text());
   }
   ids.paidBooking = single.id;
+  // Round 10: the travel desk works on its first booked leg; a pilot user's feedback note.
+  const { legKey } = await import("../lib/org/fulfilment");
+  const paid = store.db.state.trips.find((trip) => trip.id === single.id)!;
+  ids.paidLeg = legKey(paid.bookings[0], 0);
+  await store.db.tx(() => {
+    const org = store.db.state.organizations.find((candidate) => candidate.id === paid.orgId)!;
+    (org.feedback ??= []).push({ id: "FBK-matrix", userId: "USR-sipho", page: "hub", text: "The matrix note.", at: new Date().toISOString() });
+  });
+  ids.feedback = "FBK-matrix";
 
   // A collection link for one of the travellers.
   const collected = await routes.collect.POST(post(`/api/trips/${ids.trip}/collect`, { actorId: "USR-sipho" }), params(ids.trip));
@@ -262,6 +285,9 @@ before(async () => {
     const { token } = await store.db.tx(() => sessionLib.createSession(ids[actor]));
     cookies[actor] = `${sessionLib.SESSION_COOKIE}=${token}`;
   }
+  // Callers whose role is manager, director or executive see their reporting line.
+  const roleOf = (actor: Actor) => users.find((user) => user.id === ids[actor])?.role;
+  Object.assign(TRAVELLING, Object.fromEntries((["owner", "employee", "traveller", "manager"] as const).filter((actor) => ["manager", "director", "executive"].includes(roleOf(actor) ?? "")).map((actor) => [actor, 200])));
   snapshot = structuredClone(store.db.state);
 });
 
@@ -325,6 +351,16 @@ const CLAIM_VIEW = (allowed: Expect = 200) => row(404, { owner: allowed, finance
 const ADMIN_OWN_ORG = (status: Expect = 200, bAdmin: Expect = status) => row(403, { admin: status, bAdmin });
 /** Admin routes on an A record: A's administrator only; B's sees it as missing. */
 const ADMIN_A_RECORD = (status: Expect = 200) => row(403, { admin: status, bAdmin: 404 });
+
+/** Who is travelling: admin and finance (organisation), managers (their reporting line); not employees. Filled in once roles are known. */
+const TRAVELLING_BASE = row(403, { admin: 200, finance: 200, bAdmin: 200, bFinance: 200, bManager: 200 });
+const TRAVELLING: Row = { ...TRAVELLING_BASE };
+/** A period away that is still ahead: required sign-in runs on the real calendar (D1). */
+const AWAY = (() => {
+  const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+  return { startDate: day(7), endDate: day(8) };
+})();
+const deskParams = () => ({ params: Promise.resolve({ id: ids.paidBooking, key: ids.paidLeg }) });
 
 /** The owner's own finished single trip: only the owner asks for a change; the administrator sees it but may not ask. */
 const OWNER_REQUESTS = row(404, { owner: 200, admin: 403 });
@@ -497,10 +533,10 @@ const CASES: Case[] = [
   // Each caller sets their own period with the trip owner as stand-in: the owner cannot stand in for themself, and organisation B does not know them.
   {
     name: "POST /api/approvals-inbox/out-of-office",
-    call: (c) => routes.outOfOffice.POST(post("/api/approvals-inbox/out-of-office", { standInId: ids.owner, startDate: "2026-09-15", endDate: "2026-09-16" }, c)),
+    call: (c) => routes.outOfOffice.POST(post("/api/approvals-inbox/out-of-office", { standInId: ids.owner, ...AWAY }, c)),
     expect: row(201, { owner: 400, bEmployee: 400, bManager: 400, bFinance: 400, bAdmin: 400 }),
   },
-  { name: "POST /api/approvals-inbox/out-of-office (for someone else)", call: (c) => routes.outOfOffice.POST(post("/api/approvals-inbox/out-of-office", { userId: ids.manager, standInId: ids.finance, startDate: "2026-09-15", endDate: "2026-09-16" }, c)), expect: row(403, { admin: 201, bAdmin: 404, manager: 201 }) },
+  { name: "POST /api/approvals-inbox/out-of-office (for someone else)", call: (c) => routes.outOfOffice.POST(post("/api/approvals-inbox/out-of-office", { userId: ids.manager, standInId: ids.finance, ...AWAY }, c)), expect: row(403, { admin: 201, bAdmin: 404, manager: 201 }) },
   { name: "DELETE /api/approvals-inbox/out-of-office/{id}", call: (c) => routes.outOfOfficeId.DELETE(post("/api/approvals-inbox/out-of-office/OOO-none", {}, c, "DELETE"), params("OOO-none")), expect: row(404) },
   { name: "POST /api/admin/users/import (dry run)", call: (c) => routes.usersImport.POST(new Request("http://safiri.test/api/admin/users/import", { method: "POST", headers: { "content-type": "text/csv", ...(c ? { cookie: c } : {}) }, body: "email,first name,last name,role,department,cost centre,manager email\n" })), expect: ADMIN_OWN_ORG() },
   { name: "GET /api/admin/users/export", call: (c) => routes.usersExport.GET(get("/api/admin/users/export", c)), expect: ADMIN_OWN_ORG() },
@@ -519,6 +555,27 @@ const CASES: Case[] = [
   // Still used by people and trips: refused, never removed.
   { name: "DELETE /api/admin/cost-centres/{id}", call: (c) => routes.costCentre.DELETE(post(`/api/admin/cost-centres/${CC()}`, {}, c, "DELETE"), params(CC())), expect: ADMIN_A_RECORD(409) },
   { name: "GET /api/admin/audit", call: (c) => routes.adminAudit.GET(get("/api/admin/audit", c)), expect: row(403, { admin: 200, finance: 200, bAdmin: 200, bFinance: 200 }) },
+
+  // Round 10: travel desk (administrators act as the desk; nobody else holds the grant here).
+  { name: "GET /api/travel-desk/trips", call: (c) => routes.deskTrips.GET(get("/api/travel-desk/trips", c)), expect: row(403, { admin: 200, bAdmin: 200 }) },
+  { name: "GET /api/travel-desk/trips/{id}", call: (c) => routes.deskTrip.GET(get(`/api/travel-desk/trips/${ids.paidBooking}`, c), params(ids.paidBooking)), expect: row(404, { owner: 200, admin: 200 }) },
+  { name: "PATCH /api/travel-desk/trips/{id}/items/{key}", call: (c) => routes.deskItem.PATCH(post(`/api/travel-desk/trips/${ids.paidBooking}/items/x`, { supplierReference: "MATRIX1" }, c, "PATCH"), deskParams()), expect: ADMIN_A_RECORD() },
+  // Nothing recorded yet: the desk gets "incomplete", never an issued ticket.
+  { name: "POST /api/travel-desk/trips/{id}/items/{key}/issue", call: (c) => routes.deskIssue.POST(post(`/api/travel-desk/trips/${ids.paidBooking}/items/x/issue`, {}, c), deskParams()), expect: ADMIN_A_RECORD(409) },
+  { name: "POST /api/travel-desk/trips/{id}/items/{key}/reopen", call: (c) => routes.deskReopen.POST(post(`/api/travel-desk/trips/${ids.paidBooking}/items/x/reopen`, { reason: "Wrong reference." }, c), deskParams()), expect: ADMIN_A_RECORD(409) },
+  // No price waits for a decision: those who see the trip get 409 no_review.
+  { name: "POST /api/travel-desk/trips/{id}/items/{key}/price-decision", call: (c) => routes.deskPrice.POST(post(`/api/travel-desk/trips/${ids.paidBooking}/items/x/price-decision`, { decision: "approve" }, c), deskParams()), expect: row(404, { owner: 409, admin: 409 }) },
+  { name: "GET /api/travel-desk/trips/{id}/items/{key}/file", call: (c) => routes.deskFile.GET(get(`/api/travel-desk/trips/${ids.paidBooking}/items/x/file`, c), deskParams()), expect: row(404) },
+  { name: "GET /api/travel-desk/price-reviews", call: (c) => routes.priceReviews.GET(get("/api/travel-desk/price-reviews", c)), expect: SIGNED_IN },
+  { name: "GET /api/admin/fulfilment-tolerance", call: (c) => routes.tolerance.GET(get("/api/admin/fulfilment-tolerance", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PATCH /api/admin/fulfilment-tolerance", call: (c) => routes.tolerance.PATCH(post("/api/admin/fulfilment-tolerance", { percent: 4 }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
+  // Who is travelling: organisation-wide for admin and finance, the reporting line for managers.
+  { name: "GET /api/travelling", call: (c) => routes.travelling.GET(get("/api/travelling?from=2026-01-01&to=2026-03-31", c)), expect: TRAVELLING },
+  { name: "POST /api/feedback", call: (c) => routes.feedback.POST(post("/api/feedback", { page: "hub", text: "A matrix note." }, c)), expect: row(201) },
+  { name: "GET /api/admin/feedback", call: (c) => routes.adminFeedback.GET(get("/api/admin/feedback", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PATCH /api/admin/feedback/{id}", call: (c) => routes.adminFeedbackId.PATCH(post(`/api/admin/feedback/${ids.feedback}`, { handled: true }, c, "PATCH"), params(ids.feedback)), expect: ADMIN_A_RECORD() },
+  { name: "GET /api/admin/approval-digest", call: (c) => routes.approvalDigest.GET(get("/api/admin/approval-digest", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PATCH /api/admin/approval-digest", call: (c) => routes.approvalDigest.PATCH(post("/api/admin/approval-digest", { enabled: true }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
   { name: "GET /api/admin/expense-rules", call: (c) => routes.expenseRules.GET(get("/api/admin/expense-rules", c)), expect: ADMIN_OWN_ORG() },
   { name: "PATCH /api/admin/expense-rules", call: (c) => routes.expenseRules.PATCH(post("/api/admin/expense-rules", { rules: { "missing-receipt": { enabled: false } } }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
   { name: "GET /api/admin/notifications", call: (c) => routes.notifications.GET(get("/api/admin/notifications", c)), expect: ADMIN_OWN_ORG() },

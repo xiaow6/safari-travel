@@ -145,7 +145,7 @@ describe("each rule", () => {
     const lunch = receipt();
     const hit = run(perDiemMeals, lunch, ctx(lunch, { allowances: [perDiem] }));
     assert.ok(hit);
-    assert.match(hit.message, /per diem of R 500[,.]00 for 2026-09-08/);
+    assert.match(hit.message, /per diem of R\u00A0500\.00 for 8 Sept 2026/);
     assert.equal(run(perDiemMeals, receipt({ date: "2026-09-09" }), ctx(lunch, { allowances: [perDiem] })), null, "another day");
     assert.equal(run(perDiemMeals, receipt({ category: "ground" }), ctx(lunch, { allowances: [perDiem] })), null, "not meals");
     assert.equal(run(perDiemMeals, lunch, ctx(lunch, { allowances: [{ ...perDiem, resolution: "personal" }] })), null, "a per diem marked personal");
