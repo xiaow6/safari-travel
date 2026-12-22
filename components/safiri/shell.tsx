@@ -1,5 +1,7 @@
 "use client";
 
+import { FeedbackButton, maySeeTravelling } from "./ops-pages";
+import { mayUseTravelDesk } from "./travel-desk";
 import { useEffect, useState, type ReactNode } from "react";
 import { Avatar, Icon, Logo, ThemeToggle, useTheme } from "./atoms";
 import { useDemoConfig } from "./demo-context";
@@ -41,6 +43,8 @@ export const Shell = ({
       items: [
         { id: "trips", icon: "plane", label: "My Trips" },
         { id: "approvals", icon: "shield", label: "Approvals" },
+        ...(sessionRequired && mayUseTravelDesk(user) ? [{ id: "travel-desk", icon: "luggage", label: "Travel desk" }] : []),
+        ...(sessionRequired && maySeeTravelling(user) ? [{ id: "travelling", icon: "globe", label: "Who is travelling" }] : []),
         { id: "expenses", icon: "receipt", label: "Expenses" },
         ...(!sessionRequired || user?.role === "finance" || user?.role === "admin" ? [{ id: "expense-review", icon: "flag", label: "Expense review" }] : []),
         // Administrators find Reports under Administration; finance and the demo here.
@@ -65,6 +69,7 @@ export const Shell = ({
         { heading: "System" },
         { id: "admin-notifications", icon: "mail", label: "Notifications" },
         { id: "admin-audit", icon: "list", label: "Audit trail" },
+        { id: "admin-feedback", icon: "mail", label: "Feedback" },
       ],
     }] : []),
     ...(showReference && mayReference ? [{
@@ -148,6 +153,7 @@ export const Shell = ({
           </div>
         )}
 
+        <FeedbackButton/>
         <div className="shell-user">
           <Avatar name={displayName} size={28} />
           <div className="shell-user-name" data-testid="signed-in-user">

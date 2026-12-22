@@ -1,5 +1,7 @@
 "use client";
 
+import { AdminFeedbackPage, WhoIsTravellingPage, maySeeTravelling } from "./ops-pages";
+import { TravelDeskPage, mayUseTravelDesk } from "./travel-desk";
 import { AdminAuditPage, AdminCostCentresPage, AdminFxRatesPage, AdminOrganisationPage } from "./admin-org";
 import { useEffect, useState } from "react";
 import { ThemeProvider } from "./atoms";
@@ -101,7 +103,10 @@ const Inner = () => {
       case "admin-cost-centres": return <AdminCostCentresPage/>;
       case "admin-fx-rates": return <AdminFxRatesPage/>;
       case "admin-audit": return <AdminAuditPage onOpenTrip={openLiveTrip}/>;
+      case "admin-feedback": return <AdminFeedbackPage onOpenTrip={openLiveTrip}/>;
+      case "travelling":   return sessionRequired && maySeeTravelling(user) ? <WhoIsTravellingPage onOpenTrip={openLiveTrip}/> : <DeskOnly title="Who is travelling" text="Administrators, finance, the travel desk and managers see who is away."/>;
       case "expense-review": return <ExpenseReviewPage onOpenTrip={openLiveTrip}/>;
+      case "travel-desk":  return sessionRequired && mayUseTravelDesk(user) ? <TravelDeskPage onOpenTrip={openLiveTrip}/> : <DeskOnly/>;
       case "profile":      return <MyProfilePage/>;
       case "blueprint":    return <Blueprint/>;
       case "onboarding":
@@ -132,10 +137,20 @@ const Inner = () => {
 };
 
 const BACK_LABEL: Record<string, string> = {
+  "travel-desk": "Back to Travel desk", travelling: "Back to Who is travelling", "admin-feedback": "Back to Feedback",
   "admin-audit": "Back to Audit trail",
   home: "Back to Home", hub: "Back to AI Hub", trips: "Back to My Trips", approvals: "Back to Approvals",
   expenses: "Back to Expenses", "expense-review": "Back to Expense review", "admin-notifications": "Back to Notifications", reports: "Back to Reports",
 };
+
+const DeskOnly = ({ title = "Travel desk", text = "Only the travel desk and administrators issue tickets. An administrator can give you the travel desk permission on the Users page." }: { title?: string; text?: string }) => (
+  <div className="page"><div className="page-scroll"><div className="page-content">
+    <div className="card" style={{ padding: 24 }} data-testid="no-access">
+      <h1 className="admin-panel-title">{title}</h1>
+      <p className="admin-muted">{text}</p>
+    </div>
+  </div></div></div>
+);
 
 const AdminOnly = () => (
   <div className="page">

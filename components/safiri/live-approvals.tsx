@@ -9,6 +9,7 @@
  * the decision is made.
  */
 
+import { PriceDecisions } from "./travel-desk";
 import { useEffect, useMemo, useState } from "react";
 import type { Trip } from "@/lib/db/schema";
 import { Avatar, Chip, Icon, Rand } from "./atoms";
@@ -126,6 +127,7 @@ export const LiveApprovalsQueue = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id
 
       <div className="page-scroll">
         <div className="page-content">
+          <PriceDecisions onOpenTrip={onOpenTrip}/>
           {error != null && <PageError error={error} onRetry={() => setReload((n) => n + 1)}/>}
           {!loaded && error == null && <PageLoading label="Loading queue…"/>}
 

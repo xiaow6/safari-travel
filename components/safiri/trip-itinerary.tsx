@@ -1,5 +1,6 @@
 "use client";
 
+import { TripIssueStatus, useTripIssue } from "./travel-desk";
 import type { Trip } from "@/lib/db/schema";
 import { Chip, Icon, Rand } from "./atoms";
 import { FlightCard } from "./flight-card";
@@ -26,6 +27,9 @@ export function TripItinerary({ trip, operations = [], onAdvance, pending }: {
   const own = !sessionRequired || isCurrentUser(trip.ownerId) || trip.travellerIds.some((id) => isCurrentUser(id));
   const ownerName = (() => { const u = trip.travellers?.find((x) => x.id === trip.ownerId); return u ? `${u.firstName} ${u.lastName}` : "The traveller"; })();
 
+  // W1: per item, issued by the travel desk (reference, e-ticket) or still being issued.
+  const issue = useTripIssue(trip as any);
+
   return <div className="card itinerary-card" data-testid="trip-itinerary">
     <div className="itinerary-heading">
       <Chip tone="savanna"><Icon name="check" size={12}/> Demo booking confirmed</Chip>
@@ -35,11 +39,11 @@ export function TripItinerary({ trip, operations = [], onAdvance, pending }: {
     </div>
     <div className="itinerary-body">
       <div className="section-label" style={{marginBottom: 12}}>{own ? "Your confirmed itinerary" : "Confirmed itinerary"}</div>
-      {trip.bookings.map((leg, i) => leg.kind === "flight" ? <FlightCard key={`flight-${i}`} leg={leg} travellers={names.length}/> : <div key={`${leg.kind}-${i}`} className="itinerary-leg">
+      {trip.bookings.map((leg, i) => <div key={`${leg.kind}-${i}`} className="itinerary-item">{leg.kind === "flight" ? <FlightCard leg={leg} travellers={names.length}/> : <div className="itinerary-leg">
         <Icon name={leg.kind === "hotel" ? "hotel" : "car"} size={18}/>
         <div><strong>{leg.vendor}</strong><span>{leg.kind.charAt(0).toUpperCase() + leg.kind.slice(1)} {leg.metadata?.from ? `· ${leg.metadata.from} ${leg.metadata.roundTrip ? "↔" : "→"} ${leg.metadata.to}` : ""}{leg.metadata.roundTrip ? " · round trip" : ""}{leg.kind === "hotel" ? (() => { const n = Number(leg.metadata?.nights || leg.metadata?.extraNights || 1); return ` · ${n} night${n === 1 ? "" : "s"}`; })() : ""}</span></div>
         <span className="itinerary-ref"><code>{leg.reference || "Pending"}</code><SimulatedBadge source={leg.metadata?.source as string | undefined} detail="Simulated reservation: nothing is booked with a supplier."/></span><Rand amount={leg.amountZar}/>
-      </div>)}
+      </div>}<TripIssueStatus fulfilment={issue} legIndex={i} leg={leg}/></div>)}
       <div className="itinerary-total"><span>Total · simulated company payment</span><strong className="mono"><Rand amount={trip.paymentRecord?.chargedZar ?? trip.totalZar}/></strong></div>
       {trip.paymentRecord && <p className="itinerary-caption">Payment reference {trip.paymentRecord.reference} · corporate card ending {trip.paymentRecord.cardLast4} <SimulatedBadge detail="Simulated payment: no card was charged."/></p>}
       <div className="section-label" style={{marginTop: 24, marginBottom: 10}}>Travellers</div>

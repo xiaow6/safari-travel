@@ -401,6 +401,35 @@ function ProfileCompleteness({ userId, firstName }: { userId: string; firstName:
   );
 }
 
+/** W1: the travel desk permission (PATCH /api/admin/users/{id} { travelDesk }). Administrators have it anyway. */
+function TravelDeskSection({ user, onUpdated }: { user: AdminUser; onUpdated: (user: AdminUser) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const on = Boolean(user.travelDesk);
+  const toggle = async () => {
+    setBusy(true); setResult(null);
+    try {
+      const r = await apiJson<{ user: AdminUser }>(`/api/admin/users/${encodeURIComponent(user.id)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ travelDesk: !on }) });
+      onUpdated(r.user);
+      setResult({ ok: true, message: !on ? `${user.firstName} can now issue tickets on the Travel desk page.` : `${user.firstName} no longer has the travel desk permission.` });
+    } catch (e) { setResult({ ok: false, message: errorMessage(e) }); } finally { setBusy(false); }
+  };
+  return (
+    <section className="admin-section" aria-label="Travel desk" data-testid="travel-desk-permission">
+      <div className="section-label">Travel desk</div>
+      {user.role === "admin"
+        ? <p className="admin-help">Administrators can always work as the travel desk.</p>
+        : (
+          <label className="policy-check">
+            <input type="checkbox" checked={on} disabled={busy} onChange={() => void toggle()}/>
+            <span>May issue tickets as the travel desk: record supplier references and prices paid, attach e-tickets, mark items issued.</span>
+          </label>
+        )}
+      {result && <div role={result.ok ? "status" : "alert"} className={result.ok ? "admin-saved" : "login-alert"}><Icon name={result.ok ? "check" : "alert"} size={14}/><div><strong>{result.message}</strong></div></div>}
+    </section>
+  );
+}
+
 function UserPanel({ user, seen, onClose, onUpdated, onStatusChanged, onOpenUser, onNavigate }: {
   user: AdminUser;
   seen: { departments: string[]; costCentres: string[] };
@@ -624,6 +653,8 @@ function UserPanel({ user, seen, onClose, onUpdated, onStatusChanged, onOpenUser
           </div>
         )}
       </form>
+
+      {!off && <TravelDeskSection user={user} onUpdated={onUpdated}/>}
 
       {!off && (
         <section className="admin-section" aria-label="Password setup link">

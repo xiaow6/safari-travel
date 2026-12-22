@@ -176,8 +176,112 @@ export function AdminOrganisationPage() {
             </div>
           </form>
         )}
+        {view && <ToleranceSection/>}
+        {view && <DigestSection/>}
       </div></div>
     </div>
+  );
+}
+
+/* W1: how much more the travel desk may pay than approved before the approver decides. */
+type Tolerance = { percent: number; zar: number; updatedAt: string | null; updatedBy: string | null; isDefault: boolean };
+function ToleranceSection() {
+  const [t, setT] = useState<Tolerance | null>(null);
+  const [draft, setDraft] = useState({ percent: "", zar: "" });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const load = (v: Tolerance) => { setT(v); setDraft({ percent: String(v.percent), zar: String(v.zar) }); };
+  useEffect(() => {
+    let dead = false;
+    apiJson<{ tolerance: Tolerance }>("/api/admin/fulfilment-tolerance").then((j) => { if (!dead) load(j.tolerance); }).catch((e) => { if (!dead) setError(errorText(e, "The price tolerance could not be loaded.")); });
+    return () => { dead = true; };
+  }, []);
+  if (error) return <section className="card admin-card" aria-label="Price tolerance"><div role="alert" className="login-alert"><Icon name="alert" size={14}/><div>{error}</div></div></section>;
+  if (!t) return null;
+  const percent = Number(draft.percent.replace(",", "."));
+  const zar = Number(draft.zar.replace(/\s/g, "").replace(",", "."));
+  const problem = !Number.isFinite(percent) || percent < 0 || percent > 100 ? "Enter a percentage from 0 to 100."
+    : !Number.isFinite(zar) || zar < 0 || zar > 1_000_000 ? "Enter a rand amount from 0 to 1 000 000." : null;
+  const dirty = draft.percent !== String(t.percent) || draft.zar !== String(t.zar);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (problem || !dirty) return;
+    setBusy(true); setResult(null);
+    try {
+      const j = await send<{ tolerance: Tolerance }>("/api/admin/fulfilment-tolerance", "PATCH", { percent, zar, updatedAt: t.updatedAt });
+      load(j.tolerance);
+      setResult({ ok: true, message: "Saved. Prices recorded from now on are checked against it." });
+    } catch (err) {
+      if (err instanceof Changed && err.current) { load(err.current as Tolerance); setResult({ ok: false, message: "Someone else changed the tolerance meanwhile; their values are loaded. Change it again if needed." }); return; }
+      setResult({ ok: false, message: errorText(err, "The tolerance could not be saved.") });
+    } finally { setBusy(false); }
+  };
+  const example = Math.max(20_000 * (Number.isFinite(percent) ? percent : 0) / 100, 0);
+  return (
+    <form className="card admin-card admin-form" onSubmit={save} aria-label="Price tolerance for the travel desk" data-testid="fulfilment-tolerance" noValidate>
+      <h2 className="caps-title">Travel desk price tolerance</h2>
+      <p className="admin-intro">
+        When the travel desk pays more than was approved, the approver decides first if the increase is above either limit. Decreases are only recorded.
+        {t.isDefault && " These are the defaults."}
+      </p>
+      <div className="admin-form-row">
+        <label className="admin-field"><span>Percentage above the approved amount</span><input className="input mono" inputMode="decimal" value={draft.percent} onChange={(e) => { setDraft({ ...draft, percent: e.target.value }); setResult(null); }}/></label>
+        <label className="admin-field"><span>Or rand above it (R)</span><input className="input mono" inputMode="decimal" value={draft.zar} onChange={(e) => { setDraft({ ...draft, zar: e.target.value }); setResult(null); }}/></label>
+      </div>
+      {problem ? <div className="admin-field-error">{problem}</div>
+        : <p className="admin-muted">Example: on an approved R 20 000, an increase above {fmtZar(Math.min(example, zar))} needs a decision.</p>}
+      <Result result={result} testId="tolerance-result"/>
+      <div className="admin-actions"><button type="submit" className="btn btn--secondary" disabled={!dirty || busy || Boolean(problem)}>{busy ? <><RunDot color="currentColor"/> Saving…</> : "Save tolerance"}</button></div>
+    </form>
+  );
+}
+
+/* W3 (G5): one e-mail a day to approvers with something waiting. */
+type Digest = { enabled: boolean; hour: number; timeZone: string; updatedAt: string | null; updatedBy: string | null };
+function DigestSection() {
+  const [d, setD] = useState<Digest | null>(null);
+  const [draft, setDraft] = useState({ enabled: false, hour: 7 });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const load = (v: Digest) => { setD(v); setDraft({ enabled: v.enabled, hour: v.hour }); };
+  useEffect(() => {
+    let dead = false;
+    apiJson<{ settings: Digest }>("/api/admin/approval-digest").then((j) => { if (!dead) load(j.settings); }).catch((e) => { if (!dead) setError(errorText(e, "The digest setting could not be loaded.")); });
+    return () => { dead = true; };
+  }, []);
+  if (error) return <section className="card admin-card" aria-label="Daily digest"><div role="alert" className="login-alert"><Icon name="alert" size={14}/><div>{error}</div></div></section>;
+  if (!d) return null;
+  const dirty = draft.enabled !== d.enabled || (draft.enabled && draft.hour !== d.hour);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!dirty) return;
+    setBusy(true); setResult(null);
+    try {
+      const j = await send<{ settings: Digest }>("/api/admin/approval-digest", "PATCH", { enabled: draft.enabled, ...(draft.enabled ? { hour: draft.hour } : {}), updatedAt: d.updatedAt });
+      load(j.settings);
+      setResult({ ok: true, message: j.settings.enabled ? `Saved. Approvers with something waiting get one e-mail a day at ${String(j.settings.hour).padStart(2, "0")}:00.` : "Saved. No daily digest is sent." });
+    } catch (err) {
+      if (err instanceof Changed && err.current) { load(err.current as Digest); setResult({ ok: false, message: "Someone else changed this meanwhile; their setting is loaded." }); return; }
+      setResult({ ok: false, message: errorText(err, "The digest setting could not be saved.") });
+    } finally { setBusy(false); }
+  };
+  return (
+    <form className="card admin-card admin-form" onSubmit={save} aria-label="Daily approval digest" data-testid="approval-digest" noValidate>
+      <h2 className="caps-title">Daily approval digest</h2>
+      <p className="admin-intro">One e-mail a day to each approver who has something waiting: approvals (how long they have waited, which are overdue) and travel desk prices for their decision. People with nothing waiting get nothing. It has no decision links.</p>
+      <label className="policy-check"><input type="checkbox" checked={draft.enabled} onChange={(e) => { setDraft({ ...draft, enabled: e.target.checked }); setResult(null); }}/><span>Send the daily digest</span></label>
+      {draft.enabled && (
+        <label className="admin-field" style={{ maxWidth: 240 }}><span>At (South African time)</span>
+          <select className="input" value={draft.hour} onChange={(e) => { setDraft({ ...draft, hour: Number(e.target.value) }); setResult(null); }}>
+            {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}
+          </select>
+        </label>
+      )}
+      <Result result={result} testId="digest-result"/>
+      <div className="admin-actions"><button type="submit" className="btn btn--secondary" disabled={!dirty || busy}>{busy ? <><RunDot color="currentColor"/> Saving…</> : "Save digest setting"}</button></div>
+    </form>
   );
 }
 
@@ -254,17 +358,16 @@ export function AdminCostCentresPage() {
             <section className="card admin-table" aria-label="Cost centres">
               <table className="admin-grid-table">
                 <thead><tr>
-                  <th scope="col">Code</th><th scope="col">Name</th><th scope="col">Owner</th><th scope="col">Year</th>
+                  <th scope="col">Cost centre</th><th scope="col">Owner</th><th scope="col">Year</th>
                   <th scope="col" className="num">Budget</th><th scope="col" className="num">Spent</th><th scope="col" className="num">Left</th>
                   <th scope="col">Used</th><th scope="col" className="num">People</th><th scope="col"><span className="sr-only">Actions</span></th>
                 </tr></thead>
                 <tbody>
                   {list.map((c) => editing === c.id
-                    ? <tr key={c.id}><td colSpan={10}><CostCentreForm centre={c} onCancel={() => setEditing(null)} onSaved={(m) => done(m)}/></td></tr>
+                    ? <tr key={c.id}><td colSpan={9}><CostCentreForm centre={c} onCancel={() => setEditing(null)} onSaved={(m) => done(m)}/></td></tr>
                     : (
                       <tr key={c.id}>
-                        <th scope="row" className="mono">{c.code}</th>
-                        <td>{c.name || <span className="admin-muted">No name</span>}</td>
+                        <th scope="row"><span className="mono">{c.code}</span>{c.name && <small className="admin-cell-sub">{c.name}</small>}</th>
                         <td>{c.ownerName ?? <span className="admin-muted">No owner</span>}</td>
                         <td className="tnum">{c.fiscalYear}</td>
                         <td className="num"><Rand amount={c.budgetZarFy}/></td>
@@ -278,10 +381,10 @@ export function AdminCostCentresPage() {
                         </td>
                       </tr>
                     ))}
-                  {list.length === 0 && <tr><td colSpan={10} className="admin-muted">No cost centres yet.</td></tr>}
+                  {list.length === 0 && <tr><td colSpan={9} className="admin-muted">No cost centres yet.</td></tr>}
                 </tbody>
                 {list.length > 0 && (
-                  <tfoot><tr><th scope="row" colSpan={4}>All cost centres</th><td className="num"><Rand amount={totals.budget}/></td><td className="num"><Rand amount={totals.spent}/></td><td className="num"><Rand amount={totals.budget - totals.spent}/></td><td colSpan={3}/></tr></tfoot>
+                  <tfoot><tr><th scope="row" colSpan={3}>All cost centres</th><td className="num"><Rand amount={totals.budget}/></td><td className="num"><Rand amount={totals.spent}/></td><td className="num"><Rand amount={totals.budget - totals.spent}/></td><td colSpan={3}/></tr></tfoot>
                 )}
               </table>
             </section>
