@@ -194,8 +194,14 @@ export async function expectInFirstScreen(page: Page, parts: Record<string, Loca
   }
 }
 
-/** Prompt whose plan is outside policy: five travellers exceed the Tier 3 trip cap once the origin is known. */
-export const OVER_POLICY_PROMPT = "Take 5 of my team to Cape Town from 2030-09-17 to 2030-09-19 for the FSCA review.";
+/**
+ * Prompt whose plan is outside policy: five travellers exceed the Tier 3 trip
+ * cap once the origin is known. Since round 12 a count alone ("5 of my team")
+ * leaves seats to be named and Submit disabled, so the four colleagues are
+ * named; each full name is unique in the seeded organisation (Risk & Compliance).
+ */
+export const OVER_POLICY_COLLEAGUES = ["Refilwe Khoza", "Nomvula Ramaphosa", "Sibusiso Naidoo", "Mosa Dlamini"] as const;
+export const OVER_POLICY_PROMPT = `Take me, ${OVER_POLICY_COLLEAGUES.slice(0, 3).join(", ")} and ${OVER_POLICY_COLLEAGUES[3]} to Cape Town from 2030-09-17 to 2030-09-19 for the FSCA review.`;
 
 /** Plan the over-policy trip from the Hub box and answer the origin question. Returns the trip id. */
 export async function planOverPolicyTrip(page: Page, hubButton = "AI Hub"): Promise<string> {

@@ -61,6 +61,11 @@ trip in it (`auth/known-defects.spec.ts`).
   complete". A typed request waits for review (R1): `planTrip` clicks "Submit
   for approval" unless the trip still needs an answer, a policy reason, or is
   blocked; pass `{ submit: false }` to stop at plan.
+- Round 12: a head count alone leaves seats "to be named" and Submit disabled,
+  so prompts name travellers by full names that are unique in the seed
+  (`OVER_POLICY_COLLEAGUES` in `fixtures.ts`). `auth/travellers.spec.ts` covers
+  named, ambiguous and unnamed travellers and the Edit brief conversation;
+  `auth/ops-pages.spec.ts` covers Who is travelling and Feedback.
 - `auth/first-hour.spec.ts` is the pilot user's first hour by clicks (plain-words
   request, approval from the queue, My Trips, a KES receipt, finance after
   submission).
@@ -80,8 +85,9 @@ the test to the spec for its area, as was done for the over-policy reason box
   `lib/providers/index.ts`) is test-only and the e2e servers expose no way to
   move it past the 24 h validity; `auth/requote.spec.ts` covers the
   current-quote state only.
-- The travel desk has no page yet: `auth/travel-desk.spec.ts` books by clicks
-  and runs the desk's steps through `/api/travel-desk/*`.
+- The travel desk sheet has no traveller-identity block yet: `auth/travel-desk.spec.ts`
+  clicks through the desk page and checks the identity route's access at its API.
+- The pilot readiness page (`/#admin-readiness`) does not exist yet (pinned).
 - Withdrawing a request: the trip page shows no working button yet (pinned in
   `auth/known-defects.spec.ts`); `auth/withdraw.spec.ts` sends the withdraw
   operation through the API and checks the approver's side by clicks.

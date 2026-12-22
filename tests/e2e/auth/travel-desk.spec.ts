@@ -1,54 +1,54 @@
-import { type Page } from "@playwright/test";
+import { type Locator, type Page } from "@playwright/test";
 import { approvalSheet } from "../fixtures";
-import { DURBAN_PROMPT, approvalsRow, expect, expectBookedAsApprover, getTrip, people, planTrip, test } from "./auth-fixtures";
+import { DURBAN_PROMPT, approvalsRow, expect, expectBookedAsApprover, fullName, getTrip, people, planTrip, test } from "./auth-fixtures";
 import { PDF } from "./receipt-helpers";
 
 /*
- * Round 10 (G1): the travel desk records what it actually issued for each
- * booked leg. There is no travel desk page yet, so after the booking (by
- * clicks) the desk's steps run through its API, in the style of
- * api-access.spec.ts: an administrator grants the permission, the desk
- * records reference + price + e-ticket, a price above the tolerance goes to
- * the approver, and the traveller then sees the trip as issued.
+ * Travel desk (rounds 10–12), by clicks on its page (round 11): an
+ * administrator grants the permission in the Users panel; the desk finds the
+ * booked trip under its queue tabs, records reference, price and e-ticket per
+ * item and marks it issued; a price above the tolerance goes to the approver,
+ * who approves it from Approvals; the traveller's trip page then shows every
+ * booking issued. The identity route has no screen yet (the desk sheet's
+ * identity block is still to be wired), so who may read the travellers'
+ * documents is checked at its API: the desk person yes, an administrator
+ * without the permission no (403).
  */
 
-type Item = {
-  legKey: string; kind: string; approvedZar: number | null; status: "open" | "issued"; canIssue: boolean;
-  overTolerance: boolean; priceReview: { state: string; approverId: string } | null; updatedAt: string | null; missing: string[];
-};
-type Fulfilment = { tripId: string; state: string; items: Item[]; issuedCount: number; itemCount: number };
+const pdf = { name: "e-ticket.pdf", mimeType: "application/pdf", buffer: PDF };
 
-async function fulfilment(page: Page, id: string): Promise<Fulfilment> {
-  const response = await page.request.get(`/api/travel-desk/trips/${id}`);
-  expect(response.status(), await response.text()).toBe(200);
-  return (await response.json()).fulfilment as Fulfilment;
-}
-
-async function record(desk: Page, id: string, item: Item, paidAmount: number, withTicket: boolean) {
-  const data = JSON.stringify({
-    supplier: item.kind === "hotel" ? "City Lodge Hotels" : "FlySafair",
-    supplierReference: `E2E-${item.kind.toUpperCase()}-${item.legKey.replace(/\W+/g, "").slice(-12)}`,
-    paidAmount, paidCurrency: "ZAR", paidOn: "2026-09-15", updatedAt: item.updatedAt,
-  });
-  const response = await desk.request.patch(`/api/travel-desk/trips/${id}/items/${encodeURIComponent(item.legKey)}`, {
-    multipart: { data, ...(withTicket ? { file: { name: "e-ticket.pdf", mimeType: "application/pdf", buffer: PDF } } : {}) },
-  });
-  expect(response.status(), await response.text()).toBe(200);
-  return (await response.json()).item as Item;
-}
-
-const issue = (desk: Page, id: string, item: Item) =>
-  desk.request.post(`/api/travel-desk/trips/${id}/items/${encodeURIComponent(item.legKey)}/issue`, { data: {} });
-
-test("the travel desk issues a booked trip; a price above tolerance waits for the approver", async ({ signInAs }) => {
-  test.setTimeout(90_000);
+async function setDeskPermission(admin: Page, on: boolean) {
   const { peer } = people();
+  await admin.getByRole("button", { name: "Users", exact: true }).click();
+  await admin.getByRole("searchbox", { name: "Search by name or email" }).fill(peer.email);
+  await admin.getByRole("button", { name: `Open ${fullName(peer)}, ${peer.email}` }).click();
+  const section = admin.getByTestId("travel-desk-permission");
+  const box = section.getByRole("checkbox", { name: /May issue tickets as the travel desk/ });
+  if ((await box.isChecked()) !== on) {
+    await box.click();
+    await expect(section.getByRole("status")).toBeVisible();
+  }
+  await expect(box).toBeChecked({ checked: on });
+}
+
+const tab = (page: Page, name: RegExp) => page.getByRole("tablist", { name: "Which trips" }).getByRole("tab", { name });
+
+async function fillItem(item: Locator, reference: string, price: number) {
+  await item.getByLabel("Supplier reference").fill(reference);
+  await item.getByLabel("Price paid").fill(String(price));
+  await item.getByLabel(/^(E-ticket|Voucher or confirmation) \(PDF/).setInputFiles(pdf);
+  await item.getByRole("button", { name: "Save", exact: true }).click();
+}
+
+test("the desk issues a booked trip by clicks; a higher price waits for the approver; the traveller sees it issued", async ({ signInAs, allowResourceError }) => {
+  test.setTimeout(150_000);
+  allowResourceError(/^\/api\/travel-desk\//, 403);
   const admin = await signInAs("admin");
   const desk = await signInAs("peer");
   expect((await desk.request.get("/api/travel-desk/trips")).status(), "no desk access before the grant").toBe(403);
+  await expect(desk.getByRole("button", { name: "Travel desk", exact: true })).toHaveCount(0);
 
-  const granted = await admin.request.patch(`/api/admin/users/${peer.id}`, { data: { travelDesk: true } });
-  expect(granted.status(), await granted.text()).toBe(200);
+  await setDeskPermission(admin, true);
   try {
     // Booked by clicks: Sipho submits, Lerato approves.
     const owner = await signInAs("employee");
@@ -59,57 +59,72 @@ test("the travel desk issues a booked trip; a price above tolerance waits for th
     await expectBookedAsApprover(manager);
     await expect.poll(async () => (await getTrip(owner, id)).stage, { timeout: 30_000 }).toBe("done");
 
-    // The desk finds it to issue.
-    const list = await desk.request.get("/api/travel-desk/trips?state=to-issue");
-    expect(list.status()).toBe(200);
-    expect(((await list.json()).trips as Fulfilment[]).map((trip) => trip.tripId)).toContain(id);
-    const before = await fulfilment(desk, id);
-    expect(before.state).toBe("to-issue");
-    const flights = before.items.filter((item) => item.kind === "flight");
-    const hotel = before.items.find((item) => item.kind === "hotel")!;
-    expect(flights.length).toBeGreaterThan(0);
-    expect(hotel).toBeTruthy();
+    // The desk person (signed in again for the new permission) finds it to issue.
+    const deskPage = await signInAs("peer");
+    await deskPage.getByRole("button", { name: "Travel desk", exact: true }).click();
+    await expect(deskPage.getByRole("heading", { name: "Travel desk", level: 1 })).toBeVisible();
+    await tab(deskPage, /^To issue \(\d+\)$/).click();
+    const queue = deskPage.getByTestId("desk-queue");
+    await queue.getByRole("button", { name: `Open the desk sheet for ${id}` }).click();
+    const sheet = deskPage.getByRole("complementary", { name: `Desk sheet for ${id}` });
+    const items = sheet.getByTestId("desk-item");
+    await expect(items).toHaveCount(3);
 
-    // A flight needs its e-ticket before it can be issued.
-    const noTicket = await record(desk, id, flights[0], flights[0].approvedZar!, false);
-    expect(noTicket.canIssue).toBe(false);
-    expect((await issue(desk, id, noTicket)).status()).toBe(409);
-    for (const flight of flights) {
-      const current = (await fulfilment(desk, id)).items.find((item) => item.legKey === flight.legKey)!;
-      const recorded = await record(desk, id, current, flight.approvedZar!, true);
-      expect(recorded.canIssue, recorded.missing.join("; ")).toBe(true);
-      expect((await issue(desk, id, recorded)).status()).toBe(200);
+    // Identity is the desk's alone: the desk person reads it, the admin (no permission) does not.
+    const identity = await deskPage.request.get(`/api/travel-desk/trips/${id}/travellers`);
+    expect(identity.status(), await identity.text()).toBe(200);
+    expect(((await identity.json()).travellers as Array<{ name: string }>).map((t) => t.name)).toEqual([fullName(people().employee)]);
+    const refused = await admin.request.get(`/api/travel-desk/trips/${id}/travellers`);
+    expect(refused.status()).toBe(403);
+    expect((await refused.json()).code).toBe("travel_desk_permission");
+
+    // Both flights at the approved price (R 755, R 920), with their e-tickets, then issued.
+    const flightPrices = [755, 920];
+    for (const [index, price] of flightPrices.entries()) {
+      const item = items.nth(index);
+      await expect(item).toContainText("Flight");
+      await fillItem(item, `E2E${index + 1}PNR`, price);
+      await expect(sheet.getByTestId("desk-result")).toBeVisible();
+      await expect(item.getByTestId("desk-missing")).toHaveCount(0);
+      await item.getByRole("button", { name: "Mark issued" }).click();
+      await expect(item.getByRole("button", { name: "Reopen" })).toBeVisible();
     }
 
-    // R 600 above the approved hotel price is over the default tolerance (5 % or R 500).
-    const pricier = await record(desk, id, hotel, hotel.approvedZar! + 600, true);
-    expect(pricier.overTolerance).toBe(true);
-    expect(pricier.priceReview?.state).toBe("pending");
-    const held = await issue(desk, id, pricier);
-    expect(held.status()).toBe(409);
-    expect((await held.json()).code).toBe("price_review_pending");
-    expect((await fulfilment(desk, id)).state).toBe("waiting-on-approver");
+    // The hotel at R 600 more than approved (R 1 133): over the 5 % / R 500 tolerance.
+    const hotel = items.nth(2);
+    await expect(hotel).toContainText("City Lodge Durban");
+    await fillItem(hotel, "CLD-E2E-77", 1733);
+    await expect(hotel.getByTestId("desk-price-review")).toBeVisible();
+    await expect(hotel.getByRole("button", { name: "Mark issued" })).toBeDisabled();
+    await sheet.getByRole("button", { name: "Close the desk sheet" }).click();
+    await tab(deskPage, /^Price decision pending \(\d+\)$/).click();
+    await expect(queue.getByRole("button", { name: `Open the desk sheet for ${id}` })).toBeVisible();
 
-    // The desk cannot decide its own price; the approver can.
-    const decision = `/api/travel-desk/trips/${id}/items/${encodeURIComponent(hotel.legKey)}/price-decision`;
-    expect((await desk.request.post(decision, { data: { decision: "approve", note: "self" } })).status()).toBeGreaterThanOrEqual(400);
-    const reviews = await manager.request.get("/api/travel-desk/price-reviews");
-    expect(reviews.status()).toBe(200);
-    expect(((await reviews.json()).reviews as Array<{ tripId: string }>).map((review) => review.tripId)).toContain(id);
-    const approved = await manager.request.post(decision, { data: { decision: "approve", note: "Rate went up after the quote; accepted." } });
-    expect(approved.status(), await approved.text()).toBe(200);
+    // Lerato approves the higher price from Approvals.
+    await manager.getByRole("button", { name: "Approvals", exact: true }).click();
+    const decision = manager.getByTestId("price-decision").filter({ hasText: id });
+    await expect(decision).toContainText("City Lodge Durban");
+    await decision.getByRole("button", { name: "Approve the higher price" }).click();
+    await expect(manager.getByTestId("price-decision-done")).toBeVisible();
 
-    const last = (await fulfilment(desk, id)).items.find((item) => item.legKey === hotel.legKey)!;
-    const done = await issue(desk, id, last);
-    expect(done.status(), await done.text()).toBe(200);
-    expect((await done.json()).completed).toBe(true);
+    // The desk issues the hotel; the trip moves to Issued.
+    await tab(deskPage, /^All$/).click();
+    await queue.getByRole("button", { name: `Open the desk sheet for ${id}` }).click();
+    await expect(items.nth(2).getByRole("button", { name: "Mark issued" })).toBeEnabled();
+    await items.nth(2).getByRole("button", { name: "Mark issued" }).click();
+    await expect(items.nth(2).getByRole("button", { name: "Reopen" })).toBeVisible();
+    await sheet.getByRole("button", { name: "Close the desk sheet" }).click();
+    await tab(deskPage, /^Issued \(\d+\)$/).click();
+    await expect(queue.getByRole("button", { name: `Open the desk sheet for ${id}` })).toBeVisible();
+    await expect(queue.getByRole("row").filter({ hasText: id }).getByTestId("desk-issued-count")).toHaveText("3 of 3");
 
-    // The traveller sees it issued.
-    const seen = await fulfilment(owner, id);
-    expect(seen.state).toBe("issued");
-    expect(seen.issuedCount).toBe(seen.itemCount);
+    // The traveller sees each booking issued, with its reference.
+    await owner.goto(`/#trip/${id}`);
+    const issued = owner.getByTestId("trip-issue");
+    await expect(issued).toHaveCount(3);
+    for (const reference of ["E2E1PNR", "E2E2PNR", "CLD-E2E-77"]) await expect(owner.getByRole("main")).toContainText(`Issued · reference ${reference}`);
   } finally {
-    await admin.request.patch(`/api/admin/users/${peer.id}`, { data: { travelDesk: false } });
+    await setDeskPermission(admin, false);
   }
   expect((await desk.request.get("/api/travel-desk/trips")).status(), "no desk access after the grant is withdrawn").toBe(403);
 });
