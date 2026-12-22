@@ -158,6 +158,21 @@ describe("overdue reminders on the delivery loop", () => {
   });
 });
 
+describe("withdrawn requests", () => {
+  it("the approver it waited on hears it was withdrawn, with the reason; the owner gets nothing", async () => {
+    const trip = await start("03");
+    assert.equal(trip.stage, "approve");
+    const before = outbox().length;
+    await advance(trip.id, { opKey: "withdraw", actorId: OWNER, expectedStage: "approve", note: "The review moved online." });
+    const rows = outbox().slice(before);
+    assert.deepEqual(kinds(rows), [`request-withdrawn→${MANAGER}`]);
+    assert.match(rows[0].subject, /^Request withdrawn: /);
+    assert.match(rows[0].text, /withdrew this trip request, which was waiting for your approval as Manager\. There is nothing for you to decide\./);
+    assert.match(rows[0].text, /Reason: The review moved online\./);
+    assert.match(rows[0].text, /Nothing was booked or charged\./);
+  });
+});
+
 describe("change and cancellation requests", () => {
   it("the approver gets a change-request e-mail and the owner the simulated outcome, not the generic templates", async () => {
     const trip = await booked();

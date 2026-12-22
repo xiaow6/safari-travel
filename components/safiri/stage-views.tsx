@@ -127,6 +127,26 @@ const approvalDueAt = (trip: any): string | null => {
 };
 const WITHDRAW_OP = /^withdraw/;
 
+/** The owner takes back a request still waiting for a decision (operation "withdraw"). */
+function WithdrawControl({ approver, onAdvance, pending, asTraveller }: { approver: string; onAdvance: (opKey: string, note?: string) => void; pending?: boolean; asTraveller?: boolean }) {
+  const [asking, setAsking] = useState(false);
+  const [reason, setReason] = useState("");
+  if (!asking) {
+    return <button type="button" className="btn btn--ghost" style={{ color: "var(--rose)" }} disabled={pending} data-testid="op-withdraw" onClick={() => setAsking(true)}>
+      <Icon name="x" size={12}/> {asTraveller ? "Withdraw request (as the traveller)" : "Withdraw request"}
+    </button>;
+  }
+  return <div className="withdraw-confirm" role="group" aria-label="Withdraw this request">
+    <p>Withdraw this request? {approver} is told, nothing is booked or paid, and the trip is cancelled. You can plan it again from the AI Hub.</p>
+    <label htmlFor="withdraw-reason" className="approval-block-label">Reason (optional)</label>
+    <input id="withdraw-reason" className="input" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)}/>
+    <div className="approval-buttons">
+      <button type="button" className="btn btn--primary" disabled={pending} onClick={() => onAdvance("withdraw", reason.trim() || undefined)}>Withdraw request</button>
+      <button type="button" className="btn btn--secondary" disabled={pending} onClick={() => setAsking(false)}>Keep it</button>
+    </div>
+  </div>;
+}
+
 /* ============================================================ */
 /* PLAN — Trip Brief form                                        */
 /* ============================================================ */
@@ -805,6 +825,8 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
                 </button>
               ))}
             </div>
+            {/* Demo roles only: the traveller's own "withdraw", shown beside the approver's buttons. */}
+            {!sessionRequired && !self && reviewer && <WithdrawControl approver={reviewer.actorName} onAdvance={onAdvance} pending={pending} asTraveller/>}
           </div>
         )}
       </div>

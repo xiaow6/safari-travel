@@ -151,7 +151,8 @@ async function bookedTrip(): Promise<{ trip: Trip; approver: string }> {
   const fixture = scenarios.find((scenario) => scenario.id === "03")!;
   const trip = await store.db.tx(() => runner.startTrip(fixture.seedPrompt, { initiatorId: fixture.seedActorId, pipeline: fixture.pipeline, tripSeed: structuredClone(fixture.seedTrip) as Partial<Trip> }));
   const approver = trip.approvalWorkflow!.steps.find((step) => step.key === "approve")!.actorId;
-  for (const [opKey, expectedStage] of [["approve", "approve"], ["finish", "distribute"]]) {
+  // A delivered booking closes by itself (round 10, R3): only the approval is a click.
+  for (const [opKey, expectedStage] of [["approve", "approve"]]) {
     const response = await advanceRoute.POST(new Request("http://safiri.test/api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ opKey, expectedStage }) }), tripParams(trip.id));
     assert.equal(response.status, 200, await response.clone().text());
   }

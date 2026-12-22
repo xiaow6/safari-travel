@@ -83,6 +83,16 @@ describe("sample pilot data", () => {
     const users = store.db.state.users.filter((u) => u.orgId === org.id);
     assert.ok(users.length >= 15 && users.every((u) => u.email.endsWith(`@${sample.SAMPLE_EMAIL_DOMAIN}`)));
     assert.ok(org.approvalPolicy?.financeApproverId);
+    // Base cities (round 10 R5): the organisation default and one per person.
+    assert.equal((org as unknown as { defaultBaseCity?: string }).defaultBaseCity, "JNB");
+    const people = users.filter((u) => u.role !== "admin");
+    assert.ok(people.every((u) => typeof u.baseCity === "string"), "every sample person has a base city");
+    assert.ok(people.some((u) => u.baseCity === "CPT") && people.some((u) => u.baseCity === "DUR"), "not everyone starts in Johannesburg");
+    const demo = await import("../lib/pipeline/demo");
+    const traveller = people.find((u) => u.baseCity === "CPT")!;
+    assert.equal(demo.baseCityFor(traveller.id), "Cape Town");
+    const brief = demo.parseDemoBrief([{ role: "user", content: "I need to go to Durban on 3 November, back the same day" }], new Date("2026-09-15T09:00:00Z"), { baseCity: demo.baseCityFor(traveller.id) });
+    assert.equal(brief.status, "complete", "no departure question for a person with a base city");
 
     const trips = store.db.state.trips.filter((t) => t.orgId === org.id && (t.pipeline ?? "booking") === "booking");
     assert.ok(trips.length >= 40 && trips.length <= 60, `${trips.length} trips`);

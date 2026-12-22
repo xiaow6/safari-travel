@@ -4,6 +4,7 @@ import { isLimitedView, tripViewFor } from "@/lib/auth/trip-view";
 import { db } from "@/lib/db/store";
 import type { Trip } from "@/lib/db/schema";
 import { previewApprovalRoute } from "@/lib/pipeline/approval";
+import { approvalDue } from "@/lib/pipeline/runner";
 
 export const runtime = "nodejs";
 
@@ -43,5 +44,10 @@ function fullTripBody(trip: Trip) {
   const approvalPreview = trip.pipeline !== "expense" && (trip.stage ?? "plan") === "plan" && trip.approvalWorkflow && org?.approvalPolicy
     ? previewApprovalRoute(trip)
     : undefined;
-  return { trip: { ...trip, travellers }, ...(approvalPreview ? { approvalPreview } : {}) };
+  // The requester by name (R2): the owner need not be one of the travellers.
+  const owner = db.state.users.find((u) => u.id === trip.ownerId && u.orgId === trip.orgId);
+  const ownerName = owner ? `${owner.firstName} ${owner.lastName}` : null;
+  // When the decision the trip waits for is due (R4); null when nothing waits.
+  const due = trip.pipeline !== "expense" ? approvalDue(trip) : null;
+  return { trip: { ...trip, travellers, ownerName, approvalDue: due }, ...(approvalPreview ? { approvalPreview } : {}) };
 }

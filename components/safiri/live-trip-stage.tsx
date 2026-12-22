@@ -86,6 +86,8 @@ function PriceChangeNote({ change, onClose }: { change: PriceChange; onClose: ()
 
 /** Plain words for a trip that changed while this page showed an older state. */
 const CHANGE_OPS = new Set(["request-change", "request-cancellation"]);
+/** The owner's actions at an approval gate: never shown as an approver's decision. */
+const OWNER_OPS = new Set([...CHANGE_OPS, "withdraw"]);
 const DECISION_OPS = new Set(["approve", "decline", "finance-approve", "finance-decline"]);
 /** Plain sentences for the change / cancellation request errors (/advance). */
 const CHANGE_ERRORS: Record<string, string> = {
@@ -213,7 +215,7 @@ export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }
       document.getElementById("decision-note")?.focus();
       return false;
     }
-    const ownerAction = CHANGE_OPS.has(opKey);
+    const ownerAction = OWNER_OPS.has(opKey);
     let ok = false;
     setPending(true);
     setPendingOpKey(opKey);
@@ -589,7 +591,7 @@ export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }
                 <View
                   key={`${trip.id}:${currentStageKey}:${trip.approvalWorkflow?.round ?? 1}`}
                   trip={trip}
-                  operations={(currentSpec?.operations ?? []).filter((op) => op.key !== "requote" && !CHANGE_OPS.has(op.key))}
+                  operations={(currentSpec?.operations ?? []).filter((op) => op.key !== "requote" && !OWNER_OPS.has(op.key))}
                   canRequote={(currentSpec?.operations ?? []).some((op) => op.key === "requote") && (!sessionRequired || isCurrentUser(trip.ownerId))}
                   onAdvance={(opKey: string, note?: string, extra?: { justification?: string }) => { void advance(opKey, note, extra); }}
                   policyGate={currentStageKey === "plan" ? policyGate : null}

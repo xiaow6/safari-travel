@@ -13,6 +13,7 @@
  *   change-result      the change or cancellation was carried out or declined → the owner
  *   profile-incomplete the traveller profile lacks what a booking needs → that person
  *   delegation         an approver handed approvals to a stand-in (or took them back) → both
+ *   request-withdrawn  the owner withdrew a request that waited for a decision → that approver
  *
  * Within one transaction each (trip, kind, recipient) yields at most one
  * notification, tied to the latest audit entry that caused it. Across
@@ -27,7 +28,10 @@ import type { AuditLogEntry, NotificationKind, Trip, User } from "../db/schema";
  * first four only; the others are stored as-is (outbox rows are JSON) until
  * that type is widened.
  */
-export type NotifyKind = NotificationKind | "approval-overdue" | "change-request" | "change-result" | "profile-incomplete" | "delegation";
+export type NotifyKind = NotificationKind | "approval-overdue" | "change-request" | "change-result" | "profile-incomplete" | "delegation" | "request-withdrawn";
+
+/** Audit action of a withdrawn request (lib/pipeline/runner.ts WITHDRAW_ACTION). */
+export const WITHDRAWN_ACTION = "trip:request:withdrawn";
 
 /** Audit action lib/org writes once per overdue gate (lib/org/approval-sla.ts REMINDER_ACTION). */
 export const OVERDUE_ACTION = "approval:sla:overdue";
@@ -80,6 +84,7 @@ export type NotificationDetail =
     approverId: string; note?: string; paymentDeltaZar?: number; paymentReference?: string;
   }
   | { kind: "profile-incomplete"; missing: string[]; tripId?: string }
+  | { kind: "request-withdrawn"; stage: "approve" | "finance-approve"; roleLabel: string; reason?: string; byOwner: boolean; withdrawnBy: string }
   | { kind: "delegation"; role: "delegator" | "delegate"; delegatorId: string; delegateId: string; from?: string; until?: string; ended: boolean };
 
 export const notificationId = (auditId: string, recipientId: string) => `${auditId}:${recipientId}`;
@@ -220,6 +225,21 @@ function planTripNotifications(entries: AuditLogEntry[], state: RuleState): Plan
         round: typeof payload.round === "number" ? payload.round : trip.approvalWorkflow?.round ?? 1,
         dueAt: typeof payload.dueAt === "string" ? payload.dueAt : null,
         workingHoursWaited: finiteOrNull(payload.workingHoursWaited),
+      });
+    }
+
+    // 1d. The owner (or their delegate) withdrew a request: the approver it waited on is told.
+    for (const entry of tripEntries.filter((candidate) => candidate.action === WITHDRAWN_ACTION)) {
+      const payload = (entry.payload ?? {}) as Record<string, unknown>;
+      const approverId = typeof payload.approverId === "string" ? payload.approverId : undefined;
+      if (!approverId || approverId === entry.actorId) continue;
+      push(entry, reachable(approverId, trip), "approver", {
+        kind: "request-withdrawn",
+        stage: payload.stage === "finance-approve" ? "finance-approve" : "approve",
+        roleLabel: typeof payload.roleLabel === "string" ? payload.roleLabel : "approver",
+        ...(typeof payload.reason === "string" && payload.reason.trim() ? { reason: payload.reason.trim() } : {}),
+        byOwner: entry.actorId === trip.ownerId,
+        withdrawnBy: entry.actorId,
       });
     }
 

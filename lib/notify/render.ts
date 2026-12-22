@@ -107,6 +107,16 @@ export function renderNotification(planned: PlannedNotification, ctx: RenderCont
       closing.push("Sign in to Safiri to approve or decline. You get one reminder per approval.");
       break;
     }
+    case "request-withdrawn": {
+      subject = `Request withdrawn: ${headline} (${trip.id})`;
+      intro.push(detail.byOwner
+        ? `${name(trip.ownerId)} withdrew this trip request, which was waiting for your approval as ${detail.roleLabel}. There is nothing for you to decide.`
+        : `${name(detail.withdrawnBy)}, booking for ${name(trip.ownerId)}, withdrew this trip request, which was waiting for your approval as ${detail.roleLabel}. There is nothing for you to decide.`);
+      intro.push("Nothing was booked or charged.");
+      if (detail.reason) facts.push(["Reason", detail.reason]);
+      if (showAmounts && totalZar) facts.push(["Total", zar(totalZar)]);
+      break;
+    }
     case "change-request": {
       const cancel = detail.changeType === "cancellation";
       subject = `${cancel ? "Cancellation" : "Change"} to approve: ${headline} (${trip.id})`;

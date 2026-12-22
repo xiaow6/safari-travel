@@ -200,6 +200,7 @@ type Routes = Awaited<ReturnType<typeof loadRoutes>>;
 async function loadRoutes() {
   return {
     users: await import("../app/api/admin/users/route"),
+    organisation: await import("../app/api/admin/organisation/route"),
     policy: await import("../app/api/admin/approval-policy/route"),
     hotelCaps: await import("../app/api/admin/hotel-caps/route"),
     approvalSla: await import("../app/api/admin/approval-sla/route"),
@@ -270,7 +271,11 @@ const DEPARTMENTS = [
   { key: "fin", name: "Finance", code: "FIN-HQ", budget: 600_000 },
 ] as const;
 
-interface PersonSpec { key: string; first: string; last: string; role: User["role"]; tier: User["tier"]; dept: string; manager?: string }
+interface PersonSpec { key: string; first: string; last: string; role: User["role"]; tier: User["tier"]; dept: string; manager?: string; baseCity?: string }
+
+/** The organisation's default base city; Sales works from Cape Town (and one person from Durban). */
+const SAMPLE_DEFAULT_BASE_CITY = "JNB";
+const SALES_BASE_CITY = "CPT";
 
 const PEOPLE: PersonSpec[] = [
   { key: "ceo", first: "Nomsa", last: "Dlamini", role: "executive", tier: 5, dept: "Executive" },
@@ -285,7 +290,7 @@ const PEOPLE: PersonSpec[] = [
   { key: "sales-mgr", first: "Fatima", last: "Adams", role: "manager", tier: 3, dept: "Sales", manager: "sales-head" },
   { key: "sales1", first: "Lindiwe", last: "Zulu", role: "employee", tier: 2, dept: "Sales", manager: "sales-mgr" },
   { key: "sales2", first: "Riaan", last: "Pretorius", role: "employee", tier: 2, dept: "Sales", manager: "sales-mgr" },
-  { key: "sales3", first: "Naledi", last: "Sithole", role: "employee", tier: 1, dept: "Sales", manager: "sales-mgr" },
+  { key: "sales3", first: "Naledi", last: "Sithole", role: "employee", tier: 1, dept: "Sales", manager: "sales-mgr", baseCity: "DUR" },
   { key: "eng-head", first: "Ahmed", last: "Hassan", role: "director", tier: 4, dept: "Engineering", manager: "ceo" },
   { key: "eng-mgr", first: "Megan", last: "Fourie", role: "manager", tier: 3, dept: "Engineering", manager: "eng-head" },
   { key: "eng1", first: "Sipho", last: "Nkosi", role: "employee", tier: 2, dept: "Engineering", manager: "eng-mgr" },
@@ -500,10 +505,16 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
             email: `${p.first}.${p.last}`.toLowerCase().replace(/[^a-z.]/g, "") + `@${SAMPLE_EMAIL_DOMAIN}`,
             firstName: p.first, lastName: p.last, role: p.role, tier: p.tier, department: p.dept, costCentreId: centre.id,
             ...(p.manager ? { managerId: ids[p.manager] } : {}),
+            // Every person has a base city, so a typed request needs no departure question.
+            baseCity: p.baseCity ?? (p.dept === "Sales" ? SALES_BASE_CITY : SAMPLE_DEFAULT_BASE_CITY),
           },
         }), `create ${p.key}`);
         ids[p.key] = body.user.id;
       }
+      expectOk(await call(routes.organisation.PATCH, {
+        cookie, method: "PATCH", path: "/api/admin/organisation",
+        body: { defaultBaseCity: SAMPLE_DEFAULT_BASE_CITY },
+      }), "default base city");
       expectOk(await call(routes.policy.PATCH, {
         cookie, method: "PATCH", path: "/api/admin/approval-policy",
         body: {
