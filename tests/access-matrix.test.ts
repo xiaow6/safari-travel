@@ -190,10 +190,10 @@ before(async () => {
 
   // A finished, paid booking of the owner, not yet claimed.
   const single = await startDemo("01");
-  for (const opKey of ["confirm-booking", "finish"]) {
-    const response = await routes.advance.POST(post(`/api/trips/${single.id}/advance`, { opKey, actorId: "USR-sipho" }), params(single.id));
-    assert.equal(response.status, 200, await response.clone().text());
-  }
+  const confirmed = await routes.advance.POST(post(`/api/trips/${single.id}/advance`, { opKey: "confirm-booking", actorId: "USR-sipho" }), params(single.id));
+  assert.equal(confirmed.status, 200, await confirmed.clone().text());
+  // Delivered bookings close by themselves (AUTO_CLOSE_DELIVERED).
+  assert.equal(((await confirmed.json()) as { trip: { stage: string } }).trip.stage, "done");
   ids.paidBooking = single.id;
 
   // A collection link for one of the travellers.

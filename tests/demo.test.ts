@@ -118,6 +118,18 @@ async function advance(trip: Trip, opKey: string, actorId = "USR-sipho"): Promis
 }
 
 /**
+ * A typed request waits at plan for its traveller (round 10 R1): check it
+ * stopped there with a prepared cart, then submit it as the owner would.
+ */
+async function submitTyped(trip: Trip): Promise<Trip> {
+  assert.equal(trip.stage, "plan", "a typed request is not submitted by Safiri");
+  assert.equal(trip.reviewBeforeSubmit, true);
+  assert.ok(trip.bookings.length > 0, "the cart is prepared for review");
+  assert.equal(trip.approvals.length, 0);
+  return tripResponse(await advanceRoute.POST(request({ opKey: "confirm-plan", actorId: trip.ownerId, expectedStage: "plan" }), params(trip.id)));
+}
+
+/**
  * Scenario 06 under the expense rules: besides Truth Coffee (decided by the
  * resolve stage's own choice) the queue holds the second R 84 Uber ride
  * (possible duplicate) and Spar groceries (looks personal). Finance decides
@@ -228,10 +240,12 @@ describe("Offline demo product flow", () => {
 
   it("keeps origin, destination, dates and group size from an unseeded travel request", async () => {
     // Five travellers exceed the Tier 3 trip cap, so the request carries a reason.
-    const trip = await tripResponse(await startRoute.POST(request({
+    const prepared = await tripResponse(await startRoute.POST(request({
       prompt: "Book a trip from Johannesburg to Cape Town for 5 travellers from 2030-09-17 to 2030-09-19 for the FSCA review.",
       justification: "Whole review team must attend the FSCA session in person.",
     })));
+    assert.equal(prepared.submissionHold, undefined, "the reason given with the request is kept for submission");
+    const trip = await submitTyped(prepared);
     assert.equal(trip.origin, "Johannesburg");
     assert.equal(trip.destination, "Cape Town");
     assert.equal(trip.startDate.slice(0, 10), "2030-09-17");
@@ -274,6 +288,7 @@ describe("Offline demo product flow", () => {
     assert.equal(trip.origin, "Hangzhou");
     assert.equal(trip.destination, "Beijing");
     assert.equal(trip.brief?.status, "complete");
+    trip = await submitTyped(trip);
     assert.equal(trip.stage, "approve");
   });
 
@@ -292,6 +307,7 @@ describe("Offline demo product flow", () => {
     assert.equal(trip.startDate.slice(0, 10), "2030-09-17");
     assert.equal(trip.endDate.slice(0, 10), "2030-09-19");
     assert.equal(trip.brief?.arriveByLocal, "17:00");
+    trip = await submitTyped(trip);
     assert.equal(trip.stage, "approve");
     assertStageOutputs(trip);
   });
@@ -310,6 +326,7 @@ describe("Offline demo product flow", () => {
     trip = await tripResponse(await clarifyRoute.POST(request({ reply: "10:00" }), params(trip.id)));
     assert.equal(trip.brief?.arriveByLocal, "10:00");
     assert.equal(trip.startDate, originalDate);
+    trip = await submitTyped(trip);
     assert.equal(trip.stage, "approve");
     const outbound = trip.bookings.find((b) => b.kind === "flight");
     assert.ok(outbound);
@@ -317,9 +334,9 @@ describe("Offline demo product flow", () => {
   });
 
   it("a generated same-day itinerary returns after the outbound flight arrives", async () => {
-    const trip = await tripResponse(await startRoute.POST(request({
+    const trip = await submitTyped(await tripResponse(await startRoute.POST(request({
       prompt: "明天从杭州去北京，当天返回。",
-    })));
+    }))));
     assert.equal(trip.stage, "approve");
     const flights = trip.bookings.filter((b) => b.kind === "flight");
     assert.equal(flights.length, 2);
@@ -362,7 +379,7 @@ describe("Offline demo product flow", () => {
           [["JNB", "LHR", 1], ["LHR", "JNB", 1]], "the London itinerary keeps the overnight arrival offsets");
       }
       trip = await completeApproval(trip, actor);
-      assert.equal(trip.stage, "distribute", "approval automatically prepares booking, payment and itinerary");
+      assert.equal(trip.stage, "done", "approval automatically prepares booking, payment and itinerary");
       assert.equal(trip.status, "booked");
       assert.equal(trip.paymentRecord?.chargedZar, originalTotal);
       assert.ok(trip.paymentRecord?.reference);
@@ -378,7 +395,6 @@ describe("Offline demo product flow", () => {
       assert.deepEqual(reloaded.paymentRecord, payment, "a repeated approval cannot charge again");
       assert.equal(store.db.state.auditLog.filter((e) => e.subjectId === trip.id && e.action === "payment:paid").length, 1);
 
-      trip = await advance(trip, "finish");
       assert.equal(trip.stage, "done");
       assert.equal(trip.status, "booked");
       assertStageOutputs(trip);
@@ -407,7 +423,7 @@ describe("Offline demo product flow", () => {
     await rejectAdvance(trip, { opKey: "approve", actorId: "USR-tshabalala" }, 409);
     await rejectAdvance(trip, { opKey: "confirm-booking", actorId: "USR-tshabalala" }, 403);
     trip = await advance(trip, "confirm-booking", trip.ownerId);
-    assert.equal(trip.stage, "distribute");
+    assert.equal(trip.stage, "done");
     assert.equal(trip.paymentRecord?.chargedZar, trip.totalZar);
     assert.deepEqual(trip.approvals.map(({ stepId, approverId, decision }) => ({ stepId, approverId, decision })), [
       { stepId: "policy-auto", approverId: "Approval-01", decision: "auto" },
@@ -474,7 +490,7 @@ describe("Offline demo product flow", () => {
       "the expired policy decision does not record a successful self confirmation");
     assertNotBooked(trip);
     trip = await advance(trip, "approve", "USR-tshabalala");
-    assert.equal(trip.stage, "distribute");
+    assert.equal(trip.stage, "done");
     assert.equal(trip.paymentRecord?.chargedZar, trip.totalZar);
   });
 
@@ -495,7 +511,7 @@ describe("Offline demo product flow", () => {
     assert.equal(trip.stage, "finance-approve", "refresh preserves the pending CFO gate");
     assertNotBooked(trip);
     trip = await advance(trip, "finance-approve", "USR-mandla");
-    assert.equal(trip.stage, "distribute");
+    assert.equal(trip.stage, "done");
     assert.ok(trip.bookings.every((booking) => booking.status === "confirmed" && booking.reference));
     assert.equal(trip.paymentRecord?.chargedZar, trip.totalZar);
     assert.deepEqual(trip.approvals.map(({ stepId, approverId, decision }) => ({ stepId, approverId, decision })), [
@@ -533,7 +549,7 @@ describe("Offline demo product flow", () => {
     await rejectAdvance(trip, { opKey: "finance-approve", actorId: "USR-mandla", expectedStage: "approve" }, 409);
     assertNotBooked(store.db.state.trips.find((item) => item.id === trip.id)!);
     trip = await advance(trip, "finance-approve", "USR-mandla");
-    assert.equal(trip.stage, "distribute");
+    assert.equal(trip.stage, "done");
     assert.equal(trip.approvals.length, 2);
     assertStageOutputs(trip);
   });
@@ -581,7 +597,7 @@ describe("Offline demo product flow", () => {
       assertNotBooked(trip);
       await rejectAdvance(trip, { opKey: "advance-to-distribute", actorId: "USR-sipho" }, 409);
       trip = await completeApproval(trip);
-      assert.equal(trip.stage, "distribute", "legitimate sequential approvals still complete the sanitized request");
+      assert.equal(trip.stage, "done", "legitimate sequential approvals still complete the sanitized request");
       assert.notEqual(trip.paymentRecord?.reference, "CHG-client-injected");
       assert.equal(trip.paymentRecord?.chargedZar, trip.totalZar);
     }
@@ -629,7 +645,6 @@ describe("Offline demo product flow", () => {
       assert.deepEqual(store.db.state.trips.find((item) => item.id === trip.id), before,
         "rejected cart edits leave the receipt, itinerary and paid amount consistent");
     }
-    booked = await advance(booked, "finish");
     const afterFinish = await cart.PUT(request({ kind: "hotel", booking: { amountZar: 1 } }), params(booked.id));
     assert.equal(afterFinish.status, 409, await afterFinish.text());
     assert.equal(store.db.state.trips.find((item) => item.id === booked.id)?.totalZar, booked.paymentRecord?.chargedZar);
@@ -644,7 +659,7 @@ describe("Offline demo product flow", () => {
         await store.db.tx(() => { delete store.db.state.trips.find((item) => item.id === trip.id)!.approvalWorkflow; });
       }
       trip = await advance(trip, "approve", "USR-tshabalala");
-      assert.equal(trip.stage, "distribute");
+      assert.equal(trip.stage, "done");
       assert.equal(trip.approvals.length, 1);
       assert.equal(trip.approvals[0].stepId, legacy ? "stage-approve" : "approve");
       assert.equal(trip.approvals[0].approverId, "USR-tshabalala");
@@ -740,9 +755,9 @@ describe("Offline demo product flow", () => {
   it("an expired quote is re-quoted before booking without rewriting the approved cap", async () => {
     const previousDate = process.env.SAFIRI_DEMO_DATE;
     try {
-      let trip = await tripResponse(await startRoute.POST(request({
+      let trip = await submitTyped(await tripResponse(await startRoute.POST(request({
         prompt: "Book a trip from Johannesburg to Cape Town for 2 travellers from 2030-09-17 to 2030-09-19 for the FSCA review.",
-      })));
+      }))));
       assert.equal(trip.stage, "approve");
       const quoted = trip.bookings.filter((b) => b.kind === "flight" || b.kind === "hotel");
       assert.equal(quoted.length, 3);
@@ -763,7 +778,7 @@ describe("Offline demo product flow", () => {
       // The approval arrives two business days later, after the quotes lapsed.
       process.env.SAFIRI_DEMO_DATE = "2026-09-17";
       trip = await completeApproval(trip);
-      assert.equal(trip.stage, "distribute");
+      assert.equal(trip.stage, "done");
       assert.equal(trip.approvedCapZar, total, "the cap is the amount the manager approved");
       assert.equal(trip.totalZar, total, "the demo price is unchanged by the re-quote");
       assert.equal(trip.paymentRecord?.chargedZar, total);
@@ -787,9 +802,9 @@ describe("Offline demo product flow", () => {
   it("a quote that lapses before booking sends the cart back through search", async () => {
     const previousDate = process.env.SAFIRI_DEMO_DATE;
     try {
-      let trip = await tripResponse(await startRoute.POST(request({
+      let trip = await submitTyped(await tripResponse(await startRoute.POST(request({
         prompt: "Book a trip from Johannesburg to Durban for 1 traveller from 2030-10-01 to 2030-10-02.",
-      })));
+      }))));
       assert.equal(trip.stage, "approve");
       // A distinctive approved amount, so any rewrite would show.
       const cap = trip.totalZar + 500;
@@ -813,7 +828,7 @@ describe("Offline demo product flow", () => {
       assert.ok(trip.bookings.every((b) => b.quotedAt === "2026-09-20T09:00:00.000Z" && !b.reference));
       assert.equal(trip.approvedCapZar, cap, "re-quoting does not rewrite the approved cap");
       trip = await advance(trip, "confirm-cart", trip.ownerId);
-      assert.equal(trip.stage, "distribute");
+      assert.equal(trip.stage, "done");
       assert.equal(trip.approvedCapZar, cap);
       assert.equal(trip.paymentRecord?.chargedZar, trip.totalZar);
       assert.equal(trip.holdsExpired, undefined, "no hold had lapsed");
@@ -877,7 +892,6 @@ describe("Offline demo product flow", () => {
   it("starting expenses twice reuses the completed booking's expense trip", async () => {
     let trip = await startScenario("01");
     trip = await completeApproval(trip);
-    trip = await advance(trip, "finish");
     const first = await tripResponse(await expenseRoute.POST(request({}), params(trip.id)));
     const receiptCount = store.db.state.receipts.filter((r) => r.tripId === first.id).length;
     assert.ok(receiptCount > 0);
@@ -898,7 +912,6 @@ describe("Offline demo product flow", () => {
       let trip = await startScenario(id);
       if (trip.pipeline === "booking") {
         trip = await completeApproval(trip);
-        trip = await advance(trip, "finish");
       } else {
         for (const op of ["review-flags", "flag-business", "post-gl", "finish-expense"]) {
           // Finance decides the queue (following each suggestion) before the stage's own choice.
@@ -1085,7 +1098,6 @@ describe("Demo persistence across process restarts", () => {
         let trip = db.state.trips.find(item => item.id === ${JSON.stringify(paused.trip.id)});
         const restored = structuredClone(trip);
         trip = await db.tx(() => advanceTrip(trip.id, 'finance-approve', { actorId: 'USR-mandla' }));
-        trip = await db.tx(() => advanceTrip(trip.id, 'finish'));
         console.log(JSON.stringify({ restored, trip, chain: verifyAuditChain(), networkCalls, modelCalls,
           payments: db.state.auditLog.filter(item => item.subjectId === trip.id && item.action === 'payment:paid').length }));
       })().catch(error => { console.error(error.message); process.exit(1); });
@@ -1114,9 +1126,10 @@ describe("Demo persistence across process restarts", () => {
       (async () => {
         const { ensureBooted } = require('./lib/server/bootstrap.ts');
         const { db } = require('./lib/db/store.ts');
-        const { startTrip } = require('./lib/pipeline/runner.ts');
+        const { startTrip, advanceTrip } = require('./lib/pipeline/runner.ts');
         ensureBooted();
         const trip = await db.tx(() => startTrip('Book a trip from Johannesburg to Cape Town for 2 travellers from 2030-09-17 to 2030-09-19.', { initiatorId: 'USR-sipho' }));
+        await db.tx(() => advanceTrip(trip.id, 'confirm-plan', { actorId: 'USR-sipho' }));
         // Rewrite the cart into the shape older versions saved.
         await db.tx(() => {
           const t = db.state.trips.find(item => item.id === trip.id);
@@ -1143,7 +1156,6 @@ describe("Demo persistence across process restarts", () => {
         let trip = db.state.trips.find(item => item.id === ${JSON.stringify(saved.trip.id)});
         const approver = trip.approvalWorkflow.steps.find(step => step.key === 'approve').actorId;
         trip = await db.tx(() => advanceTrip(trip.id, 'approve', { actorId: approver }));
-        trip = await db.tx(() => advanceTrip(trip.id, 'finish'));
         const actions = db.state.auditLog.filter(item => item.subjectId === trip.id).map(item => item.action);
         console.log(JSON.stringify({ trip, actions, chain: verifyAuditChain() }));
       })().catch(error => { console.error(error.message); process.exit(1); });
@@ -1214,7 +1226,6 @@ describe("Demo persistence across process restarts", () => {
           tripSeed: structuredClone(fixture.seedTrip),
         }));
         await db.tx(() => advanceTrip(trip.id, 'confirm-booking', { actorId: 'USR-sipho' }));
-        await db.tx(() => advanceTrip(trip.id, 'finish'));
         const reservedId = newId('TASK');
         await db.flush();
         console.log(JSON.stringify({ id: trip.id, payment: trip.paymentRecord, reservedId, auditCount: db.state.auditLog.length, chain: verifyAuditChain() }));

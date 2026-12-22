@@ -25,6 +25,8 @@ import { requireTripOwner } from "../org/approval-policy";
 import { approvalKind, assertBookingAuthorised, createApprovalWorkflow, currentApprovalActor, draftApprovalWorkflow, hasGateApproval, resolveRouteAtSubmission, resolveRouteForReapproval, travelCompanions } from "./approval";
 import { ApprovalRoutingError, selfServiceCapFor } from "../org/approval-policy";
 import { auditDelegations } from "../org/out-of-office";
+import { inboxItem, pendingApprovals } from "../org/approval-sla";
+import { holdsGrantFrom } from "../auth/access";
 import { assertClaimHasReceipts, assertClaimReviewed, decideReceipt, OPEN_STATES, screenClaim } from "../expenses/queue";
 import { getAuthMode } from "../server/config";
 import { getRuntimeMode } from "../server/config";
@@ -406,6 +408,11 @@ export async function startTrip(
     updatedAt: new Date().toISOString(),
     ...tripSeed,
   };
+  // A cart the server supplied (a scenario fixture, the guided demo, the
+  // sample seed) is submitted as today; one Safiri builds from what a person
+  // typed waits at plan for that person to review it and submit (round 10 R1).
+  const fixtureCart = Array.isArray(tripSeed.bookings) && tripSeed.bookings.length > 0;
+  if (pipeline === "booking" && !fixtureCart) trip.reviewBeforeSubmit = true;
   trip.brief = {
     ...trip.brief,
     status: needsClarification ? "needs-clarification" : "complete",
@@ -467,12 +474,12 @@ export async function startTrip(
       if (reason && submissionNeedsJustification(trip)) recordJustification(trip, reason, initiator.id, evaluateTripPolicy(trip));
     }
     if (pipeline === "booking") refreshTripPolicy(trip);
-    // Auto-cascade: PLAN succeeded with a non-empty cart → advance to APPROVE
-    // so the user (or manager) opens a pre-prepared decision page instead of
-    // a manual "Confirm and submit" click. The Approve-stage AI runs as part
-    // of advanceTrip, producing the routing + justification. An out-of-policy
-    // cart without a reason stays at PLAN for the traveller to explain.
-    if (pipeline === "booking" && trip.stage === "plan" && trip.bookings.length > 0 && !holdForJustification(trip)) {
+    // Fixture carts cascade PLAN → APPROVE so the presentation opens on a
+    // prepared decision. A typed request stops at PLAN with its cart and
+    // options for the traveller to submit (trip.reviewBeforeSubmit). Either
+    // way an out-of-policy cart without a reason is held for one.
+    const held = pipeline === "booking" && trip.stage === "plan" && trip.bookings.length > 0 && holdForJustification(trip);
+    if (pipeline === "booking" && fixtureCart && trip.stage === "plan" && trip.bookings.length > 0 && !held) {
       try {
         await advanceTrip(trip.id, "confirm-plan", {
           actorId: initiator.id,
@@ -640,10 +647,12 @@ export async function clarifyTrip(
   await runStageSafe(trip, firstStage, trip.ownerId, opts);
   refreshTripPolicy(trip);
 
-  // Auto-cascade past PLAN → APPROVE: AI has the cart picked, run the
-  // approval-stage analysis so the human opens a pre-prepared decision.
-  // An out-of-policy cart without a reason stays at PLAN for the traveller.
-  if (trip.pipeline !== "expense" && trip.stage === "plan" && trip.bookings.length > 0 && !holdForJustification(trip)) {
+  // A brief completed by answering Safiri's questions is a typed request:
+  // the cart waits at PLAN for the traveller to review and submit. An
+  // out-of-policy cart is marked for a reason at once. Records from before
+  // round 10 (no reviewBeforeSubmit) keep the old cascade.
+  const held = trip.pipeline !== "expense" && trip.stage === "plan" && trip.bookings.length > 0 && holdForJustification(trip);
+  if (trip.pipeline !== "expense" && !trip.reviewBeforeSubmit && trip.stage === "plan" && trip.bookings.length > 0 && !held) {
     try {
       await advanceTrip(trip.id, "confirm-plan", {
         actorId: trip.ownerId,
@@ -780,6 +789,70 @@ async function requoteTrip(trip: Trip, stageKey: StageKey, actorId: string): Pro
   return trip;
 }
 
+/** Audit action of a withdrawn request; lib/notify tells the approver who was waiting on it. */
+export const WITHDRAW_ACTION = "trip:request:withdrawn";
+
+/**
+ * The owner's "withdraw": a request still waiting at approve or
+ * finance-approve is taken back. Allowed to the trip's owner and to a person
+ * holding the owner's on-behalf grant; refused (ChangeRequestError, so the
+ * advance route maps it) while a change to a booked trip is pending, which
+ * is decided, not withdrawn. Reservation holds (a re-approval after a price
+ * change) are cancelled through the reservation provider; offer quotes are
+ * not held by the simulated inventory, so nothing else needs releasing. The
+ * trip is cancelled with trip.withdrawal; nothing is booked or paid.
+ */
+async function withdrawRequest(trip: Trip, stageKey: StageKey, actorId: string, note?: string): Promise<Trip> {
+  if (stageKey !== "approve" && stageKey !== "finance-approve") throw new Error(`operation "withdraw" not allowed on stage "${stageKey}"`);
+  const actor = db.state.users.find((user) => user.id === actorId);
+  const delegate = Boolean(actor && actorId !== trip.ownerId && holdsGrantFrom(actor, trip.ownerId));
+  if (actorId !== trip.ownerId && !delegate) {
+    throw new Error("actor not allowed: only the trip's owner, or someone booking on their behalf, can withdraw the request.");
+  }
+  if (pendingChangeRequest(trip)) {
+    throw new ChangeRequestError("This is a change to a booked trip; it waits for a decision and cannot be withdrawn.", "change_pending", 409);
+  }
+  const step = trip.approvalWorkflow?.steps.find((candidate) => candidate.key === stageKey);
+  const round = trip.approvalWorkflow?.round ?? 1;
+  const reservations = getReservationProvider();
+  const releasedReferences: string[] = [];
+  for (const [index, leg] of trip.bookings.entries()) {
+    if (!leg.reference || leg.status === "cancelled") continue;
+    const result = await reservations.cancel({ tripId: trip.id, kind: leg.kind as never, reference: leg.reference, idempotencyKey: `${trip.id}:withdraw:${round}:${index}` });
+    releasedReferences.push(result.reference);
+    leg.status = "cancelled";
+    leg.heldUntil = undefined;
+  }
+  const reason = typeof note === "string" && note.trim() ? note.trim().slice(0, 500) : undefined;
+  const at = businessNowIso();
+  trip.withdrawal = { by: actorId, at, stage: stageKey, round, approverId: step?.actorId ?? null, ...(reason ? { reason } : {}), releasedReferences };
+  trip.stage = "cancelled";
+  trip.status = "cancelled";
+  delete trip.submissionHold;
+  appendAudit({
+    orgId: trip.orgId, actorId, actorKind: "human", action: WITHDRAW_ACTION,
+    subjectKind: "trip", subjectId: trip.id,
+    payload: { stage: stageKey, round, approverId: step?.actorId ?? null, roleLabel: step?.roleLabel ?? null, onBehalfOf: delegate ? trip.ownerId : null, ...(reason ? { reason } : {}), releasedReferences, totalZar: trip.totalZar },
+  });
+  trip.updatedAt = new Date().toISOString();
+  return trip;
+}
+
+/**
+ * When the decision the trip waits for is due (lib/org/approval-sla.ts), for
+ * the owner's view: null unless the trip is at an approval gate. `dueAt` is
+ * null when the organisation has set no due time.
+ */
+export function approvalDue(trip: Trip, now = new Date(businessNowMs())): {
+  stage: "approve" | "finance-approve"; approverId: string; approverName: string | null; roleLabel: string;
+  waitingSince: string; dueAt: string | null; overdue: boolean;
+} | null {
+  const pending = pendingApprovals(trip.orgId).find((item) => item.trip.id === trip.id);
+  if (!pending) return null;
+  const row = inboxItem(pending, now);
+  return { stage: row.stage, approverId: row.approverId, approverName: row.approverName, roleLabel: row.roleLabel, waitingSince: row.waitingSince, dueAt: row.dueAt, overdue: row.overdue };
+}
+
 export { RequoteError, ChangeRequestError };
 
 export async function advanceTrip(
@@ -805,6 +878,8 @@ export async function advanceTrip(
   // The owner's re-quote is not a decision: it is allowed at an approval
   // gate, to the trip's owner only, and leaves the trip at its stage.
   if (opKey === "requote") return requoteTrip(trip, stageKey, opts.actorId ?? trip.ownerId);
+  // The owner takes back a request still waiting for a decision (round 10 R4).
+  if (opKey === "withdraw") return withdrawRequest(trip, stageKey, opts.actorId ?? trip.ownerId, opts.note);
   // Change / cancellation of a booked trip (lib/pipeline/changes.ts): the
   // owner asks, and the approval stage's own operations decide it.
   if (CHANGE_REQUEST_OPS.has(opKey)) return openChangeRequest(trip, stageKey, opKey, opts.actorId ?? trip.ownerId, { ...(opts.args ?? {}), ...(opts.note && opts.args?.reason === undefined ? { reason: opts.note } : {}) });
@@ -909,6 +984,16 @@ export async function advanceTrip(
     deterministic: opts.deterministic,
     strict: opts.strict,
   });
+
+  // Self-service, typed request: the traveller already reviewed the cart and
+  // pressed "Confirm and book" at plan, so that click is also the booking
+  // confirmation. It goes through confirm-booking with all its checks; if the
+  // policy check fails there the trip goes to approval as usual.
+  if (stageKey === "plan" && opKey === "confirm-plan" && trip.reviewBeforeSubmit && trip.stage === "self-confirm" &&
+      currentApprovalActor(trip)?.actorId === actorId) {
+    trip.updatedAt = new Date().toISOString();
+    return advanceTrip(trip.id, "confirm-booking", { ...opts, actorId, expectedStage: "self-confirm" });
+  }
 
   trip.updatedAt = new Date().toISOString();
   return trip;
@@ -1098,11 +1183,11 @@ async function autoCascade(
 }
 
 /**
- * Close a delivered booking (distribute → done) without the "Finish booking"
- * click (walkthrough P10). Off until the tests and screens that stop at
- * distribute are updated with it; see the round-9 hand-over notes.
+ * Close a delivered booking (distribute → done) without the "Mark as
+ * complete" click (walkthrough P10, on since round 10). A trip still stops at
+ * distribute when distributeNeedsPerson() names a reason.
  */
-export const AUTO_CLOSE_DELIVERED = false;
+export const AUTO_CLOSE_DELIVERED = true;
 
 /**
  * Why a delivered booking must wait for a person instead of closing by
@@ -1300,6 +1385,10 @@ async function applyEffect(
 
     case "requote-offers":
       // Applied by requoteTrip, which owns the owner check and the audit.
+      return;
+
+    case "withdraw-request":
+      // Applied by withdrawRequest, which owns the owner check and the audit.
       return;
 
     case "change-request":

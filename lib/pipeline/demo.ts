@@ -311,9 +311,14 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
     const when = sameDay ? say(`on ${humanDate(trip.startDate)}, back the same day`, `${humanDate(trip.startDate, true)}当天往返`) : say(humanDateRange(trip.startDate, trip.endDate), humanDateRange(trip.startDate, trip.endDate, true));
     const base = trip.brief?.originFromBase ? say(` Leaving from ${esc(trip.origin)}, your base city; edit the brief to leave from somewhere else.`, ` 从你的常驻城市${esc(trip.origin)}出发；如需更改，请编辑行程需求。`) : "";
     const inPolicy = trip.policy ? (trip.policy.outcome === "within" ? say(" Everything is within travel policy.", " 全部符合差旅政策。") : "") : "";
+    // A typed request waits for its traveller (trip.reviewBeforeSubmit).
+    const selfService = trip.approvalWorkflow?.kind === "self";
+    const review = !trip.reviewBeforeSubmit ? "" : selfService
+      ? say(" Check the flights and hotel, change them if you like, then confirm to book. Nothing is reserved or paid before you do.", " 请检查航班和酒店，可按需更换，然后确认预订。你确认前不会预订或付款。")
+      : say(" Check the flights and hotel, change them if you like, then submit it for approval. Nothing goes to your approver before you do.", " 请检查航班和酒店，可按需更换，然后提交审批。你提交前不会发给审批人。");
     narrative = say(
-      `I prepared a trip for ${plural(n, "traveller")} to ${destination}, ${esc(when)}. The estimate is ${total}, using simulated flights and hotels.${inPolicy}${base}`,
-      `已为 ${n} 位旅客准备前往${destination}的行程，${esc(when)}，预计 ${total}。航班与酒店来自演示库存。${inPolicy}${base}`,
+      `I prepared a trip for ${plural(n, "traveller")} to ${destination}, ${esc(when)}. The estimate is ${total}, using simulated flights and hotels.${inPolicy}${base}${review}`,
+      `已为 ${n} 位旅客准备前往${destination}的行程，${esc(when)}，预计 ${total}。航班与酒店来自演示库存。${inPolicy}${base}${review}`,
     );
   } else if (stage.key === "self-confirm") {
     const selfCap = wholeRand(trip.approvalWorkflow?.selfCapZar ?? 12_000);
@@ -394,7 +399,9 @@ export async function runDemoStage(trip: Trip, stage: StageSpec, actorId: string
   if (stage.outputContract.requiredTags.includes("choice")) out.push(`<safiri:choice prompt="${say("Was the flagged charge business?", "这笔支出属于商务用途吗？")}" options="flag-business:${say("Business", "商务")},flag-personal:${say("Personal", "个人")}"/>`);
   for (const key of stage.outputContract.requiredActions) {
     const op = stage.operations.find((candidate) => candidate.key === key);
-    out.push(`<safiri:action call="${key}" subject="${esc(trip.id)}" label="${esc(op?.label ?? key)}"/>`);
+    // A typed self-service request is booked by this one click (runner: confirm-plan → confirm-booking).
+    const label = key === "confirm-plan" && trip.reviewBeforeSubmit && trip.approvalWorkflow?.kind === "self" ? say("Confirm and book", "确认并预订") : op?.label ?? key;
+    out.push(`<safiri:action call="${key}" subject="${esc(trip.id)}" label="${esc(label)}"/>`);
   }
   return { dsl: out.join("\n"), toolCalls };
 }

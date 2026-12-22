@@ -10,7 +10,7 @@
 import { businessNowIso } from "../pipeline/clock";
 import { appendAudit } from "../db/store";
 import type { PolicyJustification, SubmissionHold, Trip } from "../db/schema";
-import type { PolicyEvaluation, PolicyRuleId } from "./rules";
+import { RULE_LABELS, type PolicyEvaluation, type PolicyRuleId } from "./rules";
 import { evaluateTripPolicy } from "./trip";
 import { destinationNoticeForTrip } from "./destinations";
 
@@ -21,7 +21,9 @@ export type { PolicyJustification };
 export class JustificationRequiredError extends Error {
   readonly code = "policy_justification_required";
   constructor(readonly evaluation: PolicyEvaluation) {
-    super(`This trip is outside travel policy (${exceptionIds(evaluation).join(", ")}). Add a justification of at least ${MIN_JUSTIFICATION_CHARS} characters before submitting it for approval.`);
+    // Wording shown to the traveller (D5): rule names, not rule ids; the ids stay in .evaluation.
+    const points = exceptionIds(evaluation).map((id) => RULE_LABELS[id]?.en ?? "travel policy");
+    super(`This trip is outside travel policy on ${[...new Set(points)].join(", ")}. Give a reason of at least ${MIN_JUSTIFICATION_CHARS} characters before submitting it for approval.`);
     this.name = "JustificationRequiredError";
   }
 }

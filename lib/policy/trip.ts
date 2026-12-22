@@ -54,6 +54,7 @@ export function itemFromLeg(leg: BookingLeg, trip?: Pick<Trip, "destination" | "
     vendor: leg.vendor,
     amountZar: leg.amountZar,
     ...(leg.kind === "flight" ? { cabin: cabin ?? "eco", durationMinutes: durations.length ? Math.max(...durations) : 0 } : {}),
+    ...(leg.kind === "flight" && typeof m.from === "string" && typeof m.to === "string" ? { from: m.from, to: m.to } : {}),
     ...(num(m.bee) !== undefined ? { bbeeLevel: num(m.bee) } : num(m.bbeeLevel) !== undefined ? { bbeeLevel: num(m.bbeeLevel) } : {}),
     ...(leg.kind === "hotel" && typeof m.withinPolicy === "boolean" ? { withinHotelBand: m.withinPolicy } : {}),
     ...(leg.kind === "hotel" ? hotelStay(m, trip) : {}),

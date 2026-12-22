@@ -173,7 +173,6 @@ describe("business clock", () => {
   it("change requests and their payment entries are on the business clock", async () => {
     const trip = await start("03");
     await advance(trip.id, { opKey: "approve" });
-    await advance(trip.id, { opKey: "finish" });
     await advance(trip.id, { opKey: "request-cancellation", args: { reason: "The client cancelled the review." } });
     await advance(trip.id, { opKey: "approve" });
     const request = tripOf(trip.id).changeRequests![0];
@@ -218,7 +217,7 @@ describe("traveller profiles before booking", () => {
     completeProfile(trip.travellerIds[4]);
     r = await tx(() => runner.advanceTrip(trip.id, "confirm-cart", { actorId: trip.ownerId }));
     const booked = tripOf(trip.id);
-    assert.equal(booked.stage, "distribute");
+    assert.equal(booked.stage, "done");
     assert.ok(booked.paymentRecord);
     assert.equal(booked.profileHold, undefined);
     assert.equal(auditsOf(trip.id, "trip:profiles:ready").length, 1);
@@ -235,7 +234,7 @@ describe("traveller profiles before booking", () => {
   it("with the setting off, booking goes ahead and the gaps are kept as a warning", async () => {
     const trip = await approvedToSearch();
     const booked = tripOf(trip.id);
-    assert.equal(booked.stage, "distribute");
+    assert.equal(booked.stage, "done");
     assert.equal(booked.profileHold, undefined);
     assert.equal(booked.profileWarning!.travellers.length, 5);
     assert.equal(auditsOf(trip.id, "trip:profiles:incomplete").length, 1);
@@ -246,7 +245,7 @@ describe("traveller profiles before booking", () => {
     orgOf().profileRequirement = { requireCompleteBeforeBooking: true, updatedAt: new Date().toISOString(), updatedBy: ADMIN };
     const trip = await start("03");
     await advance(trip.id, { opKey: "approve" });
-    assert.equal(tripOf(trip.id).stage, "distribute");
+    assert.equal(tripOf(trip.id).stage, "done", "booked and closed; the gaps stay as a warning");
     assert.ok(tripOf(trip.id).profileWarning);
   });
 });

@@ -229,7 +229,9 @@ describe("P4 an in-policy cart by default", () => {
     assert.equal(hotel.vendor, "ibis Styles Nairobi");
     assert.ok(trip.policy!.results.filter((r) => r.ruleId === "R06-hotel-band").every((r) => r.outcome === "within"));
     assert.equal(trip.submissionHold, undefined, "nothing to explain");
-    assert.notEqual(trip.stage, "plan", "an in-policy plan is submitted without a reason");
+    assert.equal(trip.stage, "plan", "a typed request waits for its traveller (round 10 R1)");
+    const submitted = await tx(() => runner.advanceTrip(trip.id, "confirm-plan", { actorId: trip.ownerId }));
+    assert.notEqual(submitted.stage, "plan", "an in-policy plan is submitted without a reason");
   });
 
   it("a hotel the traveller names is used even when it is over the cap", async () => {
@@ -287,10 +289,10 @@ describe("P7 narratives in plain words", () => {
     const submitted = await tx(() => runner.advanceTrip(trip.id, "confirm-plan", { actorId: "USR-sipho", justification: "The supplier's plant is next to this hotel." }));
     const approve = submitted.stageOutputs!.filter((o) => o.stage === "approve").at(-1)!.dsl;
     for (const text of [plan, approve]) {
-      assert.doesNotMatch(text, /R0\d-|\(s\)|room-night\(s\)/, text);
+      assert.doesNotMatch(text, /R0\d-|\(s\)|room-night|\b[A-Z]{3}\b ?(→|-|to) ?\b[A-Z]{3}\b/, text);
       assert.doesNotMatch(text.replace(/<safiri:[^>]+>/g, ""), ISO, text);
     }
-    assert.match(approve, /Hotel rate: Marriott Nairobi: R [\d\s\u00a0\u202f,]+ for 2 room-nights is over the Nairobi hotel limit of R 4[\s\u00a0\u202f,]800 \(R 2[\s\u00a0\u202f,]400 a night\) \(over by R/);
+    assert.match(approve, /Hotel rate: Marriott Nairobi: R [\d\s\u00a0\u202f,]+ for 2 nights is over the Nairobi hotel limit of R 4[\s\u00a0\u202f,]800 \(R 2[\s\u00a0\u202f,]400 a night\) \(over by R/);
     const approver = submitted.approvalWorkflow!.steps.find((s) => s.key === "approve")!.actorName;
     assert.match(approve, new RegExp(`Waiting for ${approver} to approve`));
     assert.doesNotMatch(approve, /Your approval is required/);
@@ -372,15 +374,147 @@ describe("P9 which calendar", () => {
 describe("P10 delivered bookings", () => {
   it("a delivered booking has nothing waiting on a person; an open change request does", async () => {
     let trip = await tx(() => runner.startTrip("From Johannesburg to Durban on 3 November, back the same day", { initiatorId: "USR-sipho" })) as Trip;
-    for (let i = 0; i < 3 && trip.stage !== "distribute"; i++) {
+    trip = await tx(() => runner.advanceTrip(trip.id, "confirm-plan", { actorId: trip.ownerId }));
+    for (let i = 0; i < 3 && !["distribute", "done"].includes(trip.stage!); i++) {
       const stage = trip.stage!;
       const actorId = stage === "approve" ? trip.approvalWorkflow!.steps.find((s) => s.key === "approve")!.actorId : trip.ownerId;
       trip = await tx(() => runner.advanceTrip(trip.id, stage === "self-confirm" ? "confirm-booking" : "approve", { actorId }));
     }
-    assert.equal(trip.stage, "distribute");
+    assert.equal(trip.stage, "done", "a delivered booking closes by itself");
     assert.equal(runner.distributeNeedsPerson(trip), null);
     assert.equal(runner.distributeNeedsPerson({ ...trip, changeRequests: [{ status: "pending" } as never] }), "change-pending");
     assert.equal(runner.distributeNeedsPerson({ ...trip, stageOutputs: [] }), "not-delivered");
-    assert.equal(runner.AUTO_CLOSE_DELIVERED, false, "switched on together with the tests and screens that stop at distribute");
+    assert.equal(runner.AUTO_CLOSE_DELIVERED, true);
+    assert.ok(store.db.state.auditLog.some((e) => e.subjectId === trip.id && e.action === "pipeline:auto-cascade:distribute:finish"), "the close is audited as the system's");
+  });
+});
+
+describe("round 10 R1: a typed request waits for its traveller", () => {
+  const lastPlanDsl = (trip: Trip) => [...(trip.stageOutputs ?? [])].reverse().find((o) => o.stage === "plan")?.dsl ?? "";
+
+  it("an in-policy typed request stops at plan with its cart, says so, and is submitted by the owner's click", async () => {
+    const trip = await tx(() => runner.startTrip("From Johannesburg to Durban on 3 November, back the same day", { initiatorId: "USR-sipho" })) as Trip;
+    assert.equal(trip.stage, "plan");
+    assert.equal(trip.reviewBeforeSubmit, true);
+    assert.equal(trip.submissionHold, undefined, "nothing to explain");
+    assert.ok(trip.bookings.length > 0);
+    assert.equal(trip.approvalWorkflow?.steps.length, 0, "no approver is named or told yet");
+    assert.ok(!store.db.state.auditLog.some((e) => e.subjectId === trip.id && e.action === "stage:plan:confirm"), "nothing was submitted");
+    assert.match(lastPlanDsl(trip), /then submit it for approval\. Nothing goes to your approver before you do\./);
+    assert.match(lastPlanDsl(trip), /label="Confirm and submit for approval"/);
+    const submitted = await tx(() => runner.advanceTrip(trip.id, "confirm-plan", { actorId: trip.ownerId, expectedStage: "plan" }));
+    assert.equal(submitted.stage, "approve");
+  });
+
+  it("a request completed through Safiri's questions also waits at plan", async () => {
+    let trip = await tx(() => runner.startTrip("I need to go to Durban on 3 November, back the same day", { initiatorId: "USR-sipho" })) as Trip;
+    assert.equal(trip.brief?.status, "needs-clarification");
+    trip = await tx(() => runner.clarifyTrip(trip.id, "Johannesburg")) as Trip;
+    assert.equal(trip.brief?.status, "complete");
+    assert.equal(trip.stage, "plan");
+    assert.ok(trip.bookings.length > 0);
+  });
+
+  it("an out-of-policy typed request is marked for a reason at once and still waits", async () => {
+    const trip = await tx(() => runner.startTrip("Book a trip from Johannesburg to Cape Town for 5 travellers from 2030-09-17 to 2030-09-19 for the FSCA review.", { initiatorId: "USR-sipho" })) as Trip;
+    assert.equal(trip.stage, "plan");
+    assert.equal(trip.submissionHold?.code, "policy_justification_required");
+  });
+
+  it("scenario fixture carts keep the plan → approve cascade and are not marked", async () => {
+    const fixture = (await import("../lib/pipeline/scenarios")).SCENARIOS.find((s) => s.id === "03")!;
+    const trip = await tx(() => runner.startTrip(fixture.seedPrompt, { initiatorId: fixture.seedActorId, tripSeed: structuredClone(fixture.seedTrip) as never })) as Trip;
+    assert.equal(trip.stage, "approve");
+    assert.equal(trip.reviewBeforeSubmit, undefined);
+    assert.equal(trip.totalZar, 29_860);
+  });
+
+  it("self-service: the plan's one action is \"Confirm and book\" and that click books the trip", async () => {
+    const trip = await tx(() => runner.startTrip("From Johannesburg to Durban on 3 November, back the same day", { initiatorId: "USR-sipho", tripSeed: { approvalWorkflow: { kind: "self" } } as never })) as Trip;
+    assert.equal(trip.stage, "plan");
+    assert.equal(trip.approvalWorkflow?.kind, "self");
+    assert.match(lastPlanDsl(trip), /label="Confirm and book"/);
+    assert.match(lastPlanDsl(trip), /then confirm to book\. Nothing is reserved or paid before you do\./);
+    const booked = await tx(() => runner.advanceTrip(trip.id, "confirm-plan", { actorId: trip.ownerId, expectedStage: "plan" }));
+    assert.ok(["distribute", "done"].includes(booked.stage!), `booked in one click, at ${booked.stage}`);
+    assert.ok(booked.paymentRecord, "paid (simulated)");
+    assert.ok(store.db.state.auditLog.some((e) => e.subjectId === trip.id && e.action === "stage:self-confirm:confirmed"), "the booking confirmation is recorded");
+  });
+});
+
+describe("round 10 R6: policy wording", () => {
+  it("hotel limits count nights and rooms, flights name cities, and the reason error names rules, not ids", async () => {
+    const { evaluateItem } = await import("../lib/policy/rules");
+    const caps = { defaultNightlyCapZar: 2_400, seasons: [], cities: [], updatedAt: "", updatedBy: "" };
+    const group = evaluateItem({ kind: "hotel", vendor: "Hotel X", amountZar: 30_000, city: "CPT", checkIn: "2030-09-17", nights: 2, rooms: 5 }, { travellerTier: 3, hotelCaps: caps } as never);
+    assert.match(group[group.length - 1].message, /^Hotel X: R 30[\s\u00a0\u202f,]000 for 2 nights in 5 rooms is over the Cape Town hotel limit of R 24[\s\u00a0\u202f,]000 \(R 2[\s\u00a0\u202f,]400 a night\)\.$/);
+    const flight = evaluateItem({ kind: "flight", vendor: "SAA", amountZar: 9_000, cabin: "biz", durationMinutes: 130, from: "JNB", to: "CPT" }, { travellerTier: 1 } as never);
+    assert.equal(flight[0].message, "Business class needs approval for Tier 1 on a 2 h 10 min flight from Johannesburg to Cape Town.");
+    const ok = evaluateItem({ kind: "flight", vendor: "SAA", amountZar: 1_000, cabin: "eco", durationMinutes: 130, from: "JNB", to: "CPT" }, { travellerTier: 1 } as never);
+    assert.equal(ok[0].message, "Economy is allowed for Tier 1 on the Johannesburg to Cape Town flight.");
+    const { JustificationRequiredError } = await import("../lib/policy/justification");
+    const error = new JustificationRequiredError({ outcome: "over", results: [{ ruleId: "R02-tier-cap", outcome: "over", overByZar: 150, message: "" }] } as never);
+    assert.equal(error.message, "This trip is outside travel policy on Trip limit for the traveller's grade. Give a reason of at least 10 characters before submitting it for approval.");
+    assert.doesNotMatch(error.message, /R0\d-/);
+  });
+});
+
+describe("round 10 R4: the owner withdraws a request waiting for a decision", () => {
+  const submittedDurban = async () => {
+    const trip = await tx(() => runner.startTrip("From Johannesburg to Durban on 3 November, back the same day", { initiatorId: "USR-sipho" })) as Trip;
+    return tx(() => runner.advanceTrip(trip.id, "confirm-plan", { actorId: trip.ownerId })) as Promise<Trip>;
+  };
+
+  it("the owner withdraws: cancelled, nothing booked, audited for the approver, and only once", async () => {
+    const trip = await submittedDurban();
+    assert.equal(trip.stage, "approve");
+    const approverId = trip.approvalWorkflow!.steps.find((s) => s.key === "approve")!.actorId;
+    const withdrawn = await tx(() => runner.advanceTrip(trip.id, "withdraw", { actorId: "USR-sipho", expectedStage: "approve", note: "Meeting moved online." }));
+    assert.equal(withdrawn.stage, "cancelled");
+    assert.equal(withdrawn.status, "cancelled");
+    assert.equal(withdrawn.paymentRecord, undefined);
+    assert.deepEqual({ ...withdrawn.withdrawal, at: undefined }, { by: "USR-sipho", at: undefined, stage: "approve", round: 1, approverId, reason: "Meeting moved online.", releasedReferences: [] });
+    const entry = store.db.state.auditLog.findLast((e) => e.subjectId === trip.id && e.action === runner.WITHDRAW_ACTION)!;
+    assert.equal(entry.actorId, "USR-sipho");
+    assert.equal((entry.payload as Record<string, unknown>).approverId, approverId, "the approver to tell is on the entry");
+    assert.equal(runner.approvalDue(withdrawn), null, "nothing is waiting any more");
+    await assert.rejects(tx(() => runner.advanceTrip(trip.id, "withdraw", { actorId: "USR-sipho", expectedStage: "approve" })), /expected stage "approve", current stage "cancelled"/);
+  });
+
+  it("the approver cannot withdraw; a holder of the owner's on-behalf grant can", async () => {
+    const trip = await submittedDurban();
+    const approverId = trip.approvalWorkflow!.steps.find((s) => s.key === "approve")!.actorId;
+    await assert.rejects(tx(() => runner.advanceTrip(trip.id, "withdraw", { actorId: approverId })), /only the trip's owner, or someone booking on their behalf/);
+    assert.equal(tripOf(trip.id).stage, "approve");
+    userOf("USR-naledi").onBehalfGrants = [{ id: "PRM-R10", granteeId: "USR-naledi", grantorId: "USR-sipho", validUntil: "2099-12-31" }];
+    const withdrawn = await tx(() => runner.advanceTrip(trip.id, "withdraw", { actorId: "USR-naledi" }));
+    assert.equal(withdrawn.stage, "cancelled");
+    assert.equal(withdrawn.withdrawal?.by, "USR-naledi");
+    const entry = store.db.state.auditLog.findLast((e) => e.subjectId === trip.id && e.action === runner.WITHDRAW_ACTION)!;
+    assert.equal((entry.payload as Record<string, unknown>).onBehalfOf, "USR-sipho");
+  });
+
+  it("not before submission or after booking, and reservation holds are released", async () => {
+    const draft = await tx(() => runner.startTrip("From Johannesburg to Durban on 3 November, back the same day", { initiatorId: "USR-sipho" })) as Trip;
+    await assert.rejects(tx(() => runner.advanceTrip(draft.id, "withdraw", { actorId: "USR-sipho" })), /operation "withdraw" not allowed on stage "plan"/);
+    const trip = await submittedDurban();
+    // A re-approval after a price change: the legs are already held.
+    await tx(() => { for (const [i, leg] of tripOf(trip.id).bookings.entries()) leg.reference = `HOLD-${i}`; });
+    const withdrawn = await tx(() => runner.advanceTrip(trip.id, "withdraw", { actorId: "USR-sipho" }));
+    assert.equal(withdrawn.withdrawal?.releasedReferences.length, withdrawn.bookings.length);
+    assert.ok(withdrawn.bookings.every((leg) => leg.status === "cancelled"));
+  });
+
+  it("the trip exposes when its decision is due", async () => {
+    const trip = await submittedDurban();
+    const open = runner.approvalDue(trip)!;
+    assert.equal(open.stage, "approve");
+    assert.equal(open.dueAt, null, "no due time set by the organisation");
+    assert.ok(open.approverName);
+    orgOf().approvalSla = { workingHours: 8, dayStartHour: 8, dayEndHour: 17, remind: true, updatedAt: new Date().toISOString(), updatedBy: "USR-sipho" } as never;
+    const due = runner.approvalDue(trip)!;
+    assert.ok(due.dueAt && Date.parse(due.dueAt) > Date.parse(due.waitingSince));
+    assert.equal(due.overdue, false);
+    delete (orgOf() as { approvalSla?: unknown }).approvalSla;
   });
 });

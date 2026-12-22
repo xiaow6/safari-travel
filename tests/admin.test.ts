@@ -278,7 +278,7 @@ describe("approval routing comes from organisation settings", () => {
     assert.equal((await advance(inFlight.id, { opKey: "approve" }, await cookieFor("USR-tshabalala"))).status, 200);
     const done = await advance(inFlight.id, { opKey: "finance-approve" }, await cookieFor("USR-mandla"));
     assert.equal(done.status, 200, JSON.stringify(done.body));
-    assert.equal((done.body.trip as Trip).stage, "distribute");
+    assert.equal((done.body.trip as Trip).stage, "done", "delivered and closed by itself");
 
     // The new trip goes to the new people.
     assert.equal((await advance(fresh.id, { opKey: "approve" }, naledi)).status, 200);
@@ -636,7 +636,10 @@ describe("approval route is decided at submission", () => {
 
     // Settings change while the trip is a draft: submission uses the new ones.
     assert.equal((await api.setPolicy({ dualApproval: { minTotalZar: 1 }, departmentHeads: { "Risk & Compliance": "USR-naledi" } }, admin)).status, 200);
-    const submitted = await read(await clarifyRoute.POST(request({ reply: "杭州" }, { cookie: sipho }), params(trip.id)));
+    const answered = await read(await clarifyRoute.POST(request({ reply: "杭州" }, { cookie: sipho }), params(trip.id)));
+    assert.equal(answered.status, 200, JSON.stringify(answered.body));
+    assert.equal((answered.body.trip as Trip).stage, "plan", "the traveller reviews the prepared cart first");
+    const submitted = await advance(trip.id, { opKey: "confirm-plan", expectedStage: "plan" }, sipho);
     assert.equal(submitted.status, 200, JSON.stringify(submitted.body));
     const routed = submitted.body.trip as Trip;
     assert.equal(routed.stage, "approve");
