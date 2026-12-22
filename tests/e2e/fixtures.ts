@@ -162,6 +162,17 @@ export async function fetchTrip(page: Page, id: string) {
 }
 
 /** The one-screen approval sheet of the trip page. */
+/**
+ * Round 10 (R3): a delivered booking closes by itself, so there is no "Mark as
+ * complete" step any more. Waits for the open trip to reach done and checks
+ * the old button is gone.
+ */
+export async function expectBookingDone(page: Page) {
+  const id = decodeURIComponent(new URL(page.url()).hash.replace(/^#trip\//, ""));
+  await expect.poll(async () => (await fetchTrip(page, id)).stage, { timeout: 30_000 }).toBe("done");
+  await expect(humanPane(page).getByRole("button", { name: "Mark as complete" })).toHaveCount(0);
+}
+
 export function approvalSheet(page: Page): Locator {
   return page.getByTestId("approval-sheet");
 }

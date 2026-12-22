@@ -66,6 +66,8 @@ test.describe("live refresh", () => {
   test("a hidden tab sends no requests; it catches up as soon as it is shown again", async ({ signInAs }) => {
     const owner = await signInAs("employee");
     const id = await planTrip(owner, DURBAN_PROMPT);
+    // Let the page finish loading what the submission changed before hiding it.
+    await owner.waitForLoadState("networkidle");
     const requests: string[] = [];
     owner.on("request", (request) => { if (new URL(request.url()).pathname.startsWith("/api/")) requests.push(request.url()); });
 

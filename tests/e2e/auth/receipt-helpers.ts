@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type Locator, type Page } from "@playwright/test";
-import { approvalSheet, humanPane } from "../fixtures";
+import { approvalSheet, expectBookingDone, humanPane } from "../fixtures";
 import { type AccountKey } from "./accounts";
 import { approvalsRow, expect, getTrip, startTile, tripIdFromUrl, expectBookedAsApprover } from "./auth-fixtures";
 
@@ -39,7 +39,7 @@ export async function soloClaim(owner: Page): Promise<string> {
 }
 
 async function reconcile(owner: Page, bookingId: string): Promise<string> {
-  await humanPane(owner).getByRole("button", { name: "Mark as complete" }).click();
+  await expectBookingDone(owner);
   await humanPane(owner).getByRole("button", { name: "Reconcile expenses" }).click();
   await expect(owner).not.toHaveURL(new RegExp(`#trip/${bookingId}$`));
   await expect(receiptEntry(owner).getByRole("button", { name: "Add a receipt" })).toBeVisible();

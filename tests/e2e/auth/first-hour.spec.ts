@@ -1,6 +1,6 @@
 import { type Page } from "@playwright/test";
-import { approvalSheet, humanPane } from "../fixtures";
-import { approvalsRow, expect, fullName, people, planTrip, test, tripIdFromUrl, DURBAN_PROMPT } from "./auth-fixtures";
+import { approvalSheet, expectBookingDone, humanPane } from "../fixtures";
+import { approvalsRow, expect, fullName, getTrip, people, planTrip, test, tripIdFromUrl, DURBAN_PROMPT } from "./auth-fixtures";
 import { receiptEntry, fillReceipt, submitClaim } from "./receipt-helpers";
 
 /*
@@ -12,11 +12,11 @@ import { receiptEntry, fillReceipt, submitClaim } from "./receipt-helpers";
  * its dates in My Trips, claims a Kenyan-shilling receipt, and finance sees it
  * only once he submits the claim.
  *
- * Two settings have no screen yet, so the administrator sets them through
- * their API and the test restores them: Sipho's base city
- * (PATCH /api/admin/users/{id}) and a KES reference rate (PATCH /api/admin/fx-rates).
- * The form does not prefill the rand amount from that rate (pinned in
- * known-defects.spec.ts), so Sipho types the amount the rate gives.
+ * Since round 10 the administrator sets Sipho's base city (Users panel) and a
+ * KES reference rate (Exchange rates) by clicks; the test restores both
+ * through the API. A typed request now waits for review (R1): Sipho sees the
+ * cart and the other options, then selects "Submit for approval". The receipt
+ * form prefills the rand amount from the company rate (V2).
  */
 
 const REQUEST = "to Nairobi on 3 November for two nights to meet a supplier";
@@ -25,15 +25,32 @@ const KES_RATE = 0.1368;
 type Rates = { updatedAt: string | null; rates: Array<{ currency: string; date: string }> };
 
 async function withPilotSettings(admin: Page, rateDate: string, body: () => Promise<void>) {
-  const sipho = await admin.request.patch("/api/admin/users/USR-sipho", { data: { baseCity: "JNB" } });
-  expect(sipho.status(), await sipho.text()).toBe(200);
-  const rates = await (await admin.request.get("/api/admin/fx-rates")).json() as Rates;
-  const added = !rates.rates.some((rate) => rate.currency === "KES" && rate.date === rateDate);
-  const set = await admin.request.patch("/api/admin/fx-rates", {
-    data: { updatedAt: rates.updatedAt, set: [{ currency: "KES", date: rateDate, zarPerUnit: KES_RATE, note: "e2e first hour" }] },
-  });
-  expect(set.status(), await set.text()).toBe(200);
+  const before = await (await admin.request.get("/api/admin/fx-rates")).json() as Rates;
+  const added = !before.rates.some((rate) => rate.currency === "KES" && rate.date === rateDate);
   try {
+    // Sipho's base city, in his Users panel.
+    await admin.getByRole("button", { name: "Users", exact: true }).click();
+    const { employee } = people();
+    await admin.getByRole("searchbox", { name: "Search by name or email" }).fill(employee.email);
+    await admin.getByRole("button", { name: `Open ${fullName(employee)}, ${employee.email}` }).click();
+    const panel = admin.getByRole("complementary", { name: "User details" });
+    const details = panel.getByRole("form", { name: "Role, manager and department" });
+    await details.getByLabel("Base city").selectOption({ label: "Johannesburg" });
+    await details.getByRole("button", { name: "Save changes" }).click();
+    await expect(details.getByRole("status")).toBeVisible();
+    await expect.poll(async () => ((await (await admin.request.get("/api/admin/users/USR-sipho")).json()) as { user: { baseCity: string | null } }).user.baseCity).toBe("JNB");
+
+    // A KES rate for the day, on Exchange rates.
+    await admin.getByRole("button", { name: "Exchange rates", exact: true }).click();
+    const form = admin.getByRole("form", { name: "Add a rate" });
+    await form.getByLabel("Currency").selectOption("KES");
+    await form.getByLabel("Date").fill(rateDate);
+    await form.getByLabel("Rand for 1 KES").fill(String(KES_RATE));
+    await form.getByLabel("Note (optional)").fill("e2e first hour");
+    await form.getByRole("button", { name: "Save rate" }).click();
+    await expect(admin.getByTestId("fx-result")).toHaveAttribute("role", "status");
+    await expect(admin.getByRole("list", { name: "Latest rate per currency" })).toContainText("1 KES");
+
     await body();
   } finally {
     await admin.request.patch("/api/admin/users/USR-sipho", { data: { baseCity: null } });
@@ -68,7 +85,14 @@ test("a pilot user's first hour: plain-words request, approval, My Trips, a fore
     const id = tripIdFromUrl(traveller);
     expect(id).not.toBe(earlier);
     const main = traveller.getByRole("main");
-    // In policy: no reason box, straight to the manager.
+    // He reviews the cart (in policy: no reason box) and the other options, then submits.
+    const cart = main.getByRole("region", { name: "Your cart" });
+    await expect(cart).toBeVisible({ timeout: 30_000 });
+    await expect(cart).toContainText("NBO");
+    await expect(main.getByRole("region", { name: "Other options" })).toBeVisible();
+    await expect(humanPane(traveller).getByLabel("Reason for going outside travel policy")).toHaveCount(0);
+    await expect.poll(async () => (await getTrip(traveller, id)).stage).toBe("plan");
+    await main.getByRole("button", { name: "Submit for approval", exact: true }).click();
     await expect(main.getByRole("heading", { name: "Your request · waiting for approval" })).toBeVisible({ timeout: 30_000 });
     await expect(main).toContainText("Johannesburg → Nairobi");
     await expect(main).toContainText("Tue, 3 Nov 2026 – Thu, 5 Nov 2026 · 2 nights");
@@ -103,7 +127,7 @@ test("a pilot user's first hour: plain-words request, approval, My Trips, a fore
 
     // He claims a receipt paid in Kenyan shillings.
     await upcoming.click();
-    await humanPane(traveller).getByRole("button", { name: "Mark as complete" }).click();
+    await expectBookingDone(traveller);
     await humanPane(traveller).getByRole("button", { name: "Reconcile expenses" }).click();
     await expect(traveller).not.toHaveURL(new RegExp(`#trip/${id}$`));
     const claimId = tripIdFromUrl(traveller);
@@ -112,10 +136,11 @@ test("a pilot user's first hour: plain-words request, approval, My Trips, a fore
     const form = entry.getByRole("form", { name: "New receipt" });
     const date = await form.getByLabel("Receipt date").inputValue();
     expect(date).toBe(today);
-    const rate = await (await traveller.request.get(`/api/expenses/fx-rate?currency=KES&date=${date}&amount=2450`)).json() as { amountZar: number | null };
-    expect(rate.amountZar).toBeCloseTo(2450 * KES_RATE, 2);
-    // No document: the "Missing receipt" rule holds it for finance.
-    await fillReceipt(form, { supplier: "Java House Westlands", category: "Meals", amount: "2450", currency: "KES", randAmount: rate.amountZar!.toFixed(2) });
+    // No document: the "Missing receipt" rule holds it for finance. The rand
+    // amount comes from the company rate.
+    await fillReceipt(form, { supplier: "Java House Westlands", category: "Meals", amount: "2450", currency: "KES" });
+    await expect(form.getByLabel("Rand amount charged (R)")).toHaveValue((2450 * KES_RATE).toFixed(2));
+    await expect(form.getByTestId("fx-rate-help")).toContainText(/Rate of 15 Sept 2026 from the company table \(1 KES = R\s/);
     await form.getByRole("button", { name: "Save receipt" }).click();
     await expect(entry.getByRole("status").filter({ hasText: "Added Java House Westlands" })).toBeVisible();
     await expect(humanPane(traveller)).toContainText("KES 2450");
