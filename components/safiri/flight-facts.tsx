@@ -67,10 +67,27 @@ export function FlightFacts({ source, layout = "line", testId }: { source: Fligh
       </dl>
     );
   }
-  // The separator stays with the item before it (no-break space), so a wrapped line never starts with "·".
+  // Separated by a thin rule drawn in CSS, clipped at the start of each wrapped line,
+  // so no line starts or ends with a stray separator (round 12, V5).
   return (
     <span className="flight-facts" data-testid={testId}>
-      {items.map((i, n) => <span key={i.key} className={`flight-fact flight-fact--${i.key}`} title={i.label}>{i.text}{n < items.length - 1 ? "\u00a0·" : ""}</span>)}
+      <span className="flight-facts-row">
+        {items.map((i) => <span key={i.key} className={`flight-fact flight-fact--${i.key}`} title={i.label}>{i.text}</span>)}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * Short facts on one line, separated by a thin rule that is clipped at the start of each
+ * wrapped line (no stray "·" at a line's start or end). Each part never breaks inside.
+ */
+export function FactLine({ parts, className, testId }: { parts: Array<string | null | undefined | false>; className?: string; testId?: string }) {
+  const shown = parts.filter((p): p is string => typeof p === "string" && p.length > 0);
+  if (!shown.length) return null;
+  return (
+    <span className={`flight-facts fact-line${className ? ` ${className}` : ""}`} data-testid={testId}>
+      <span className="flight-facts-row">{shown.map((p, i) => <span key={`${i}:${p}`} className="flight-fact">{p}</span>)}</span>
     </span>
   );
 }

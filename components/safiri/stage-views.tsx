@@ -12,6 +12,8 @@
  * Design principle: AI just automates what a human can do here manually.
  */
 
+import { TravellerReadiness } from "./trip-changes";
+import { FactLine } from "./flight-facts";
 import { useEffect, useRef, useState } from "react";
 import { humanDate, plural } from "@/lib/parser/intake";
 import { TripItinerary } from "./trip-itinerary";
@@ -228,18 +230,20 @@ const PlanCart = ({ trip, legPolicies, now, editable, swapping, onSwap }: {
       {trip.bookings.map((b: any, i: number) => {
         const m = b.metadata ?? {};
         const name = legName(b);
-        const detail = b.kind === "flight"
-          ? [m.from && m.to ? `${m.from} → ${m.to}` : null, m.date ? fmtDay(m.date, { weekday: true }) : null, m.depTime && m.arrTime ? `${m.depTime} – ${m.arrTime}` : null].filter(Boolean).join(" · ")
-          : b.kind === "hotel"
-            ? [m.area, m.nights ? `${m.nights} night${m.nights === 1 ? "" : "s"}` : null, m.rooms ? `${m.rooms} room${m.rooms === 1 ? "" : "s"}` : null].filter(Boolean).join(" · ")
-            : "";
+        // V5: each fact is one unbreakable piece; separators are drawn rules, never a "·" left at a line's edge.
+        const segments: any[] = b.kind === "flight" ? (Array.isArray(m.segments) && m.segments.length > 1 ? m.segments : [m]) : [];
+        const flightParts = (x: any) => [x.from && x.to ? `${x.from} → ${x.to}` : null, x.date ? fmtDay(x.date, { weekday: true }) : null, x.depTime && x.arrTime ? `${x.depTime}–${x.arrTime}` : null, x.flightCode ?? null];
+        const hotelParts = b.kind === "hotel" ? [m.area, m.nights ? `${m.nights} night${m.nights === 1 ? "" : "s"}` : null, m.rooms ? `${m.rooms} room${m.rooms === 1 ? "" : "s"}` : null] : [];
+        const detail = b.kind === "flight" ? segments.some((x) => x.from || x.date) : hotelParts.some(Boolean);
         const swappable = editable && (b.kind === "flight" || b.kind === "hotel");
         return (
           <li key={i} className={`plan-cart-item${swapping === i ? " is-swapping" : ""}`}>
             <Chip>{LEG_KIND[b.kind] ?? b.kind}</Chip>
             <div className="plan-cart-what">
               <strong>{b.vendor || name}</strong>
-              {detail && <span className="plan-cart-detail">{detail}</span>}
+              {detail && (b.kind === "flight"
+                ? segments.map((x, k) => <FactLine key={k} className="plan-cart-detail" parts={flightParts(x)}/>)
+                : <FactLine className="plan-cart-detail" parts={hotelParts}/>)}
               {b.kind === "flight" && <FlightFacts source={m} testId="cart-fare-facts"/>}
             </div>
             <div className="plan-cart-policy">
@@ -276,6 +280,9 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const needsClarification = trip.brief?.status === "needs-clarification";
+  // V4: an edit question on a planned trip (Edit brief) keeps the current brief and cart in view.
+  const editingPlan = needsClarification && (trip.bookings?.length ?? 0) > 0;
+  const placeholderBrief = needsClarification && !editingPlan;
   const conversation = trip.brief?.conversation ?? [];
   // V5: the plan is the traveller's review screen. One primary action, in a sticky footer.
   const submitOp = operations.find((op) => op.key === "confirm-plan");
@@ -451,19 +458,20 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
       {!needsClarification && !blocked && destination && (
         <DestinationNotice notice={destination} routeNote={destination.level === "extra-approval" ? "Because of this destination the request goes to a two-step approval (department, then finance), whatever the amount." : null}/>
       )}
-      <div className="card card-shadow" style={{padding: 20, opacity: needsClarification ? 0.6 : 1}}>
+      <div className="card card-shadow" style={{padding: 20, opacity: placeholderBrief ? 0.6 : 1}}>
         <div className="section-label" style={{marginBottom: 14}}>Your trip</div>
 
         <div style={{display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 18, marginBottom: 18}}>
           {/* While Safiri is still asking, trip dates are placeholders: show only what it understood. */}
-          <Field label="From" value={(needsClarification ? trip.brief?.understood?.origin : trip.origin) || "—"}/>
-          <Field label="Destination" value={(needsClarification ? trip.brief?.understood?.destination : trip.destination) || "—"}/>
-          <Field label="Travellers" value={`${trip.travellerIds?.length ?? 1} ${(trip.travellerIds?.length ?? 1) === 1 ? "person" : "people"}`}/>
-          <Field label="Start" value={fmtDay(needsClarification ? trip.brief?.understood?.startDate : trip.startDate, { weekday: true }) || "—"}/>
-          <Field label="End" value={fmtDay(needsClarification ? trip.brief?.understood?.endDate : trip.endDate, { weekday: true }) || "—"}/>
+          <Field label="From" value={(placeholderBrief ? trip.brief?.understood?.origin : trip.origin) || "—"}/>
+          <Field label="Destination" value={(placeholderBrief ? trip.brief?.understood?.destination : trip.destination) || "—"}/>
+          <Field label="Start" value={fmtDay(placeholderBrief ? trip.brief?.understood?.startDate : trip.startDate, { weekday: true }) || "—"}/>
+          <Field label="End" value={fmtDay(placeholderBrief ? trip.brief?.understood?.endDate : trip.endDate, { weekday: true }) || "—"}/>
           <Field label="Cost centre" value={trip.costCentreId} mono/>
-          {!needsClarification && <Field label="Purpose" value={trip.brief?.purpose || "Not stated"}/>}
+          {!placeholderBrief && <Field label="Purpose" value={trip.brief?.purpose || "Not stated"}/>}
         </div>
+
+        <TravellerNames trip={trip}/>
 
         {trip.brief?.arriveByLocal && (
           <div style={{
@@ -580,11 +588,33 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
             </button>
           )}
           {blocked && <span className="plan-footer-hint">Submitting is not possible for a blocked destination.</span>}
+          {trip.id && trip.bookings?.length > 0 && <div className="plan-footer-readiness"><TravellerReadiness tripId={trip.id} tick={trip.updatedAt ? Date.parse(trip.updatedAt) : 0} variant="footer"/></div>}
         </div>
       )}
     </div>
   );
 };
+
+/** V4: who is travelling, by name (the trip response's enriched travellers). */
+function TravellerNames({ trip }: { trip: any }) {
+  const people: Array<{ id: string; firstName?: string; lastName?: string; department?: string }> = Array.isArray(trip.travellers) ? trip.travellers : [];
+  const count = trip.travellerIds?.length ?? people.length ?? 1;
+  if (!people.length) return <div style={{marginBottom: 18}}><Field label="Travellers" value={`${count} ${count === 1 ? "person" : "people"}`}/></div>;
+  return (
+    <div className="brief-travellers" data-testid="brief-travellers">
+      <div className="brief-travellers-label">Travellers · {count}</div>
+      <ul>
+        {people.map((p) => (
+          <li key={p.id}>
+            <span className="brief-traveller-name">{[p.firstName, p.lastName].filter(Boolean).join(" ") || p.id}</span>
+            {p.id === trip.ownerId && <span className="brief-traveller-tag">Requester</span>}
+            {p.department && <span className="brief-traveller-sub">{p.department}</span>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 /* ============================================================ */
 /* APPROVE — Approval decision card                              */

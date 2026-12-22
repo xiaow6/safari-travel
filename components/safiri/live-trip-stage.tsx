@@ -133,6 +133,12 @@ function whatHappened(fresh: LiveTrip, body: StaleBody): string {
 
 export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }: { tripId: string; onBack: () => void; backLabel?: string; onOpenTrip?: (id: string) => void }) => {
   const [trip, setTrip] = useState<LiveTrip | null>(null);
+  // Round 12: action responses carry the stored trip only; keep the GET's display extras (names, route preview).
+  const setTripKeeping = (next: LiveTrip) => setTrip((cur: any) => {
+    const n: any = next;
+    if (!cur || cur.id !== n.id) return next;
+    return { ...n, travellers: n.travellers ?? cur.travellers, ownerName: n.ownerName ?? cur.ownerName, approvalDue: n.approvalDue ?? (n.stage === cur.stage ? cur.approvalDue : undefined), approvalPreview: (n.stage ?? "plan") === "plan" ? (n.approvalPreview ?? cur.approvalPreview) : n.approvalPreview };
+  });
   // Set right after the signed-in person decides someone else's request (U10).
   const [decided, setDecided] = useState<DecisionMade | null>(null);
   const [stages, setStages] = useState<StageMap | null>(null);
@@ -202,7 +208,7 @@ export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent<LiveTrip>).detail;
-      if (detail?.id === tripId) setTrip(detail);
+      if (detail?.id === tripId) setTripKeeping(detail);
     };
     window.addEventListener("safiri:trip-updated", handler);
     return () => window.removeEventListener("safiri:trip-updated", handler);
@@ -242,32 +248,32 @@ export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }
       const moved = (r.status === 403 || (r.status === 409 && !["destination_blocked", "no_expired_quotes", "requote_unavailable", "approval_routing_unresolved", "last_admin", ...Object.keys(CHANGE_ERRORS)].includes(j.code)))
         ? await reloadTrip().catch(() => null) : null;
       if (moved && (moved.stage !== trip.stage || (moved.approvalWorkflow?.round ?? 1) !== (trip.approvalWorkflow?.round ?? 1) || moved.status !== trip.status)) {
-        setTrip(moved);
+        setTripKeeping(moved);
         setPolicyGate(null);
         setError(whatHappened(moved, j));
       } else if (r.status === 403) {
         const reviewer = currentReviewer(trip);
         setError(/actor not allowed/i.test(j.error ?? "") && reviewer ? `Only ${reviewer.actorName} (${reviewer.roleLabel}) can make this decision.` : NO_ACCESS_MESSAGE);
       } else if (r.status === 409 && (j.code === "no_expired_quotes" || j.code === "requote_unavailable")) {
-        if (moved) setTrip(moved);
+        if (moved) setTripKeeping(moved);
         setError(j.code === "no_expired_quotes"
           ? "No price on this trip has expired, so there is nothing to refresh."
           : `${j.error ?? "A supplier no longer offers this option."} Prices were not changed.`);
       } else if (r.status === 409 && j.code === "destination_blocked") {
-        if (moved) setTrip(moved);
+        if (moved) setTripKeeping(moved);
         setError(j.destination?.note ? `This destination is blocked by your organisation: ${j.destination.note}` : (j.error || "This destination is blocked by your organisation."));
       } else if (r.status === 422 && j.code === "policy_justification_required") {
         // The plan view asks for the reason next to the policy results.
         setPolicyGate({ message: j.error, policy: j.policy ?? null });
       } else if (!r.ok && CHANGE_ERRORS[j.code]) {
-        if (moved) setTrip(moved);
+        if (moved) setTripKeeping(moved);
         setError(CHANGE_ERRORS[j.code]);
       } else if (!r.ok) setError((r.status === 409 && (typeof j.userMessage === "string" ? j.userMessage : friendlyConflict(j.code))) || j.error || `HTTP ${r.status}`);
       else if (j.trip) {
         ok = true;
         setPolicyGate(null);
         const fresh = await apiJson(`/api/trips/${trip.id}`);
-        setTrip(fresh.trip);
+        setTripKeeping(fresh.trip);
         if (sessionRequired && DECISION_OPS.has(opKey) && !isCurrentUser(trip.ownerId)) {
           const owner = (trip as unknown as { travellers?: Array<{ id: string; firstName: string; lastName: string }> }).travellers?.find((u) => u.id === trip.ownerId);
           setDecided({
@@ -298,7 +304,7 @@ export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }
       const r = await fetch(`/api/trips/${trip.id}/retry-stage`, { method: "POST" });
       const j = await r.json();
       if (!r.ok) setError(j.error || `HTTP ${r.status}`);
-      else if (j.trip) setTrip(j.trip);
+      else if (j.trip) setTripKeeping(j.trip);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -605,7 +611,7 @@ export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }
 
             {decisionPage && <div style={{marginTop: 16}}><ApprovalRoute trip={trip}/></div>}
             {/* Before booking: travellers' profile readiness, one line after the trip and its actions (U5). */}
-            {showReadiness && <div style={{marginTop: 12}}><TravellerReadiness tripId={trip.id} tick={trip.updatedAt ? Date.parse(trip.updatedAt) : 0}/></div>}
+            {showReadiness && currentStageKey !== "plan" && <div style={{marginTop: 12}}><TravellerReadiness tripId={trip.id} tick={trip.updatedAt ? Date.parse(trip.updatedAt) : 0}/></div>}
 
             {trip.pipeline !== "expense" && trip.status !== "cancelled" && <TripTimeline trip={trip}/>}
           </div>

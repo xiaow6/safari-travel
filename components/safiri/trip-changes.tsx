@@ -279,7 +279,7 @@ export function ChangeRequestPanel({ trip, pending, onRequest }: {
 
 type Readiness = { tripId: string; ready: boolean; travellers: Array<{ travellerId: string; name: string; ready: boolean; missing: string[] }> };
 
-export function TravellerReadiness({ tripId, tick }: { tripId: string; tick?: number }) {
+export function TravellerReadiness({ tripId, tick, variant = "card" }: { tripId: string; tick?: number; variant?: "card" | "footer" }) {
   const { sessionRequired, isCurrentUser } = useAuth();
   const [data, setData] = useState<Readiness | null>(null);
   useEffect(() => {
@@ -292,6 +292,20 @@ export function TravellerReadiness({ tripId, tick }: { tripId: string; tick?: nu
   const readyCount = data.travellers.filter((t) => t.ready).length;
   const missing = data.travellers.filter((t) => !t.ready);
   const mine = sessionRequired && missing.some((t) => isCurrentUser(t.travellerId));
+  // V6: beside the Submit bar on the review page, only when something is missing, with what it means.
+  if (variant === "footer") {
+    if (data.ready) return null;
+    return (
+      <div className="readiness-footer" role="note" data-testid="traveller-readiness">
+        <Icon name="user" size={13} color="var(--amber)"/>
+        <span>
+          <strong>Traveller details missing for {missing.map((t) => t.name).join(", ")}</strong> ({readyCount} of {data.travellers.length} ready).
+          {" "}You can submit now; the travel desk cannot issue the tickets until {missing.length === 1 ? "this profile is" : "these profiles are"} complete.
+        </span>
+        {mine && <a className="link-button" href="#profile">Complete my profile</a>}
+      </div>
+    );
+  }
   // U5: one compact line by the trip; the per-traveller list opens on request.
   return (
     <details className="readiness readiness--compact" data-testid="traveller-readiness">

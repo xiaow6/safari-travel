@@ -101,7 +101,7 @@ export function WhoIsTravellingPage({ onOpenTrip }: { onOpenTrip: (id: string) =
       </PageHeader>
       <div className="page-scroll"><div className="page-content admin-content">
         <p className="admin-intro">People away in the period, by destination: approved, booked and waiting trips. No amounts and no personal profile details.</p>
-        <form className="inbox-filters" aria-label="Period and filters" onSubmit={(e) => e.preventDefault()}>
+        <form className="inbox-filters travelling-filters" aria-label="Period and filters" onSubmit={(e) => e.preventDefault()}>
           <label><span>From</span><input type="date" className="input" value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })}/></label>
           <label><span>To</span><input type="date" className="input" value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })}/></label>
           <div className="inbox-filter-actions">
@@ -117,7 +117,14 @@ export function WhoIsTravellingPage({ onOpenTrip }: { onOpenTrip: (id: string) =
         </form>
         {error != null && <PageError error={error} onRetry={() => setReload((n) => n + 1)}/>}
         {!data && error == null && <PageLoading label="Loading who is travelling…"/>}
-        {data && groups.length === 0 && <div className="card admin-card admin-muted">No one is travelling {data.from === data.to ? `on ${fmtDay(data.from)}` : `between ${fmtDay(data.from)} and ${fmtDay(data.to)}`}.</div>}
+        {data && groups.length === 0 && (
+          <div className="card admin-card travelling-empty" data-testid="travelling-empty">
+            <span className="admin-muted">No one is travelling {data.from === data.to ? `on ${fmtDay(data.from)}` : `between ${fmtDay(data.from)} and ${fmtDay(data.to)}`}.</span>
+            {today && !(range.from === today && range.to === addDays(today, 30)) && (
+              <button type="button" className="btn btn--secondary" onClick={() => setRange({ from: today, to: addDays(today, 30) })}>Show the next 30 days</button>
+            )}
+          </div>
+        )}
         {data && groups.map(([city, people]) => (
           <section key={city} className="card admin-table travelling-city" aria-label={`In ${city}`} data-testid="travelling-city">
             <div className="admin-table-head"><h2 className="caps-title">{city}</h2><span className="admin-muted">{people.length} {people.length === 1 ? "person" : "people"}</span></div>

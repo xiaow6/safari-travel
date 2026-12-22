@@ -27,7 +27,14 @@ type PriceReview = {
   state: "pending" | "approved" | "declined" | string; approverId: string | null; approverName: string | null; requestedAt: string | null;
   amountZar: number | null; decidedAt: string | null; decidedBy: string | null; decidedByName: string | null; note: string | null;
 };
+/** Round 12 (V1): what identifies the booking with the supplier (server: lib/org/fulfilment.ts legDetails). */
+type Segment = { flightNumber: string | null; from: string | null; to: string | null; date: string | null; departs: string | null; arrives: string | null; arrivalDayOffset?: number };
+type ItemDetails = Segment & {
+  cabin?: string | null; roundTrip?: boolean; segments?: Segment[];
+  checkIn?: string | null; checkOut?: string | null; nights?: number | null; rooms?: number | null; transfers?: number | null; order?: string;
+};
 export type DeskItem = {
+  details?: ItemDetails;
   legKey: string; kind: string; vendor: string; simulatedReference: string | null; supplier: string | null; supplierReference: string | null;
   approvedZar: number | null; paid: { amount: number; currency: string; amountZar: number; paidOn: string; fx?: unknown } | null;
   differenceZar: number | null; differencePercent: number | null; overTolerance: boolean;
@@ -39,12 +46,41 @@ export type Fulfilment = {
   tripId: string; state: "to-issue" | "waiting-on-approver" | "change-pending" | "issued" | "not-open";
   ownerId: string; ownerName: string; travellers: Array<{ id: string; name: string; isOwner: boolean }>;
   origin: string; destination: string; startDate: string; endDate: string; stage: string; status: string;
+  daysToDeparture?: number; departed?: boolean;
   approvedTotalZar: number | null; paidTotalZar: number | null; issuedCount: number; itemCount: number;
   items: DeskItem[]; superseded: Array<{ legKey: string; kind: string; supplierReference: string | null; status: string }>;
   completedAt: string | null; updatedAt: string | null;
 };
-type DeskList = { trips: Fulfilment[]; counts: { toIssue: number; waitingOnApprover: number; changePending: number; issued: number }; tolerance: { percent: number; zar: number } | null };
-type DeskFilter = "" | "to-issue" | "waiting-on-approver" | "issued" | "all";
+type DeskList = { trips: Fulfilment[]; today?: string; counts: { toIssue: number; waitingOnApprover: number; changePending: number; issued: number; departed?: number }; tolerance: { percent: number; zar: number } | null };
+type DeskFilter = "" | "to-issue" | "waiting-on-approver" | "issued" | "departed" | "all";
+
+const dayDiff = (from: string, to: string) => Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86_400_000);
+/** V2: days to departure, from the server's business day (falls back to this computer's date). */
+const daysTo = (t: Fulfilment, today: string) => t.daysToDeparture ?? dayDiff(today, t.startDate);
+function departureText(days: number): string {
+  if (days < 0) return days === -1 ? "Departed yesterday" : "Departed";
+  if (days === 0) return "Departs today";
+  if (days === 1) return "Departs tomorrow";
+  return `Departs in ${days} days`;
+}
+const shortDay = (iso: string | null | undefined) => (iso ? new Date(`${iso.slice(0, 10)}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }) : null);
+const times = (s: Segment) => (s.departs ? `${s.departs}${s.arrives ? `–${s.arrives}${s.arrivalDayOffset ? ` (+${s.arrivalDayOffset})` : ""}` : ""}` : null);
+const segmentText = (s: Segment) => [s.from && s.to ? `${s.from} → ${s.to}` : null, shortDay(s.date), times(s), s.flightNumber].filter(Boolean).join("\u00a0· ");
+/** One line per flight segment, or the hotel's stay, for the desk sheet. */
+export function itemDetailLines(i: Pick<DeskItem, "kind" | "details">): string[] {
+  const d = i.details;
+  if (!d) return [];
+  if (i.kind === "flight") {
+    const segs = d.segments?.length ? d.segments : [d];
+    return segs.map(segmentText).filter(Boolean);
+  }
+  if (i.kind === "hotel") {
+    const stay = d.checkIn && d.checkOut ? fmtDayRange(d.checkIn, d.checkOut) : shortDay(d.checkIn ?? d.date);
+    return [[stay, d.nights ? `${d.nights} night${d.nights === 1 ? "" : "s"}` : null, d.rooms ? `${d.rooms} room${d.rooms === 1 ? "" : "s"}` : null].filter(Boolean).join("\u00a0· ")].filter(Boolean);
+  }
+  return [[shortDay(d.date), d.from && d.to ? `${d.from} → ${d.to}` : null, d.transfers ? `${d.transfers} transfer${d.transfers === 1 ? "" : "s"}` : null].filter(Boolean).join("\u00a0· ")].filter(Boolean);
+}
+const travelOrder = (items: DeskItem[]) => (items.some((i) => i.details?.order) ? [...items].sort((a, b) => (a.details?.order ?? "~").localeCompare(b.details?.order ?? "~")) : items);
 
 const STATE_TEXT: Record<Fulfilment["state"], { label: string; tone: "amber" | "rose" | "savanna" | "brand" | undefined }> = {
   "to-issue": { label: "To issue", tone: "amber" },
@@ -91,8 +127,16 @@ export function TravelDeskPage({ onOpenTrip }: { onOpenTrip: (id: string) => voi
     ["to-issue", "To issue", data?.counts.toIssue ?? null],
     ["waiting-on-approver", "Price decision pending", data?.counts.waitingOnApprover ?? null],
     ["issued", "Issued", data?.counts.issued ?? null],
+    // V2: trips that already left, kept out of the default view and the header count.
+    ...(data?.counts.departed != null ? [["departed", "Departed", data.counts.departed] as [DeskFilter, string, number]] : []),
     ["all", "All", null],
   ];
+  const today = data?.today ?? new Date().toISOString().slice(0, 10);
+  // Soonest departure first, already-left trips last.
+  const rows = data ? [...data.trips].sort((a, b) => {
+    const da = daysTo(a, today); const db = daysTo(b, today);
+    return (da < 0 ? 1 : 0) - (db < 0 ? 1 : 0) || (da < 0 ? db - da : da - db) || a.tripId.localeCompare(b.tripId);
+  }) : [];
 
   return (
     <div className="page">
@@ -123,20 +167,21 @@ export function TravelDeskPage({ onOpenTrip }: { onOpenTrip: (id: string) => voi
               <table className="admin-grid-table desk-table">
                 <thead><tr><th scope="col">Trip</th><th scope="col">Traveller</th><th scope="col">Route</th><th scope="col">Dates</th><th scope="col">Issued</th><th scope="col">State</th></tr></thead>
                 <tbody>
-                  {data.trips.map((t) => {
+                  {rows.map((t) => {
                     const others = t.travellers.filter((p) => !p.isOwner).length;
+                    const days = daysTo(t, today);
                     return (
                       <tr key={t.tripId} className={selected === t.tripId ? "is-selected" : undefined}>
                         <th scope="row"><button type="button" className="link-button mono" aria-label={`Open the desk sheet for ${t.tripId}`} onClick={() => setSelected(t.tripId)}>{t.tripId}</button></th>
                         <td>{t.ownerName}{others > 0 && <small className="admin-muted"> +{others}</small>}</td>
                         <td>{t.origin} → {t.destination}</td>
-                        <td className="tnum">{fmtDayRange(t.startDate, t.endDate)}</td>
+                        <td className="tnum">{fmtDayRange(t.startDate, t.endDate)}<small className={`admin-cell-sub desk-departs${days < 0 ? " is-past" : days <= 2 ? " is-soon" : ""}`} data-testid="desk-departs">{departureText(days)}</small></td>
                         <td className="tnum" data-testid="desk-issued-count">{t.issuedCount} of {t.itemCount}</td>
                         <td><Chip tone={STATE_TEXT[t.state]?.tone} dot>{STATE_TEXT[t.state]?.label ?? t.state}</Chip></td>
                       </tr>
                     );
                   })}
-                  {data.trips.length === 0 && <tr><td colSpan={6} className="admin-muted">{query ? "No trip matches the search." : filter === "issued" ? "Nothing issued yet." : "Nothing to issue. Trips appear here once they are approved and paid."}</td></tr>}
+                  {rows.length === 0 && <tr><td colSpan={6} className="admin-muted">{query ? "No trip matches the search." : filter === "issued" ? "Nothing issued yet." : filter === "departed" ? "No departed trip is waiting to be issued." : "Nothing to issue. Trips appear here once they are approved and paid."}</td></tr>}
                 </tbody>
               </table>
             </section>
@@ -185,13 +230,21 @@ function DeskSheet({ tripId, onClose, onChanged, onOpenTrip }: { tripId: string;
             <Chip tone={STATE_TEXT[f.state]?.tone} dot>{STATE_TEXT[f.state]?.label ?? f.state}</Chip>
             <span>{f.issuedCount} of {f.itemCount} issued</span>
             {f.approvedTotalZar != null && <span>Approved <Rand amount={f.approvedTotalZar}/></span>}
-            {f.paidTotalZar != null && f.paidTotalZar > 0 && <span>Paid so far <Rand amount={f.paidTotalZar}/></span>}
+            {(() => {
+              // V3: what was entered, and how much of it still waits for the approver.
+              const entered = f.items.reduce((sum, i) => sum + (i.paid?.amountZar ?? 0), 0);
+              const waiting = f.items.filter((i) => i.priceReview?.state === "pending").reduce((sum, i) => sum + (i.paid?.amountZar ?? 0), 0);
+              if (!entered) return null;
+              return <span data-testid="desk-entered">Entered so far <Rand amount={entered}/>{waiting > 0 && <> · <span className="is-up"><Rand amount={waiting}/> of it waits for a price decision</span></>}</span>;
+            })()}
+            <span className="admin-muted">{departureText(daysTo(f, new Date().toISOString().slice(0, 10)))}</span>
             <button type="button" className="link-button" onClick={() => onOpenTrip(f.tripId)}>Open the trip</button>
           </div>
+          {/* V1 identity per traveller: wired once org-admin.md "Round 12" publishes the shape. */}
           <p className="admin-muted desk-sheet-names">Travellers: {f.travellers.map((p) => p.name).join(", ")}</p>
           {f.state === "change-pending" && <div className="approval-alert" role="note"><Icon name="clock" size={14} color="var(--amber)"/><span>A change or cancellation is waiting for its decision. Nothing can be recorded until it is decided.</span></div>}
           {done && <div role="status" className="admin-saved" data-testid="desk-result"><Icon name="check" size={14}/><div><strong>{done}</strong></div></div>}
-          {f.items.map((item) => <DeskItemForm key={item.legKey} tripId={f.tripId} item={item} startDate={f.startDate} locked={f.state === "change-pending"} onUpdated={updated}/>)}
+          {travelOrder(f.items).map((item) => <DeskItemForm key={item.legKey} tripId={f.tripId} item={item} startDate={f.startDate} locked={f.state === "change-pending"} onUpdated={updated}/>)}
           {f.superseded.length > 0 && (
             <details className="desk-superseded"><summary>{f.superseded.length} replaced item{f.superseded.length === 1 ? "" : "s"} (not issued)</summary>
               <ul>{f.superseded.map((s) => <li key={s.legKey}>{KIND[s.kind] ?? s.kind}{s.supplierReference ? ` · ${s.supplierReference}` : ""}</li>)}</ul>
@@ -305,6 +358,7 @@ function DeskItemForm({ tripId, item, startDate, locked, onUpdated }: { tripId: 
     <form className={`desk-item${issued ? " is-issued" : ""}`} onSubmit={save} aria-label={itemName(item)} data-testid="desk-item" noValidate>
       <div className="desk-item-head">
         <strong>{itemName(item)}</strong>
+        {itemDetailLines(item).length > 0 && <span className="desk-item-details" data-testid="desk-item-details">{itemDetailLines(item).map((line) => <span key={line}>{line}</span>)}</span>}
         {issued ? <Chip tone="savanna" dot>Issued</Chip> : <Chip tone="amber" dot>Not issued</Chip>}
         {item.approvedZar != null && <span className="admin-muted">Approved <Rand amount={item.approvedZar}/></span>}
         {item.simulatedReference && <span className="admin-muted">Safiri reference <span className="mono">{item.simulatedReference}</span></span>}
