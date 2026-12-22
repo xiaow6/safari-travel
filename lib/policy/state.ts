@@ -5,12 +5,15 @@
  */
 import type { Trip, TripPolicyState } from "../db/schema";
 import { destinationNoticeForTrip } from "./destinations";
-import { submissionNeedsJustification } from "./justification";
+import { holdForJustification, submissionNeedsJustification } from "./justification";
 import { capCheckFor, evaluateTripPolicy } from "./trip";
 
 /** Recompute trip.policy from the cart as it is now. Call inside db.tx. */
 export function refreshTripPolicy(trip: Trip): TripPolicyState | undefined {
   if (trip.pipeline === "expense") return undefined;
+  // A waiting-for-reason hold describes the cart it was made for: when the
+  // cart changes before submission, it is judged again (or lifted).
+  if (trip.submissionHold && (trip.stage ?? "plan") === "plan") holdForJustification(trip);
   const evaluation = evaluateTripPolicy(trip);
   if (!evaluation) {
     delete trip.policy;

@@ -10,7 +10,7 @@
  */
 
 import type { PipelineKind, Receipt, Trip } from "../db/schema";
-import { getDemoNow } from "../server/config";
+import { calendarDayStartMs, calendarNowMs } from "./calendar";
 import { resolveCity } from "../agents/inventory-gen";
 import { vatForReceipt } from "../tax/vat";
 import { evaluateRules } from "../expenses/queue";
@@ -182,11 +182,11 @@ const sampleFlightSchedules: Record<string, Array<{
   ],
 };
 
-/** A fixed demo calendar keeps every presentation on the same business dates. */
+/** Dates count from the business calendar's today: fixed in a demonstration, so every presentation has the same dates; the real day (when the process started) in a pilot. */
 export const SCENARIOS: ScenarioFixture[] = scenarioDefinitions.map((scenario) => {
   const offset = scenario.id === "06" ? -7 : scenario.id === "01" ? 1 : 7;
   const nights: Record<string, number> = { "01": 0, "02": 2, "03": 2, "04": 3, "05": 2, "06": 1 };
-  const date = (days: number) => `${new Date(getDemoNow().getTime() + days * 86_400_000).toISOString().slice(0, 10)}T09:00:00.000Z`;
+  const date = (days: number) => `${new Date(calendarDayStartMs() + days * 86_400_000).toISOString().slice(0, 10)}T09:00:00.000Z`;
   const startDate = date(offset);
   const endDate = date(offset + nights[scenario.id]);
   const outbound = startDate.slice(0, 10);
@@ -283,7 +283,7 @@ export function canonicalJson(value: unknown): string {
  */
 export function sampleExpenseReceipts(trip: Pick<Trip, "startDate" | "endDate" | "destination">): Array<Omit<Receipt, "id" | "tripId">> {
   const parsedStart = Date.parse(trip.startDate);
-  const startMs = Number.isFinite(parsedStart) ? parsedStart : getDemoNow().getTime();
+  const startMs = Number.isFinite(parsedStart) ? parsedStart : calendarNowMs();
   const parsedEnd = Date.parse(trip.endDate);
   const endMs = Number.isFinite(parsedEnd) && parsedEnd >= startMs ? parsedEnd : startMs + 86_400_000;
   const firstDay = new Date(startMs).toISOString().slice(0, 10);
@@ -327,9 +327,9 @@ function expenseSubtitle(startDate: string, endDate: string, destination: string
   const trip: Trip = {
     id: "SAMPLE", orgId: "SAMPLE", pattern: "06", pipeline: "expense", ownerId: "SAMPLE", travellerIds: [], origin: "Johannesburg", destination,
     startDate, endDate, costCentreId: "SAMPLE", status: "completed", totalZar: 0, bookings: [], approvals: [],
-    createdAt: getDemoNow().toISOString(), updatedAt: getDemoNow().toISOString(),
+    createdAt: new Date(calendarNowMs()).toISOString(), updatedAt: new Date(calendarNowMs()).toISOString(),
   };
-  const ctx = { trip, claimReceipts: receipts, sourceBookings: [], submittedAt: getDemoNow() };
+  const ctx = { trip, claimReceipts: receipts, sourceBookings: [], submittedAt: new Date(calendarNowMs()) };
   const defaults = Object.fromEntries(EXPENSE_RULES.map((rule) => [rule.id, { enabled: rule.defaultEnabled, params: structuredClone(rule.defaults) }]));
   const review = receipts.filter((receipt) => evaluateRules(receipt, ctx, defaults).hits.length > 0).length;
   return `Reconcile ${receipts.length} sample receipts · ${review} ${review === 1 ? "needs" : "need"} review`;

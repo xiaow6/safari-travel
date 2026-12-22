@@ -283,7 +283,7 @@ describe("change and cancellation requests (R14)", () => {
   });
 
   it("a different offer for one leg replaces it and refunds the difference; only offers issued to the trip", async () => {
-    const trip = await tx(() => runner.startTrip("Fly me from Johannesburg to Lagos on 2026-09-22, back 2026-09-24 for a client meeting", { initiatorId: "USR-sipho" }));
+    const trip = await tx(() => runner.startTrip("Fly me from Johannesburg to Lagos on 2026-09-22, back 2026-09-24 for a client meeting, staying at the Lagos Continental", { initiatorId: "USR-sipho" }));
     assert.equal((await advance(trip.id, { opKey: "confirm-plan", expectedStage: "plan", justification: "The client office is next to this hotel." })).status, 200);
     const cheaper = tripOf(trip.id).policy!.alternatives!.find((entry) => entry.kind === "hotel")!;
     for (let step = 0; step < 4 && tripOf(trip.id).stage !== "done"; step++) {
@@ -307,7 +307,7 @@ describe("change and cancellation requests (R14)", () => {
     if (tripOf(trip.id).stage === "finance-approve") assert.equal((await advance(trip.id, { opKey: "finance-approve" })).status, 200);
     const after = tripOf(trip.id);
     assert.equal(after.stage, "done");
-    assert.equal(after.bookings[cheaper.legIndex].vendor, "Hilton Garden Inn Lagos");
+    assert.equal(after.bookings[cheaper.legIndex].vendor, "ibis Styles Lagos");
     assert.equal(after.bookings[cheaper.legIndex].status, "confirmed");
     assert.equal(after.totalZar, before.totalZar - cheaper.alternative!.savingZar);
     assert.equal(after.paymentRecord!.chargedZar, before.paymentRecord!.chargedZar - cheaper.alternative!.savingZar);
@@ -450,7 +450,7 @@ describe("approval page data", () => {
   });
 
   it("a searched leg gets the cheapest in-policy offer of the same search; none when that search has none", async () => {
-    const trip = await tx(() => runner.startTrip("Fly me from Johannesburg to Lagos on 2026-09-22, back 2026-09-24 for a client meeting", { initiatorId: "USR-sipho" }));
+    const trip = await tx(() => runner.startTrip("Fly me from Johannesburg to Lagos on 2026-09-22, back 2026-09-24 for a client meeting, staying at the Lagos Continental", { initiatorId: "USR-sipho" }));
     if (tripOf(trip.id).stage === "plan") {
       const r = await advance(trip.id, { opKey: "confirm-plan", expectedStage: "plan", justification: "The client office is next to this hotel." });
       assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -461,9 +461,9 @@ describe("approval page data", () => {
     const hotel = alternatives.find((entry) => entry.kind === "hotel");
     assert.ok(hotel, JSON.stringify(alternatives));
     assert.equal(hotel!.vendor, "Lagos Continental");
-    assert.equal(hotel!.alternative!.vendor, "Hilton Garden Inn Lagos");
-    assert.equal(hotel!.alternative!.amountZar, 5_370);
-    assert.equal(hotel!.alternative!.savingZar, hotel!.amountZar - 5_370);
+    assert.equal(hotel!.alternative!.vendor, "ibis Styles Lagos");
+    assert.equal(hotel!.alternative!.amountZar, 3_860);
+    assert.equal(hotel!.alternative!.savingZar, hotel!.amountZar - 3_860);
     const search = await providers.getInventoryProvider().searchOf!(current.bookings[hotel!.legIndex].offerId!);
     assert.ok(search!.some((found) => found.offer.offerId === hotel!.alternative!.offerId), "from the same search");
     assert.deepEqual(current.policyAtSubmission!.alternatives, alternatives);
@@ -493,7 +493,7 @@ describe("expense narratives", () => {
     store.db.state.receipts.push(receipt, { ...receipt, id: "RCP-manual-2", vendor: "Radisson Red", amountZar: 2_300, vatZar: 300, category: "hotel" });
     assert.equal(await tx(() => runner.refreshExpenseNarrative(claim, claim.ownerId)), true);
     const text = latest(claim);
-    assert.match(text, /2 receipt\(s\) on this claim \(Uber, Radisson Red\)/);
+    assert.match(text, /2 receipts on this claim \(Uber, Radisson Red\)/);
     assert.match(text, /R 2\s530,00 in total with R 330,00 VAT; 2 ready, 0 need review/);
     assert.doesNotMatch(text, /sample/i);
   });

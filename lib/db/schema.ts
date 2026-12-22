@@ -421,6 +421,22 @@ export interface Trip {
     pendingQuestion?: string;
     /** What fields are missing — for UI hinting + debugging. */
     missing?: string[];
+    /** The departure city is the traveller's base city, not one they named. */
+    originFromBase?: boolean;
+    /** The same, in words a person reads ("return date"); show these, never `missing`. */
+    missingLabels?: string[];
+    /** What the intake has actually understood while it is still asking. The
+     *  trip's own start and end dates hold placeholders until the brief is
+     *  complete, so a view shows these instead (absent = not known yet). */
+    understood?: {
+      origin?: string;
+      destination?: string;
+      startDate?: string;
+      endDate?: string;
+      paxCount?: number;
+      /** The departure city is the traveller's base city, not something they said. */
+      originFromBase?: boolean;
+    };
     /** Back-and-forth between user and brief-parser AI before the trip is fully specified. */
     conversation?: Array<{ role: "user" | "assistant"; content: string; at: string }>;
   };

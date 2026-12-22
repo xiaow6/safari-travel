@@ -300,23 +300,23 @@ describe("target price", () => {
   it("a search returns the median of its options, or the hotel cap where one applies", async () => {
     const hotels = await tx(() => tools.callTool("search_hotels", { city: "LOS", checkIn: "2026-09-22", checkOut: "2026-09-24", rooms: 1 }, { actorId: "USR-sipho" }));
     assert.ok(hotels.ok);
-    assert.deepEqual((hotels.result as { targetPrice: unknown }).targetPrice, { referenceZar: 7_786, basis: "median", optionCount: 3 });
+    assert.deepEqual((hotels.result as { targetPrice: unknown }).targetPrice, { referenceZar: 6_578, basis: "median", optionCount: 4 });
     const flights = await tx(() => tools.callTool("search_flights", { from: "JNB", to: "LOS", date: "2026-09-22" }, { actorId: "USR-sipho" }));
     assert.deepEqual((flights.result as { targetPrice: unknown }).targetPrice, { referenceZar: 3_879, basis: "median", optionCount: 3 });
 
     orgOf().hotelCaps = { defaultNightlyCapZar: 3_000, seasons: [], cities: [], updatedAt: new Date().toISOString(), updatedBy: ADMIN };
     const capped = await tx(() => tools.callTool("search_hotels", { city: "LOS", checkIn: "2026-09-22", checkOut: "2026-09-24", rooms: 1, travellerId: "USR-sipho" }, { actorId: "USR-sipho" }));
-    assert.deepEqual((capped.result as { targetPrice: unknown }).targetPrice, { referenceZar: 6_000, basis: "hotel-cap", optionCount: 3 });
+    assert.deepEqual((capped.result as { targetPrice: unknown }).targetPrice, { referenceZar: 6_000, basis: "hotel-cap", optionCount: 4 });
   });
 
   it("each searched leg's target and saving are stored at submission; fixture legs have none", async () => {
-    const trip = await tx(() => runner.startTrip("Fly me from Johannesburg to Lagos on 2026-09-22, back 2026-09-24 for a client meeting", { initiatorId: "USR-sipho" }));
+    const trip = await tx(() => runner.startTrip("Fly me from Johannesburg to Lagos on 2026-09-22, back 2026-09-24 for a client meeting, staying at the Lagos Continental", { initiatorId: "USR-sipho" }));
     assert.equal((await advance(trip.id, { opKey: "confirm-plan", expectedStage: "plan", justification: "The client office is next to this hotel." })).status, 200);
     const submitted = tripOf(trip.id);
     const targets = submitted.policyAtSubmission!.targetPrices!;
     assert.deepEqual(submitted.policy!.targetPrices, targets);
     const hotel = targets.find((t) => t.kind === "hotel")!;
-    assert.deepEqual({ ...hotel }, { legIndex: hotel.legIndex, kind: "hotel", vendor: "Lagos Continental", amountZar: 8_420, referenceZar: 7_786, basis: "median", optionCount: 3, savingZar: -634 });
+    assert.deepEqual({ ...hotel }, { legIndex: hotel.legIndex, kind: "hotel", vendor: "Lagos Continental", amountZar: 8_420, referenceZar: 6_578, basis: "median", optionCount: 4, savingZar: -1_842 });
     assert.equal(targets.filter((t) => t.kind === "flight").length, submitted.bookings.filter((l) => l.kind === "flight").length);
     for (const t of targets) assert.equal(t.savingZar, t.referenceZar! - t.amountZar);
 

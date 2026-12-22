@@ -16,6 +16,7 @@
  */
 import type { HotelCapPolicy } from "../db/schema";
 import { stayCap } from "./hotel-caps";
+import { resolveCity } from "../agents/inventory-gen";
 
 export type PolicyOutcome = "within" | "over" | "approval-required";
 
@@ -74,6 +75,21 @@ export const PREFERRED_BBEE_MAX_LEVEL = 2;
 
 const rank: Record<PolicyOutcome, number> = { within: 0, "approval-required": 1, over: 2 };
 const zar = (n: number) => `R ${Math.round(n).toLocaleString("en-ZA")}`;
+const cityName = (code: string) => resolveCity(code)?.name ?? code;
+const flightLength = (minutes: number) => {
+  const h = Math.floor(minutes / 60);
+  const m = Math.round(minutes % 60);
+  return h ? `${h} h${m ? ` ${m} min` : ""}` : `${m}-minute`;
+};
+
+/** What each rule checks, in words people read (D5): show these, not the rule ids. */
+export const RULE_LABELS: Readonly<Record<PolicyRuleId, { en: string; zh: string }>> = {
+  "R01-budget": { en: "Cost-centre budget", zh: "成本中心预算" },
+  "R02-tier-cap": { en: "Trip limit for the traveller's grade", zh: "员工等级行程上限" },
+  "R03-class": { en: "Cabin class", zh: "舱位等级" },
+  "R04-bee": { en: "Preferred suppliers (B-BBEE)", zh: "优先供应商（B-BBEE）" },
+  "R06-hotel-band": { en: "Hotel rate", zh: "酒店价格" },
+};
 
 export function worstOutcome(outcomes: Iterable<PolicyOutcome>): PolicyOutcome {
   let worst: PolicyOutcome = "within";
@@ -96,7 +112,7 @@ export function evaluateItem(item: PolicyItem, ctx: PolicyContext, itemIndex?: n
     const sector = item.durationMinutes ?? 0;
     results.push(cabinAllowed(cabin, ctx.travellerTier, sector)
       ? { ruleId: "R03-class", outcome: "within", overByZar: null, message: `${cabinName(cabin)} is allowed for Tier ${ctx.travellerTier} on this sector.`, ...at }
-      : { ruleId: "R03-class", outcome: "approval-required", overByZar: null, message: `${cabinName(cabin)} is not allowed for Tier ${ctx.travellerTier} on a ${sector}-minute sector without approval.`, ...at });
+      : { ruleId: "R03-class", outcome: "approval-required", overByZar: null, message: `${cabinName(cabin)} needs approval for Tier ${ctx.travellerTier} on a ${flightLength(sector)} flight.`, ...at });
   }
   if (item.kind === "flight" || item.kind === "hotel") {
     const level = item.bbeeLevel;
@@ -111,10 +127,13 @@ export function evaluateItem(item: PolicyItem, ctx: PolicyContext, itemIndex?: n
     : undefined;
   if (cap) {
     const roomNights = cap.nights.length * cap.rooms;
-    const rates = [...new Set(cap.nights.map((n) => `${zar(n.capZar)} (${n.season})`))].join(", ");
+    const nightly = [...new Set(cap.nights.map((n) => n.capZar))].sort((a, b) => a - b);
+    const rates = nightly.length === 1 ? `${zar(nightly[0])} a night` : `${zar(nightly[0])} to ${zar(nightly.at(-1)!)} a night, by season`;
+    const stay = `${roomNights} ${roomNights === 1 ? "room-night" : "room-nights"}`;
+    const place = cityName(cap.city);
     results.push(item.amountZar > cap.allowedZar
-      ? { ruleId: "R06-hotel-band", outcome: "over", overByZar: item.amountZar - cap.allowedZar, message: `${item.vendor}: ${zar(item.amountZar)} for ${roomNights} room-night(s) is over the ${cap.city} cap of ${zar(cap.allowedZar)} (${rates} per night).`, ...at }
-      : { ruleId: "R06-hotel-band", outcome: "within", overByZar: null, message: `${item.vendor} is within the ${cap.city} cap of ${zar(cap.allowedZar)} for ${roomNights} room-night(s) (${rates} per night).`, ...at });
+      ? { ruleId: "R06-hotel-band", outcome: "over", overByZar: item.amountZar - cap.allowedZar, message: `${item.vendor}: ${zar(item.amountZar)} for ${stay} is over the ${place} hotel limit of ${zar(cap.allowedZar)} (${rates}).`, ...at }
+      : { ruleId: "R06-hotel-band", outcome: "within", overByZar: null, message: `${item.vendor} is within the ${place} hotel limit of ${zar(cap.allowedZar)} for ${stay} (${rates}).`, ...at });
   } else if (item.kind === "hotel") {
     results.push(item.withinHotelBand === false
       ? { ruleId: "R06-hotel-band", outcome: "approval-required", overByZar: null, message: `${item.vendor} is above the hotel band for this traveller.`, ...at }

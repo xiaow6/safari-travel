@@ -27,13 +27,13 @@ import { ApprovalRoutingError, selfServiceCapFor } from "../org/approval-policy"
 import { auditDelegations } from "../org/out-of-office";
 import { assertClaimHasReceipts, assertClaimReviewed, decideReceipt, OPEN_STATES, screenClaim } from "../expenses/queue";
 import { getAuthMode } from "../server/config";
-import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
-import { parseDemoBrief, runDemoStage, syncExpenseTotal } from "./demo";
+import { getRuntimeMode } from "../server/config";
+import { baseCityFor, parseDemoBrief, runDemoStage, syncExpenseTotal, type BriefContext } from "./demo";
 import { sampleExpenseReceipts, scenarioForSeedCart } from "./scenarios";
 import { assertDestinationAllowed, assertSubmissionJustified, cleanJustification, evaluateTripPolicy, holdForJustification, recordJustification, recordPolicyAtSubmission, refreshTripPolicy, submissionNeedsJustification } from "../policy";
 import { RequoteError, requoteExpiredLegs } from "../providers/requote";
 import { recordAlternatives } from "../policy/alternatives";
-import { businessNowIso, businessNowMs } from "./clock";
+import { businessNowIso, businessNowMs, businessToday } from "./clock";
 import { checkProfilesBeforeBooking } from "./readiness";
 import { CHANGE_REQUEST_OPS, ChangeRequestError, decideChangeRequest, openChangeRequest, pendingChangeRequest } from "./changes";
 import { personas, safiriDslPrimer } from "../agents/prompts";
@@ -91,6 +91,8 @@ export interface ParsedBrief {
   endDate?: string;   // ISO
   paxCount?: number;
   purpose?: string;
+  /** The departure city was taken from the requester's base city, not said. */
+  originFromBase?: boolean;
   /** Hard time constraint at destination, e.g. "17:00" — user said "must arrive by 5pm". */
   arriveByLocal?: string;
   /** Hard departure cut-off, e.g. "before 09:00 SAST". */
@@ -118,11 +120,13 @@ export interface BriefTurn {
  */
 export async function parseBriefConversation(
   turns: BriefTurn[],
-  opts: { deterministic?: boolean } = {},
+  opts: { deterministic?: boolean; context?: BriefContext } = {},
 ): Promise<BriefParseResult> {
   const glm = getGLM();
-  if (opts.deterministic || !glm) return parseDemoBrief(turns);
-  const today = new Date().toISOString().slice(0, 10);
+  const local = () => parseDemoBrief(turns, new Date(businessNowMs()), opts.context);
+  if (opts.deterministic || !glm) return local();
+  const today = businessToday();
+  const baseCity = opts.context?.baseCity;
   const system = [
     "You are a travel brief intake assistant. You have ONE job: turn a",
     "free-text travel request into a structured brief, asking ONE",
@@ -150,7 +154,9 @@ export async function parseBriefConversation(
     "}",
     "",
     "When to ask vs proceed:",
-    "- If origin is missing → ASK. Never assume a departure city.",
+    baseCity
+      ? `- If origin is missing → use the traveller's base city, ${baseCity}, and say so in the brief notes.`
+      : "- If origin is missing → ASK. Never assume a departure city.",
     "- If destination is missing → ASK.",
     "- If startDate is missing → ASK.",
     "- If endDate is missing AND user gave an arrival time → ASK (\"5pm arrival\" can NOT be same-day return).",
@@ -181,16 +187,16 @@ export async function parseBriefConversation(
     const resp = await glm.chat(messages, { temperature: 0, max_tokens: 400, timeoutMs: 15_000 });
     raw = (resp.choices?.[0]?.message?.content ?? "").trim();
   } catch {
-    return parseDemoBrief(turns);
+    return local();
   }
 
   const m = raw.match(/\{[\s\S]*\}/);
-  if (!m) return parseDemoBrief(turns);
+  if (!m) return local();
   let json: any;
   try {
     json = JSON.parse(m[0]);
   } catch {
-    return parseDemoBrief(turns);
+    return local();
   }
 
   const toIso = (d?: string) => {
@@ -213,6 +219,10 @@ export async function parseBriefConversation(
     notes: str(b.notes),
   };
 
+  if (!brief.origin && baseCity && baseCity !== brief.destination) {
+    brief.origin = baseCity;
+    brief.originFromBase = true;
+  }
   if (json.status === "needs-clarification" && typeof json.question === "string" && json.question.trim()) {
     return {
       status: "needs-clarification",
@@ -221,8 +231,33 @@ export async function parseBriefConversation(
       brief,
     };
   }
-  if (!brief.origin || !brief.destination || !brief.startDate || !brief.endDate) return parseDemoBrief(turns);
+  if (!brief.origin || !brief.destination || !brief.startDate || !brief.endDate) return local();
   return { status: "complete", brief };
+}
+
+
+const MISSING_LABELS: Record<string, [string, string]> = {
+  destination: ["destination", "目的地"],
+  origin: ["departure city", "出发城市"],
+  startDate: ["departure date", "出发日期"],
+  endDate: ["return date", "返回日期"],
+};
+
+/** What a view may show of a brief that is still being asked about. */
+function clarificationView(result: BriefParseResult, zh: boolean) {
+  const b = result.brief;
+  const missing = result.status === "needs-clarification" ? result.missing : [];
+  return {
+    missingLabels: [...new Set(missing.map((key) => MISSING_LABELS[key]?.[zh ? 1 : 0] ?? (zh ? "其他信息" : "more detail")))],
+    understood: {
+      origin: b.origin,
+      destination: b.destination,
+      startDate: b.startDate,
+      endDate: missing.includes("endDate") ? undefined : b.endDate,
+      paxCount: b.paxCount,
+      originFromBase: b.originFromBase || undefined,
+    },
+  };
 }
 
 /* ============================================================ */
@@ -306,7 +341,7 @@ export async function startTrip(
   const briefNeeded = !hasCompleteSeed && pipeline === "booking";
   const intakePrompt = [prompt, tripSeed.origin && `from ${tripSeed.origin}`, tripSeed.destination && `to ${tripSeed.destination}`, tripSeed.startDate && `depart ${String(tripSeed.startDate).slice(0, 10)}`, tripSeed.endDate && `return ${String(tripSeed.endDate).slice(0, 10)}`].filter(Boolean).join(". ");
   const parseResult: BriefParseResult = briefNeeded
-    ? await parseBriefConversation([{ role: "user", content: intakePrompt }], opts)
+    ? await parseBriefConversation([{ role: "user", content: intakePrompt }], { ...opts, context: { baseCity: baseCityFor(explicitOwnerId ?? initiator.id) } })
     : { status: "complete", brief: {} };
   const brief = parseResult.brief;
   const needsClarification = parseResult.status === "needs-clarification";
@@ -350,6 +385,7 @@ export async function startTrip(
     initialPrompt: prompt,
     brief: {
       purpose: brief.purpose,
+      originFromBase: brief.originFromBase || undefined,
       arriveByLocal: brief.arriveByLocal,
       departByLocal: brief.departByLocal,
       notes: brief.notes,
@@ -375,6 +411,7 @@ export async function startTrip(
     status: needsClarification ? "needs-clarification" : "complete",
     pendingQuestion: parseResult.status === "needs-clarification" ? parseResult.question : undefined,
     missing: parseResult.status === "needs-clarification" ? parseResult.missing : undefined,
+    ...(needsClarification ? clarificationView(parseResult, /[\u3400-\u9fff]/.test(prompt)) : { missingLabels: undefined, understood: undefined }),
     conversation: [
       { role: "user", content: intakePrompt, at: new Date().toISOString() },
       ...(parseResult.status === "needs-clarification" ? [{ role: "assistant" as const, content: parseResult.question, at: new Date().toISOString() }] : []),
@@ -516,7 +553,7 @@ export async function clarifyTrip(
   conversation.push({ role: "user", content: userReply, at: now });
 
   const turns: BriefTurn[] = conversation.map((c) => ({ role: c.role, content: c.content }));
-  const parseResult = await parseBriefConversation(turns, opts);
+  const parseResult = await parseBriefConversation(turns, { ...opts, context: { baseCity: baseCityFor(trip.ownerId) } });
 
   if (parseResult.status === "needs-clarification") {
     conversation.push({
@@ -524,12 +561,19 @@ export async function clarifyTrip(
       content: parseResult.question,
       at: new Date().toISOString(),
     });
+    const partial = parseResult.brief;
+    if (partial.destination) trip.destination = partial.destination;
+    if (partial.origin) trip.origin = partial.origin;
     trip.brief = {
       ...trip.brief,
-      ...parseResult.brief,
+      purpose: partial.purpose ?? trip.brief?.purpose,
+      arriveByLocal: partial.arriveByLocal,
+      departByLocal: partial.departByLocal ?? trip.brief?.departByLocal,
+      notes: partial.notes ?? trip.brief?.notes,
       status: "needs-clarification",
       pendingQuestion: parseResult.question,
       missing: parseResult.missing,
+      ...clarificationView(parseResult, turns.some((t) => t.role === "user" && /[\u3400-\u9fff]/.test(t.content))),
       conversation,
     };
     trip.updatedAt = new Date().toISOString();
@@ -568,12 +612,15 @@ export async function clarifyTrip(
   trip.brief = {
     ...trip.brief,
     purpose: b.purpose ?? trip.brief?.purpose,
+    originFromBase: b.originFromBase || undefined,
     arriveByLocal: b.arriveByLocal ?? trip.brief?.arriveByLocal,
     departByLocal: b.departByLocal ?? trip.brief?.departByLocal,
     notes: b.notes ?? trip.brief?.notes,
     status: "complete",
     pendingQuestion: undefined,
     missing: undefined,
+    missingLabels: undefined,
+    understood: undefined,
     conversation,
   };
   trip.updatedAt = new Date().toISOString();
@@ -1000,7 +1047,9 @@ function sweepExpiredHolds(trip: Trip, opts: { quotes?: boolean } = {}): boolean
  * Hard stops (cascade exits):
  *   approve        — only a human can grant approval
  *   dynamic delta  — onEnterStage:pay rerouted us back to approve
- *   distribute     — user sees the finished trip + clicks "close"
+ *   distribute     → done once the itinerary is delivered, when
+ *                    AUTO_CLOSE_DELIVERED is on and distributeNeedsPerson()
+ *                    names no reason to wait (otherwise "Finish booking")
  *   done/cancelled — terminal
  */
 async function autoCascade(
@@ -1048,6 +1097,28 @@ async function autoCascade(
   }
 }
 
+/**
+ * Close a delivered booking (distribute → done) without the "Finish booking"
+ * click (walkthrough P10). Off until the tests and screens that stop at
+ * distribute are updated with it; see the round-9 hand-over notes.
+ */
+export const AUTO_CLOSE_DELIVERED = false;
+
+/**
+ * Why a delivered booking must wait for a person instead of closing by
+ * itself (null when nothing does): the itinerary was not delivered (the
+ * distribute stage did not produce a valid result), or a change or
+ * cancellation request is open. Profile gaps kept as trip.profileWarning do
+ * not hold it: closing the booking does not fix a profile, and the warning
+ * stays on the trip after it is done.
+ */
+export function distributeNeedsPerson(trip: Trip): "not-delivered" | "change-pending" | null {
+  const output = [...(trip.stageOutputs ?? [])].reverse().find((o) => o.stage === "distribute");
+  if (!output || !output.contractOk) return "not-delivered";
+  if (trip.changeRequests?.some((request) => request.status === "pending")) return "change-pending";
+  return null;
+}
+
 /** How far the live SEARCH cart has drifted from the approved estimate. */
 function cartDriftFromApproved(trip: Trip): number {
   const cartTotal = trip.bookings.reduce((s, b) => s + b.amountZar, 0);
@@ -1085,8 +1156,13 @@ function decideAutoCascade(
       }
       return { advance: true, opKey: "advance-to-distribute" };
 
+    case "distribute":
+      // The itinerary went out: with AUTO_CLOSE_DELIVERED the booking closes
+      // by itself unless a person has something to do first.
+      return AUTO_CLOSE_DELIVERED && !distributeNeedsPerson(trip) ? { advance: true, opKey: "finish" } : { advance: false, opKey: "" };
+
     default:
-      // approve / plan / distribute / expense stages / done / cancelled —
+      // approve / plan / expense stages / done / cancelled —
       // all are hard gates or terminal. No auto-advance.
       return { advance: false, opKey: "" };
   }
