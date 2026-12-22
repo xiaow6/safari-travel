@@ -29,6 +29,14 @@ test("a claim goes from empty to a posted journal by clicks alone", async ({ sig
   // D4: nothing reaches finance until the employee submits the claim.
   await submitClaim(employee, claimId);
 
+  // The claimant's own page after submitting: finance decides, so there is no
+  // business/personal choice for the employee (it was refused with a 403).
+  const mine = pane.getByTestId("claim-with-finance");
+  await expect(mine).toContainText("Submitted to finance");
+  await expect(mine.getByTestId("claimant-flag")).toContainText("Being checked by finance");
+  await expect(pane.getByRole("button", { name: "Business", exact: true })).toHaveCount(0);
+  await expect(mine.getByLabel("Your answer")).toHaveCount(0);
+
   // Finance: the coffee waits for a decision; send it back with a question.
   const finance = await signInAs("finance");
   await finance.getByRole("button", { name: "Expense review", exact: true }).click();
@@ -38,6 +46,11 @@ test("a claim goes from empty to a posted journal by clicks alone", async ({ sig
   await coffee.getByLabel("Note, or question for the employee").fill("Please attach the slip or tell us who you met.");
   await coffee.getByRole("button", { name: "Send Truth Coffee back to the employee" }).click();
   await expect(coffee).toHaveCount(0);
+
+  // Once finance has asked, the claim page shows the question and an answer box.
+  await employee.reload();
+  await expect(mine.getByTestId("claimant-flag")).toContainText("Please attach the slip");
+  await expect(mine.getByLabel("Your answer")).toBeVisible();
 
   // Employee answers from Home.
   await employee.getByRole("button", { name: "Home", exact: true }).click();

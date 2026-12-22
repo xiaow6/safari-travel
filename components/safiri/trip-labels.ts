@@ -19,6 +19,6 @@ export function stepLabel(trip: Trip, { finance = false } = {}): string {
 
 /** The progress bar. A claimant sees three steps; finance keeps its four. */
 export function stepProgress(trip: Trip, { finance = false } = {}): Array<[string, string]> {
-  if (trip.pipeline === "expense" && !finance) return [["match", "Add receipts"], ["resolve", "Answer questions"], ["vat-batch", "Submitted to finance"]];
+  if (trip.pipeline === "expense" && !finance) return [["match", "Add receipts"], ["resolve", "Finance check"], ["vat-batch", "Accepted by finance"]];
   return libTripProgress(trip);
 }

@@ -56,7 +56,7 @@ export const receiptEntry = (page: Page): Locator => page.getByTestId("receipt-e
  */
 export async function submitClaim(owner: Page, claimId: string) {
   await owner.reload();
-  await humanPane(owner).getByRole("button", { name: "Done adding receipts", exact: true }).click();
+  await humanPane(owner).getByRole("button", { name: "Submit claim to finance", exact: true }).click();
   await expect.poll(async () => (await getTrip(owner, claimId)).stage).not.toBe("match");
 }
 

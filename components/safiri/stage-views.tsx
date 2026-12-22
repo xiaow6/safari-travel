@@ -1964,7 +1964,7 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
           <Field label={claimant ? "Need a check" : "Flagged"} value={`${flaggedCount}`}/>
         </div>
       </div>
-      <OperationsFooter trip={trip} operations={claimant ? operations.map((op) => op.key === "review-flags" ? { ...op, label: "Done adding receipts" } : op) : operations} onAdvance={onAdvance} pending={pending}
+      <OperationsFooter trip={trip} operations={claimant ? operations.map((op) => op.key === "review-flags" ? { ...op, label: "Submit claim to finance" } : op) : operations} onAdvance={onAdvance} pending={pending}
         hint={claimant ? "Next you answer any questions about your receipts, then submit the claim to finance." : undefined}/>
     </div>
   );
@@ -1973,6 +1973,63 @@ const ExpenseTableView = ({ trip, operations, onAdvance, pending }: ViewProps) =
 /* ============================================================ */
 /* RESOLVE — Loop over all flagged receipts                      */
 /* ============================================================ */
+
+/** A receipt finance is checking, as its claimant sees it: why, and an answer box once finance has asked. */
+function ClaimantFlag({ receipt: r, onSent }: { receipt: any; onSent: () => void }) {
+  const [text, setText] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const request = r.review?.state === "awaiting-employee" ? r.review?.infoRequest : null;
+  const ask = r.employeeAsk?.primary;
+  const send = async () => {
+    if (!text.trim()) { setMessage("Write your answer for finance."); return; }
+    setBusy(true); setMessage(null);
+    try {
+      const form = new FormData();
+      form.append("data", JSON.stringify({ receiptId: r.id, message: text.trim() }));
+      if (file) form.append("file", file);
+      await apiJson("/api/expenses/respond", file
+        ? { method: "POST", body: form }
+        : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ receiptId: r.id, message: text.trim() }) });
+      setText(""); setFile(null);
+      onSent();
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Your answer could not be sent.");
+    } finally { setBusy(false); }
+  };
+  return (
+    <div data-testid="claimant-flag" style={{padding: 14, marginBottom: 12, background: "var(--surface-2, transparent)", border: `1px solid ${request ? "var(--rose)" : "var(--divider)"}`, borderRadius: 10}}>
+      <div style={{display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap"}}>
+        <Icon name="receipt" size={14}/>
+        <span style={{fontSize: 13, color: "var(--text-strong)", fontWeight: 500}}>{r.vendor}</span>
+        <Chip>{CATEGORY_LABELS[r.category] ?? r.category}</Chip>
+        <Chip tone={request ? "rose" : undefined}>{request ? "Finance asked you a question" : "Being checked by finance"}</Chip>
+        <div style={{flex: 1}}/>
+        <span className="mono tnum" style={{fontSize: 14, color: "var(--text-strong)"}}><Rand amount={r.amountZar}/></span>
+      </div>
+      <div style={{fontSize: 12, color: "var(--text-3)"}}>
+        {fmtDay(r.date) || r.date}{ask ? ` · ${ask.reason}` : ""}
+      </div>
+      {request ? (
+        <div style={{marginTop: 10}}>
+          <div style={{fontSize: 13, color: "var(--text-strong)", marginBottom: 8}}>Finance asks: “{request.message}”</div>
+          <label className="review-label" htmlFor={`claimant-answer-${r.id}`}>Your answer</label>
+          <textarea id={`claimant-answer-${r.id}`} className="input" rows={2} maxLength={2000} value={text} onChange={(e) => { setText(e.target.value); setMessage(null); }} placeholder="Explain the expense, or say what you have attached."/>
+          <div style={{display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginTop: 8}}>
+            <input type="file" accept="application/pdf,image/jpeg,image/png" aria-label={`Attach a document for ${r.vendor}`} onChange={(e) => setFile(e.target.files?.[0] ?? null)}/>
+            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void send()}><Icon name="arrow" size={12}/> Send answer</button>
+          </div>
+          {message && <div className="field-error" role="alert">{message}</div>}
+        </div>
+      ) : (
+        r.review?.infoRequest?.response
+          ? <div style={{fontSize: 12, color: "var(--text-2)", marginTop: 8}}>You answered: “{r.review.infoRequest.response.message}”. Finance is looking at it.</div>
+          : null
+      )}
+    </div>
+  );
+}
 
 const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps) => {
   const { receipts, loading, reload } = useReceiptsForTrip(trip.id);
@@ -1984,7 +2041,7 @@ const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps)
   const flagged = receipts.filter((r) => r.status === "flag" && !resolved[r.id]);
   const allResolved = !loading && flagged.length === 0;
   const { sessionRequired: signedIn, user: me } = useAuth();
-  const claimant = signedIn && me?.role !== "finance" && me?.role !== "admin";
+  const claimant = signedIn && ((me?.role !== "finance" && me?.role !== "admin") || trip.ownerId === me?.id);
 
   const resolveOne = async (receiptId: string, decision: "business" | "personal") => {
     setResolving(receiptId);
@@ -2009,6 +2066,31 @@ const ReceiptResolveView = ({ trip, operations, onAdvance, pending }: ViewProps)
     return (
       <div className="card card-shadow" style={{padding: 20}}>
         <RunDot/> Loading flagged receipts…
+      </div>
+    );
+  }
+
+  // With sign-in only finance decides a flagged receipt. The claimant sees what
+  // finance is checking and answers when finance has asked.
+  if (claimant) {
+    return (
+      <div data-testid="claim-with-finance">
+        <div className="card card-shadow" style={{padding: 20}}>
+          <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 10}}>
+            <Icon name="check" size={16} color="var(--savanna)"/>
+            <div className="section-label">Submitted to finance</div>
+          </div>
+          <p style={{fontSize: 13, color: "var(--text-2)", margin: "0 0 14px"}}>
+            {flagged.length === 0
+              ? "Finance has no questions on this claim."
+              : `Finance is checking ${flagged.length} receipt${flagged.length === 1 ? "" : "s"}. You do not need to do anything unless finance asks you a question; you are told when it is decided.`}
+          </p>
+          {flagged.map((r) => <ClaimantFlag key={r.id} receipt={r} onSent={() => refreshClaim(trip.id, reload)}/>)}
+        </div>
+        <div className="card" style={{padding: "4px 20px 14px", marginTop: 12}}>
+          <ReceiptEntryPanel trip={trip} editing={null} onEdit={() => {}} onChanged={() => refreshClaim(trip.id, reload)} closed={entryClosed} setClosed={setEntryClosed}/>
+        </div>
+        {allResolved && <OperationsFooter trip={trip} operations={operations.filter((op) => op.key === "flag-business").map((op) => ({...op, label: "Finish"}))} onAdvance={onAdvance} pending={pending}/>}
       </div>
     );
   }
