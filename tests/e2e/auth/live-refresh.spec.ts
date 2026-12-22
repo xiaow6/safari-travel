@@ -1,7 +1,7 @@
 import { type Page } from "@playwright/test";
 import { approvalSheet, humanPane, reviewerRow } from "../fixtures";
 import { DURBAN_PROMPT, approvalsRow, expect, fullName, getTrip, people, planTrip, startTile, test, expectBookedAsApprover } from "./auth-fixtures";
-import { addReceipt, emptyClaim } from "./receipt-helpers";
+import { addReceipt, emptyClaim, submitClaim } from "./receipt-helpers";
 
 /**
  * Pages stay current while other people act: open pages follow a decision
@@ -53,9 +53,13 @@ test.describe("live refresh", () => {
     const before = await receiptsCount(finance);
     const employee = await signInAs("employee");
     const manager = await signInAs("manager");
-    await emptyClaim(employee, manager);
-    // No document: the "Missing receipt" rule sends it to finance.
+    const claimId = await emptyClaim(employee, manager);
+    // No document: the "Missing receipt" rule sends it to finance, once submitted (D4).
     await addReceipt(employee, { supplier: "Truth Coffee", amount: "76" });
+    await finance.reload();
+    await expect(receiptsToDecide(finance)).toBeVisible();
+    expect(await receiptsCount(finance), "a draft claim is not counted").toBe(before);
+    await submitClaim(employee, claimId);
     await expect.poll(() => receiptsCount(finance), LIVE).toBe(before + 1);
   });
 

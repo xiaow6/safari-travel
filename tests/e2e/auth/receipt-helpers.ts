@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { type Locator, type Page } from "@playwright/test";
 import { approvalSheet, humanPane } from "../fixtures";
 import { type AccountKey } from "./accounts";
-import { approvalsRow, expect, startTile, tripIdFromUrl, expectBookedAsApprover } from "./auth-fixtures";
+import { approvalsRow, expect, getTrip, startTile, tripIdFromUrl, expectBookedAsApprover } from "./auth-fixtures";
 
 /** A valid 1×1 PNG (real magic bytes and chunks). */
 export const PNG = Buffer.from(
@@ -47,6 +47,18 @@ async function reconcile(owner: Page, bookingId: string): Promise<string> {
 }
 
 export const receiptEntry = (page: Page): Locator => page.getByTestId("receipt-entry");
+
+/**
+ * Round 9 (D4): a claim reaches finance only when its owner submits it, the
+ * step that leaves "Add receipts" (operation review-flags, labelled "Done
+ * adding receipts" for the claimant). Reloads first so receipts entered
+ * through the API are on the page.
+ */
+export async function submitClaim(owner: Page, claimId: string) {
+  await owner.reload();
+  await humanPane(owner).getByRole("button", { name: "Done adding receipts", exact: true }).click();
+  await expect.poll(async () => (await getTrip(owner, claimId)).stage).not.toBe("match");
+}
 
 export interface ReceiptInput {
   supplier: string;

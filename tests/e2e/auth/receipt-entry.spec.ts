@@ -1,6 +1,6 @@
 import { clickOp, humanPane } from "../fixtures";
 import { expect, getTrip, test } from "./auth-fixtures";
-import { PDF, PNG, addReceipt, downloadDocument, emptyClaim, fillReceipt, receiptEntry, soloClaim } from "./receipt-helpers";
+import { PDF, PNG, addReceipt, downloadDocument, emptyClaim, fillReceipt, receiptEntry, soloClaim, submitClaim } from "./receipt-helpers";
 
 /**
  * Receipt entry on an expense claim, through the form only (no API calls to
@@ -86,9 +86,10 @@ test("the form disappears once finance moves the claim past the stages that allo
     supplierVat: "4123456789", invoiceNumber: "BOLT-1", file: { name: "bolt.png", mimeType: "image/png", buffer: PNG },
   });
 
+  // D4: the employee submits; then finance continues it to the VAT summary.
+  await submitClaim(employee, claimId);
   const finance = await signInAs("finance");
   await finance.goto(`/#trip/${claimId}`);
-  await clickOp(finance, "Review flags");
   await clickOp(finance, "Continue to VAT summary");
   expect((await getTrip(finance, claimId)).stage).toBe("vat-batch");
 

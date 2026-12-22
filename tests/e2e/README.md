@@ -52,6 +52,13 @@ trip in it (`auth/known-defects.spec.ts`).
 - Tests that change organisation settings (approval policy, hotel caps,
   expense rules) restore what they found in `finally`.
 - Workers: 1. Both projects share one server each and one data file.
+- Expense claims reach finance only once their owner submits them (round 9,
+  D4): helpers that hand a claim to finance call `submitClaim`
+  (`auth/receipt-helpers.ts`) or `guidedClaim(page, { submit: true })`
+  (`demo-helpers.ts`) first.
+- `auth/first-hour.spec.ts` is the pilot user's first hour by clicks (plain-words
+  request, approval from the queue, My Trips, a KES receipt, finance after
+  submission).
 
 ## Known defects
 
@@ -68,6 +75,8 @@ the test to the spec for its area, as was done for the over-policy reason box
   `lib/providers/index.ts`) is test-only and the e2e servers expose no way to
   move it past the 24 h validity; `auth/requote.spec.ts` covers the
   current-quote state only.
+- Base cities and reference exchange rates have no administrator screen yet:
+  `auth/first-hour.spec.ts` sets them through their API and restores them.
 - Real e-mail delivery, real suppliers, payments and model calls (none exist in
   this build).
 - Visual regressions (no screenshot comparison) and browsers other than Chromium.

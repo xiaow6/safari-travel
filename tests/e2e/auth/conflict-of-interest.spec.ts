@@ -23,6 +23,9 @@ test("a director's own request skips him as department head: his manager decides
     // The row explains the reroute, naming him as the requester, not as the decider.
     await expect(reviewerRow(owner, "Department head")).toContainText(`Rerouted: ${fullName(employee)} requested this trip`);
     await expect(owner.getByRole("button", { name: /^(Approve|Decline)( as .*)?$/ })).toHaveCount(0);
+    // …and the page says why (round 8 pin, fixed in round 9).
+    const why = `Rerouted: ${fullName(employee)} requested this trip, so their manager (${fullName(manager)}) decides instead.`;
+    await expect(owner.getByRole("main")).toContainText(why);
     await owner.getByRole("button", { name: "Approvals", exact: true }).click();
     await expect(owner.getByRole("button", { name: `Review Lagos ${id}` })).toHaveCount(0);
 
@@ -30,5 +33,6 @@ test("a director's own request skips him as department head: his manager decides
     const head = await signInAs("manager");
     await (await approvalsRow(head, "Lagos", id)).click();
     await expect(approvalSheet(head).getByRole("button", { name: "Approve as department head", exact: true })).toBeVisible();
+    await expect(head.getByRole("main")).toContainText(`Rerouted: ${fullName(employee)} requested this trip`);
   });
 });

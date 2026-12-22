@@ -1,6 +1,7 @@
 import { type Page } from "@playwright/test";
 import { approvalSheet, humanPane } from "../fixtures";
 import { approvalsRow, expect, startTile, tripIdFromUrl, expectBookedAsApprover } from "./auth-fixtures";
+import { submitClaim } from "./receipt-helpers";
 
 /**
  * The employee books the guided Cape Town trip (the manager approves in their
@@ -19,6 +20,8 @@ export async function guidedClaimForReview(employee: Page, manager: Page): Promi
   await expect(employee).not.toHaveURL(new RegExp(`#trip/${bookingId}$`));
   const claimId = tripIdFromUrl(employee);
   await enterReceipts(employee, claimId);
+  // D4: finance sees the receipts once the employee submits the claim.
+  await submitClaim(employee, claimId);
   return claimId;
 }
 

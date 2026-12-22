@@ -1,3 +1,4 @@
+import { type Page } from "@playwright/test";
 import { approvalSheet, humanPane, reviewerRow, watchConsole } from "../fixtures";
 import { DURBAN_PROMPT, approvalsRow, expect, getTrip, planTrip, resourceStatus, signIn, startTile, test } from "./auth-fixtures";
 import { PNG, addReceipt, emptyClaim, receiptEntry, soloClaim } from "./receipt-helpers";
@@ -170,6 +171,21 @@ test.describe("round 7 defects", () => {
   });
 });
 
+const LAGOS_PROMPT = "Fly me from Johannesburg to Lagos on 2026-10-06, returning 2026-10-07, for a client meeting.";
+
+/** Replace the restricted destinations for the length of `body`; restored in finally. */
+async function withDestinations(admin: Page, destinations: Array<{ code: string; level: string; note: string }>, body: () => Promise<void>) {
+  const before = await (await admin.request.get("/api/admin/destinations")).json() as { destinations: Array<{ code: string; level: string; note: string; advisory?: string | null }> };
+  try {
+    expect((await admin.request.put("/api/admin/destinations", { data: { destinations } })).status()).toBe(200);
+    await body();
+  } finally {
+    await admin.request.put("/api/admin/destinations", {
+      data: { destinations: before.destinations.map(({ code, level, note, advisory }) => ({ code, level, note, ...(advisory ? { advisory } : {}) })) },
+    });
+  }
+}
+
 /*
  * Defects found in round 8 (destinations, conflict of interest, first run).
  * Each test states the correct behaviour and is expected to fail today.
@@ -200,70 +216,41 @@ test.describe("round 8 defects", () => {
     const id = await startTile(page, "Start guided demo");
     const trip = await getTrip(page, id);
     expect(trip.travellerIds).toHaveLength(1);
-    await expect(page.getByRole("main")).toContainText(/\b1 person\b/);
     await expect(page.getByRole("main")).not.toContainText("R 29 860", { timeout: 2_000 });
   });
 
-  test("a rerouted decision says why it went to someone else", async ({ signInAs }) => {
-    // Low (missing explanation). Repro: make Sipho head of Risk & Compliance,
-    // let him start the two-step request: the department decision goes to his
-    // manager (conflict of interest, audited as approval:route:conflict-rerouted),
-    // but neither his page nor the manager's sheet says why it is not the
-    // department head's. Likely: components/safiri/stage-views.tsx (approval
-    // route ignores approvalWorkflow.steps[].conflict).
+  test("a manager whose own request cannot be routed is told the real reason", async ({ signInAs, allowResourceError }) => {
+    // Low (misleading message). Repro (round 9: typed, the tiles are hidden
+    // from managers): an administrator sets Nigeria to "Extra approval"; Lerato
+    // (department head, and her manager Mandla is the CFO step) types a Lagos
+    // trip. The server refuses it (409 approval_routing_unresolved: "the
+    // department head … is its owner, and neither their manager nor the
+    // finance approver can decide instead"), but the Hub says "no approver is
+    // set up for it", sending her to an administrator about settings that are
+    // complete. Likely: components/safiri/demo-context.tsx (one sentence for
+    // every approval_routing_unresolved, ignoring the server's reason).
     test.fail();
-    const admin = await signInAs("admin");
-    await withSiphoAsDepartmentHead(admin, async () => {
-      const owner = await signInAs("employee");
-      const id = await startTile(owner, "Start two-step approval");
-      await expect(reviewerRow(owner, "Department head")).toBeVisible();
-      await expect(owner.getByRole("main").getByText(/conflict of interest|own request|instead of/i).first()).toBeVisible({ timeout: 3_000 });
-      const head = await signInAs("manager");
-      await (await approvalsRow(head, "Lagos", id)).click();
-      await expect(approvalSheet(head).getByText(/conflict of interest|instead of/i).first()).toBeVisible({ timeout: 3_000 });
+    allowResourceError(/^\/api\/trips\/start$/, 409);
+    await withDestinations(await signInAs("admin"), [{ code: "NG", level: "extra-approval", note: "Security review for Nigeria." }], async () => {
+      const manager = await signInAs("manager");
+      await manager.getByRole("button", { name: "AI Hub", exact: true }).click();
+      await manager.getByRole("textbox", { name: "Describe your business trip" }).fill(LAGOS_PROMPT);
+      await manager.getByRole("button", { name: "Plan my trip" }).click();
+      const alert = manager.getByRole("alert").filter({ hasText: /\S/ }).first();
+      await expect(alert).toBeVisible();
+      await expect(alert).not.toContainText("no approver is set up", { timeout: 2_000 });
     });
   });
 
-  test("a manager whose own request cannot be routed is told the real reason", async ({ signInAs, allowResourceError }) => {
-    // Low (misleading message). Repro: Lerato (department head and the
-    // organisation's no-manager approver) starts the two-step request. The
-    // server refuses: she is the department head and her manager is already
-    // the CFO step. The Hub says "no approver is set up for it", which sends
-    // her to an administrator to fix settings that are complete. Likely:
-    // components/safiri/hub.tsx (one sentence for every
-    // approval_routing_unresolved) and lib/pipeline/approval.ts.
-    test.fail();
-    allowResourceError(/^\/api\/trips\/start$/, 409);
-    const manager = await signInAs("manager");
-    await manager.getByRole("button", { name: "AI Hub", exact: true }).click();
-    // Since round 9 (D3) the scenario tiles are not shown to a manager in required
-    // sign-in mode, so this repro stops here, quickly, until it is rewritten.
-    await manager.getByRole("button", { name: "Start two-step approval" }).click({ timeout: 3_000 });
-    const alert = manager.getByRole("alert").filter({ hasText: "can't be sent for approval" });
-    await expect(alert).toBeVisible();
-    await expect(alert).not.toContainText("no approver is set up", { timeout: 2_000 });
-  });
-
   test("a request to an extra-approval destination shows the two-step route while it is planned", async ({ signInAs }) => {
-    // Low (contradictory). Repro: an administrator sets Nigeria to "Extra
-    // approval"; Sipho plans a Lagos trip: the notice says it goes to a two-step
-    // approval, but the trip header still reads "Workflow Manager approval" and
-    // the progress shows "2. Manager". Likely: components/safiri/live-trip-stage.tsx
-    // (workflow label from the draft route, not the destination rule).
-    test.fail();
-    const admin = await signInAs("admin");
-    const before = await (await admin.request.get("/api/admin/destinations")).json() as { destinations: Array<{ code: string; level: string; note: string; advisory?: string | null }> };
-    try {
-      await admin.request.put("/api/admin/destinations", { data: { destinations: [{ code: "NG", level: "extra-approval", note: "Security review for Nigeria." }] } });
+    // Round 8 pin, fixed in round 9: the planned trip's progress no longer
+    // shows the single "Manager" step when the destination needs two approvals.
+    await withDestinations(await signInAs("admin"), [{ code: "NG", level: "extra-approval", note: "Security review for Nigeria." }], async () => {
       const owner = await signInAs("employee");
-      await planTrip(owner, "Fly me from Johannesburg to Lagos on 2026-10-06, returning 2026-10-07, for a client meeting.");
-      await expect(owner.getByTestId("destination-notice")).toContainText("two-step approval");
+      await planTrip(owner, LAGOS_PROMPT);
+      await expect(owner.getByTestId("destination-notice")).toContainText("needs two approvals");
       await expect(owner.getByRole("navigation", { name: "Trip progress" })).not.toContainText("Manager", { timeout: 3_000 });
-    } finally {
-      await admin.request.put("/api/admin/destinations", {
-        data: { destinations: before.destinations.map(({ code, level, note, advisory }) => ({ code, level, note, ...(advisory ? { advisory } : {}) })) },
-      });
-    }
+    });
   });
 
   test("the report's default period with sign-in is twelve months", async ({ signInAs }) => {
@@ -275,9 +262,65 @@ test.describe("round 8 defects", () => {
     test.fail();
     const finance = await signInAs("finance");
     await finance.getByRole("button", { name: "Reports", exact: true }).click();
+    await expect(finance.getByLabel("First month")).toHaveValue(/^\d{4}-\d{2}$/);
+    await expect(finance.getByLabel("Last month")).toHaveValue(/^\d{4}-\d{2}$/);
     const from = await finance.getByLabel("First month").inputValue();
     const to = await finance.getByLabel("Last month").inputValue();
     const months = (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5)) - Number(from.slice(5)) + 1;
     expect(`${from}..${to}: ${months} months`).toBe(`${from}..${to}: 12 months`);
+  });
+});
+
+/*
+ * Defects found in round 9 (the first-hour spec, first-hour.spec.ts).
+ */
+test.describe("round 9 defects", () => {
+  test("a foreign-currency receipt's rand amount is prefilled from the reference rate", async ({ signInAs }) => {
+    // Medium (missing feature the server supports). Repro: an administrator
+    // enters a KES reference rate for today (PATCH /api/admin/fx-rates); the
+    // employee adds a receipt of KES 2 450 and picks KES: "Rand amount charged
+    // (R)" stays empty and saving demands it, although GET /api/expenses/fx-rate
+    // answers the amount (and the server would convert a receipt sent without
+    // one). Likely: components/safiri/receipt-entry.tsx (never calls
+    // /api/expenses/fx-rate; validate() requires amountZar for foreign receipts).
+    test.fail();
+    const admin = await signInAs("admin");
+    const rates = await (await admin.request.get("/api/admin/fx-rates")).json() as { updatedAt: string | null; rates: Array<{ currency: string; date: string }> };
+    const added = !rates.rates.some((rate) => rate.currency === "KES" && rate.date === "2026-09-15");
+    expect((await admin.request.patch("/api/admin/fx-rates", { data: { updatedAt: rates.updatedAt, set: [{ currency: "KES", date: "2026-09-15", zarPerUnit: 0.1368 }] } })).status()).toBe(200);
+    try {
+      const employee = await signInAs("employee");
+      await emptyClaim(employee, await signInAs("manager"));
+      const entry = receiptEntry(employee);
+      await entry.getByRole("button", { name: "Add a receipt" }).click();
+      const form = entry.getByRole("form", { name: "New receipt" });
+      await form.getByLabel("Receipt date").fill("2026-09-15");
+      await form.getByLabel("Amount on the receipt").fill("2450");
+      await form.getByLabel("Currency").selectOption("KES");
+      await expect(form.getByLabel("Rand amount charged (R)")).toHaveValue(/^335(\.16)?$/, { timeout: 3_000 });
+    } finally {
+      if (added) {
+        const now = await (await admin.request.get("/api/admin/fx-rates")).json() as { updatedAt: string | null };
+        await admin.request.patch("/api/admin/fx-rates", { data: { updatedAt: now.updatedAt, remove: [{ currency: "KES", date: "2026-09-15" }] } });
+      }
+    }
+  });
+
+  test("the approver of a booked trip is not offered the traveller's 'Mark as complete'", async ({ signInAs, allowResourceError }) => {
+    // Low (a button that only fails). Repro: Lerato approves Sipho's in-policy
+    // Durban request; under "Sipho van Rooyen's trip is booked." her page offers
+    // "Mark as complete … so you can claim expenses", an owner's step the server
+    // refuses her (advanceDenied → canOperateTrip, 403). Likely:
+    // components/safiri/trip-itinerary.tsx:51 (shows `finish` to any viewer).
+    test.fail();
+    allowResourceError(/^\/api\/trips\/TRIP-\d+\/advance$/, 403);
+    const employee = await signInAs("employee");
+    const id = await planTrip(employee, DURBAN_PROMPT);
+    await expect.poll(async () => (await getTrip(employee, id)).stage, { timeout: 30_000 }).toBe("approve");
+    const manager = await signInAs("manager");
+    await (await approvalsRow(manager, "Durban", id)).click();
+    await approvalSheet(manager).getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(manager.getByTestId("decision-done")).toContainText("Request approved", { timeout: 30_000 });
+    await expect(manager.getByRole("button", { name: "Mark as complete" })).toHaveCount(0, { timeout: 3_000 });
   });
 });
