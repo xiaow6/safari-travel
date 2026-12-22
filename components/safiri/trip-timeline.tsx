@@ -121,8 +121,9 @@ export function timelineItems(trip: Trip): Item[] {
         icon: "hotel",
         kind: "Stay",
         title: leg.vendor,
-        when: "Check-in",
-        arrival: checkOut ? { text: `Check-out ${shortDay(checkOut)}` } : undefined,
+        // U13: both ends carry their date ("Check-in Tue 3 Nov · Check-out Thu 5 Nov").
+        when: checkIn ? `Check-in ${shortDay(checkIn)}` : "Check-in date not set",
+        arrival: checkOut ? { text: `· Check-out ${shortDay(checkOut)}` } : undefined,
         details: [
           str(metadata.area), nights ? `${nights} night${nights === 1 ? "" : "s"}` : undefined,
           rooms ? `${rooms} room${rooms === 1 ? "" : "s"}` : undefined,

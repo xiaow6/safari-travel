@@ -94,10 +94,23 @@ export async function planTrip(page: Page, prompt: string): Promise<string> {
   return tripIdFromUrl(page);
 }
 
-/** Start one of the Hub's demo tiles; with sign-in, the session user owns it. */
+const TILE_SCENARIO = { "Start guided demo": "03", "Start self-service demo": "01", "Start two-step approval": "02" } as const;
+
+/**
+ * Start one of the Hub's demo scenarios; with sign-in, the session user owns it.
+ * Since round 9 (D3) a signed-in workspace shows these tiles to administrators
+ * only, under "Examples", so the helper starts the same fixture through the
+ * request the tile sends (POST /api/trips/start with the scenario's prompt,
+ * pipeline and seed) and opens the trip page.
+ */
 export async function startTile(page: Page, action: "Start guided demo" | "Start self-service demo" | "Start two-step approval"): Promise<string> {
-  await page.getByRole("button", { name: "AI Hub", exact: true }).click();
-  await page.getByRole("button", { name: action }).click();
+  const scenarios = (await (await page.request.get("/api/scenarios")).json()) as { scenarios: Array<{ id: string; seedPrompt: string; pipeline: string; seedTrip?: unknown }> };
+  const scenario = scenarios.scenarios.find((item) => item.id === TILE_SCENARIO[action]);
+  expect(scenario, `scenario for ${action}`).toBeTruthy();
+  const response = await page.request.post("/api/trips/start", { data: { prompt: scenario!.seedPrompt, pipeline: scenario!.pipeline, tripSeed: scenario!.seedTrip } });
+  expect(response.ok(), `start ${action}: ${response.status()}`).toBe(true);
+  const { trip } = (await response.json()) as { trip: { id: string } };
+  await page.goto(`/#trip/${trip.id}`);
   await expect(page).toHaveURL(/#trip\/TRIP-\d+/);
   await expect(page.getByRole("navigation", { name: "Trip progress" })).toBeVisible();
   return tripIdFromUrl(page);
@@ -147,3 +160,14 @@ export const test = base.extend<{
 });
 
 export { expect };
+
+/**
+ * After an approver's final decision on someone else's request (round 9, U10):
+ * a confirmation of what happened, then the booked trip below it, written for
+ * a reader who is not its traveller ("<Name>'s trip is booked.").
+ */
+export async function expectBookedAsApprover(page: Page) {
+  await expect(page.getByTestId("decision-done")).toContainText("Request approved", { timeout: 30_000 });
+  await expect(page.getByTestId("trip-itinerary").getByRole("heading", { level: 2 })).toHaveText(/^\S.*'s trip is booked\.$/, { timeout: 30_000 });
+  await expect(page.getByText("Your trip is ready.")).toHaveCount(0);
+}

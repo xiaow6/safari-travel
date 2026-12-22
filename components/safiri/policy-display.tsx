@@ -56,7 +56,14 @@ const outcomeChip = (r: PolicyRuleResult) =>
  * Per-rule lines. `onlyExceptions` hides rules that are within policy (used
  * on option cards, where space is short).
  */
-export function PolicyResults({ results, onlyExceptions = false, label }: { results: PolicyRuleResult[]; onlyExceptions?: boolean; label?: string }) {
+/** "Flight · FlySafair" for a cart leg, used to say which item a rule is about (U11). */
+export function legName(leg: { kind?: string; vendor?: string; metadata?: Record<string, unknown> } | undefined): string | null {
+  if (!leg) return null;
+  const kind = leg.kind === "flight" ? "Flight" : leg.kind === "hotel" ? "Hotel" : leg.kind === "car" ? "Car" : "Item";
+  return `${kind} · ${leg.vendor ?? ""}`.trim();
+}
+
+export function PolicyResults({ results, onlyExceptions = false, label, items }: { results: PolicyRuleResult[]; onlyExceptions?: boolean; label?: string; items?: Array<string | null> }) {
   const shown = onlyExceptions ? results.filter((r) => r.outcome !== "within") : results;
   if (!shown.length) return null;
   // Exceptions first, then the rules that passed.
@@ -67,7 +74,7 @@ export function PolicyResults({ results, onlyExceptions = false, label }: { resu
       {sorted.map((r, i) => (
         <li key={`${r.ruleId}-${r.itemIndex ?? ""}-${i}`} className={`policy-result is-${r.outcome}`}>
           <span className="policy-result-chip">{outcomeChip(r)}</span>
-          <span className="policy-result-name">{ruleName(r.ruleId)}</span>
+          <span className="policy-result-name">{ruleName(r.ruleId)}{r.itemIndex != null && items?.[r.itemIndex] ? <small className="policy-result-item">{items[r.itemIndex]}</small> : null}</span>
           <span className="policy-result-message">{r.message}</span>
         </li>
       ))}

@@ -93,7 +93,7 @@ test("the form disappears once finance moves the claim past the stages that allo
   expect((await getTrip(finance, claimId)).stage).toBe("vat-batch");
 
   await employee.reload();
-  await expect(employee.getByRole("navigation", { name: "Trip progress" }).locator('[aria-current="step"]')).toContainText("VAT summary");
+  await expect(employee.getByRole("navigation", { name: "Trip progress" }).locator('[aria-current="step"]')).toContainText("Submitted to finance");
   await expect(employee.getByRole("button", { name: "Add a receipt" })).toHaveCount(0);
   await expect(employee.getByRole("button", { name: "Change Bolt · hotel → airport" })).toHaveCount(0);
   await expect(employee.getByRole("button", { name: "Remove Bolt · hotel → airport" })).toHaveCount(0);

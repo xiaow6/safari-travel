@@ -31,7 +31,51 @@ export type ScenarioStart = { id: string; allowed: true } | { id: string; allowe
 /** Traveller profile status from /me. */
 export type ProfileStatus = { complete: boolean; missing: string[]; consentCurrent?: boolean };
 
-export type MeExtras = { actsFor: ActsFor[]; scenarios: ScenarioStart[] | null; profile: ProfileStatus | null };
+/** The signed-in person's organisation (display name, optional short name). */
+export type OrgIdentity = { name: string; shortName: string | null };
+
+export type MeExtras = { actsFor: ActsFor[]; scenarios: ScenarioStart[] | null; profile: ProfileStatus | null; organization: OrgIdentity | null };
+
+/**
+ * The organisation from /me, wherever the server puts it (organization /
+ * organisation / org at the top or on the user; a bare name string or
+ * organizationName). Nothing known → null: the UI then shows no name rather
+ * than another tenant's.
+ */
+export function orgIdentityOf(body: unknown): OrgIdentity | null {
+  if (!body || typeof body !== "object") return null;
+  const b = body as Record<string, unknown>;
+  const user = (b.user && typeof b.user === "object" ? b.user : {}) as Record<string, unknown>;
+  for (const source of [b, user]) {
+    for (const key of ["organization", "organisation", "org"]) {
+      const value = source[key];
+      if (typeof value === "string" && value.trim()) return { name: value.trim(), shortName: null };
+      if (value && typeof value === "object") {
+        const o = value as Record<string, unknown>;
+        const name = [o.displayName, o.name].find((v) => typeof v === "string" && v.trim()) as string | undefined;
+        const short = [o.displayShortName, o.shortName, o.short].find((v) => typeof v === "string" && v.trim()) as string | undefined;
+        if (name) return { name: name.trim(), shortName: short?.trim() ?? null };
+      }
+    }
+    for (const key of ["organizationName", "organisationName", "orgName"]) {
+      const value = source[key];
+      if (typeof value === "string" && value.trim()) {
+        const short = [source.organizationShortName, source.orgShortName].find((v) => typeof v === "string" && (v as string).trim()) as string | undefined;
+        return { name: value.trim(), shortName: short?.trim() ?? null };
+      }
+    }
+  }
+  return null;
+}
+
+/** Initials for the workspace mark: first letters of the first two words, ignoring a bracketed note such as "(SAMPLE DATA)". */
+export function orgInitials(name: string): string {
+  const words = name.replace(/\([^)]*\)/g, " ").split(/[\s-]+/).filter((w) => /[A-Za-z0-9]/.test(w));
+  return words.slice(0, 2).map((w) => w.replace(/[^A-Za-z0-9]/g, "").charAt(0).toUpperCase()).join("") || "?";
+}
+
+/** The name to use in running text: the short name when there is one. */
+export const orgShort = (org: OrgIdentity | null) => (org ? org.shortName ?? org.name.replace(/\s*\([^)]*\)\s*/g, " ").trim() : null);
 
 interface AuthState {
   authMode: AuthMode;
@@ -50,7 +94,7 @@ interface AuthState {
 const AuthContext = createContext<AuthState>({
   authMode: "demo",
   user: null,
-  me: { actsFor: [], scenarios: null, profile: null },
+  me: { actsFor: [], scenarios: null, profile: null, organization: null },
   refreshMe: async () => {},
   sessionRequired: false,
   isCurrentUser: () => true,
@@ -106,6 +150,7 @@ const extrasOf = (body: MeBody): MeExtras => ({
   actsFor: Array.isArray(body.actsFor) ? body.actsFor : [],
   scenarios: Array.isArray(body.scenarios) ? body.scenarios : null,
   profile: body.profile && typeof body.profile === "object" ? body.profile : null,
+  organization: orgIdentityOf(body),
 });
 
 export function AuthProvider({ children }: { children: ReactNode }) {

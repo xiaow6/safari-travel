@@ -17,6 +17,7 @@ import { apiJson } from "./demo-context";
 import { useAuth } from "./auth-context";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
 import { SimulatedBadge } from "./simulated";
+import { fmtWaiting } from "./format";
 
 type Severity = "high" | "medium" | "low";
 type Suggested = "approve" | "reject" | "request-info";
@@ -56,7 +57,7 @@ const stakeOf = (item: QueueItem) => item.amountAtStakeZar ?? item.amountZar;
 const sortItems = (items: QueueItem[], order: Order) => order === "stake"
   ? [...items].sort((a, b) => stakeOf(b) - stakeOf(a))
   : order === "age" ? [...items].sort((a, b) => (b.ageWorkingHours ?? -1) - (a.ageWorkingHours ?? -1)) : items;
-const hoursText = (h: number) => h < 1 ? "under an hour" : `${Math.round(h * 10) / 10} working hour${h === 1 ? "" : "s"}`;
+const hoursText = (h: number) => fmtWaiting(h);
 const primaryHit = (item: QueueItem) => [...item.hits].sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])[0];
 
 export const ExpenseReviewPage = ({ onOpenTrip }: { onOpenTrip: (id: string) => void }) => {

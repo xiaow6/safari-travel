@@ -15,6 +15,7 @@ import { Avatar, Chip, Icon, Rand } from "./atoms";
 import { useLiveTick } from "./live-refresh";
 import { apiJson } from "./demo-context";
 import { currentReviewer, stageLabel, workflowLabel } from "@/lib/travel/workflow-display";
+import { fmtDayRange, fmtWaiting } from "./format";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
 import { useAuth } from "./auth-context";
 
@@ -35,9 +36,12 @@ type Inbox = { items: InboxItem[]; counts: { total: number; overdue: number }; s
 type Filters = { overdue: "" | "true" | "false"; min: string; max: string; traveller: string; routeType: "" | "single" | "dual" | "self" };
 const NO_FILTERS: Filters = { overdue: "", min: "", max: "", traveller: "", routeType: "" };
 
-const hoursText = (h: number) => (h < 1 ? "under an hour" : `${Math.round(h)} working hour${Math.round(h) === 1 ? "" : "s"}`);
+const hoursText = (h: number) => fmtWaiting(h);
 const dueText = (iso: string) => new Date(iso).toLocaleString("en-ZA", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Johannesburg" });
-const ROUTE_TEXT: Record<string, string> = { single: "One manager", dual: "Two-step", self: "Self-service" };
+// The same words as the trip page's workflow label (workflowLabel), on every row and in the filter.
+const ROUTE_TEXT: Record<string, string> = { single: "Manager approval", dual: "Two-step approval", self: "Self-service travel" };
+/** Outside policy (a reason was given, or the cart is not within policy). */
+const policyException = (trip?: Trip) => Boolean(trip && (trip.policyJustification || (trip.policy && trip.policy.outcome !== "within")));
 
 function amountProblem(f: Filters): string | null {
   const bad = (v: string) => v.trim() !== "" && (!Number.isFinite(Number(v)) || Number(v) < 0);
@@ -104,6 +108,12 @@ export const LiveApprovalsQueue = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id
   const mineCount = (inbox?.items ?? []).filter((i) => !sessionRequired || isCurrentUser(i.approverId)).length;
 
   const apply = () => { if (!problem) setFilters(draft); };
+  // Filters apply as they change; typed amounts after a short pause, and only when they make sense.
+  useEffect(() => {
+    if (problem || JSON.stringify(draft) === JSON.stringify(filters)) return;
+    const timer = window.setTimeout(() => setFilters(draft), draft.min !== filters.min || draft.max !== filters.max ? 500 : 0);
+    return () => window.clearTimeout(timer);
+  }, [draft, filters, problem]);
   const clear = () => { setDraft(NO_FILTERS); setFilters(NO_FILTERS); };
 
   return (
@@ -135,14 +145,13 @@ export const LiveApprovalsQueue = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id
               </label>
               <label><span>Route</span>
                 <select className="input" value={draft.routeType} onChange={(e) => setDraft({ ...draft, routeType: e.target.value as Filters["routeType"] })}>
-                  <option value="">Any</option><option value="single">One manager</option><option value="dual">Two-step</option><option value="self">Self-service</option>
+                  <option value="">Any</option><option value="single">{ROUTE_TEXT.single}</option><option value="dual">{ROUTE_TEXT.dual}</option><option value="self">{ROUTE_TEXT.self}</option>
                 </select>
               </label>
               {isAdmin && (
                 <label className="inbox-scope"><input type="checkbox" checked={orgScope} onChange={(e) => setOrgScope(e.target.checked)}/> <span>Whole organisation</span></label>
               )}
               <div className="inbox-filter-actions">
-                <button type="submit" className="btn btn--secondary" disabled={Boolean(problem)}>Apply filters</button>
                 {(filtered || JSON.stringify(draft) !== JSON.stringify(NO_FILTERS)) && <button type="button" className="btn btn--ghost" onClick={clear}>Clear</button>}
               </div>
               {problem && <div className="admin-field-error inbox-filter-problem" role="alert">{problem}</div>}
@@ -183,10 +192,12 @@ export const LiveApprovalsQueue = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id
                       <div className="list-row-main">
                         <div className="list-row-eyebrow">
                           <span className="mono">{item.tripId}</span>
-                          <Chip tone="brand">{trip ? workflowLabel(trip) : ROUTE_TEXT[item.routeType] ?? item.routeType}</Chip>
+                          <Chip tone="brand">{ROUTE_TEXT[item.routeType] ?? (trip ? workflowLabel(trip) : item.routeType)}</Chip>
+                          {policyException(trip) && <Chip tone="amber" dot>Outside policy</Chip>}
                           {item.overdue && <Chip tone="rose" dot>Overdue</Chip>}
                         </div>
                         <div className="list-row-title">{item.origin ? `${item.origin} → ` : ""}{item.destination || "—"}</div>
+                        {trip && fmtDayRange(trip.startDate, trip.endDate) && <div className="list-row-dates">{fmtDayRange(trip.startDate, trip.endDate)}</div>}
                         {trip?.initialPrompt && <div className="list-row-sub list-row-clamp">{trip.initialPrompt}</div>}
                         <div className={`inbox-due${item.overdue ? " is-overdue" : ""}`} data-testid="inbox-due">
                           {item.dueAt
@@ -197,7 +208,7 @@ export const LiveApprovalsQueue = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id
                       </div>
                       <div className="list-row-meta">
                         <div className="list-row-person">
-                          <Avatar name={item.approverName} size={28}/>
+                          {!(sessionRequired && mine) && <Avatar name={item.approverName} size={28}/>}
                           <div>
                             <div className="list-row-person-name">{sessionRequired ? (mine ? "Your decision" : `Waiting on ${item.approverName}`) : item.approverName}</div>
                             <div className="list-row-sub">{item.roleLabel} · {item.travellerIds.length} traveller{item.travellerIds.length === 1 ? "" : "s"}</div>
@@ -225,13 +236,14 @@ export const LiveApprovalsQueue = ({ onOpenTrip, onNavigate }: { onOpenTrip: (id
                     <button key={trip.id} type="button" className="list-row"
                       aria-label={`${sessionRequired && !mine ? "Open" : "Review"} ${trip.destination || "trip"} ${trip.id}`} onClick={() => onOpenTrip(trip.id)}>
                       <div className="list-row-main">
-                        <div className="list-row-eyebrow"><span className="mono">{trip.id}</span><Chip tone="brand">{workflowLabel(trip)}</Chip></div>
+                        <div className="list-row-eyebrow"><span className="mono">{trip.id}</span><Chip tone="brand">{workflowLabel(trip)}</Chip>{policyException(trip) && <Chip tone="amber" dot>Outside policy</Chip>}</div>
                         <div className="list-row-title">{trip.origin ? `${trip.origin} → ` : ""}{trip.destination || "—"}</div>
+                        {fmtDayRange(trip.startDate, trip.endDate) && <div className="list-row-dates">{fmtDayRange(trip.startDate, trip.endDate)}</div>}
                         {trip.initialPrompt && <div className="list-row-sub list-row-clamp">{trip.initialPrompt}</div>}
                       </div>
                       <div className="list-row-meta">
                         <div className="list-row-person">
-                          <Avatar name={reviewer?.actorName ?? trip.ownerId} size={28}/>
+                          {!mine && <Avatar name={reviewer?.actorName ?? trip.ownerId} size={28}/>}
                           <div>
                             <div className="list-row-person-name">{sessionRequired ? (mine ? "Your decision" : `Waiting on ${reviewer?.actorName ?? "the reviewer"}`) : reviewer?.actorName ?? "Manager review"}</div>
                             <div className="list-row-sub">{stageLabel(trip)} · {travellers} traveller{travellers === 1 ? "" : "s"}</div>

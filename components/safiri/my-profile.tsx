@@ -14,6 +14,7 @@ import { ApiError } from "./demo-context";
 import { useAuth } from "./auth-context";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
 import { formatDateTime } from "./admin-shared";
+import { COUNTRIES } from "./countries";
 
 /** Demo sign-in mode: the presenter's own traveller (the Hub scenarios' owner). */
 export const DEMO_PROFILE_ACTOR = "USR-sipho";
@@ -236,7 +237,7 @@ export const MyProfilePage = () => {
                       <option value="">Not set</option><option value="passport">Passport</option><option value="national-id">National ID</option>
                     </select>
                   </label>
-                  <label className="profile-field"><span>Issuing country (3 letters)</span><input className="input mono" value={draft.docCountry} maxLength={3} placeholder="ZAF" onChange={(e) => set({ docCountry: e.target.value.toUpperCase() })}/></label>
+                  <label className="profile-field"><span>Issuing country</span><CountrySelect value={draft.docCountry} onChange={(code) => set({ docCountry: code })}/></label>
                   <label className="profile-field"><span>Expires on</span><input className="input" type="date" value={draft.docExpires} onChange={(e) => set({ docExpires: e.target.value })}/></label>
                   <div className="profile-field">
                     {draft.replacingNumber ? (
@@ -258,7 +259,7 @@ export const MyProfilePage = () => {
               <Section id="personal" title="Personal details" error={errorFor("personal")} badge={<Chip tone="brand">Date of birth protected</Chip>}>
                 <div className="profile-grid">
                   <label className="profile-field"><span>Date of birth</span><input className="input" type="date" value={draft.dateOfBirth} autoComplete="bday" onChange={(e) => set({ dateOfBirth: e.target.value })}/></label>
-                  <label className="profile-field"><span>Nationality (3 letters)</span><input className="input mono" value={draft.nationality} maxLength={3} placeholder="ZAF" onChange={(e) => set({ nationality: e.target.value.toUpperCase() })}/></label>
+                  <label className="profile-field"><span>Nationality</span><CountrySelect value={draft.nationality} onChange={(code) => set({ nationality: code })}/></label>
                   <label className="profile-field"><span>Mobile (international format)</span><input className="input" value={draft.mobile} inputMode="tel" autoComplete="tel" placeholder="+27821234567" onChange={(e) => set({ mobile: e.target.value })}/></label>
                 </div>
               </Section>
@@ -346,3 +347,15 @@ export const MyProfilePage = () => {
     </div>
   );
 };
+
+/** Pick a country by name; type its first letters to jump (U19). Stores the three-letter code. */
+function CountrySelect({ value, onChange }: { value: string; onChange: (code: string) => void }) {
+  const known = COUNTRIES.some(([code]) => code === value);
+  return (
+    <select className="input" value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">Choose a country</option>
+      {value && !known && <option value={value}>{value}</option>}
+      {COUNTRIES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+    </select>
+  );
+}

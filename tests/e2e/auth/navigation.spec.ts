@@ -5,19 +5,20 @@ import { expect, test } from "./auth-fixtures";
 /**
  * The sidebar for each role: exactly its own entries, and every entry opens a
  * real page (a level-1 heading, no "not available" note, no placeholder).
- * "Product reference" is a toggle that reveals the design-reference pages.
+ * "Product reference" is a toggle that reveals the design-reference pages;
+ * in a signed-in workspace only administrators have it (round 9, D3).
  */
 
 const WORK = ["Home", "AI Hub", "My Trips", "Approvals", "Expenses"];
 const EXPECTED: Record<AccountKey, string[]> = {
-  employee: [...WORK, "Product reference"],
-  manager: [...WORK, "Product reference"],
-  cfo: [...WORK, "Product reference"],
-  peer: [...WORK, "Product reference"],
-  assistant: [...WORK, "Product reference"],
-  lockout: [...WORK, "Product reference"],
-  companion: [...WORK, "Product reference"],
-  finance: [...WORK, "Expense review", "Reports", "Product reference"],
+  employee: [...WORK],
+  manager: [...WORK],
+  cfo: [...WORK],
+  peer: [...WORK],
+  assistant: [...WORK],
+  lockout: [...WORK],
+  companion: [...WORK],
+  finance: [...WORK, "Expense review", "Reports"],
   freshAdmin: [...WORK, "Expense review", "Users", "Approval policy", "Hotel caps", "Destinations", "Expense rules", "Reports", "Notifications", "Product reference"],
   admin: [...WORK, "Expense review", "Users", "Approval policy", "Hotel caps", "Destinations", "Expense rules", "Reports", "Notifications", "Product reference"],
 };
@@ -47,6 +48,10 @@ for (const key of ["employee", "manager", "cfo", "finance", "admin"] as const) {
     expect(await entries(page)).toEqual(EXPECTED[key]);
     for (const entry of EXPECTED[key].filter((name) => name !== "Product reference")) await expectRealPage(page, entry);
 
+    if (!EXPECTED[key].includes("Product reference")) {
+      await expect(sidebar(page).getByRole("button", { name: "Product reference", exact: true })).toHaveCount(0);
+      return;
+    }
     await sidebar(page).getByRole("button", { name: "Product reference", exact: true }).click();
     for (const entry of REFERENCE) await expectRealPage(page, entry, { reference: true });
   });

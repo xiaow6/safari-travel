@@ -14,6 +14,7 @@ import { useAuth } from "./auth-context";
 import { useBusinessNow } from "./policy-display";
 import type { QueueItem } from "./expense-review";
 import { AllowanceForm, allowanceSummary, type AllowanceDetails } from "./allowance-entry";
+import { fmtDay, fmtZar } from "./format";
 
 export type EntryReceipt = {
   id: string; tripId: string; vendor: string; date: string; amountZar: number; vatZar: number; category: string;
@@ -97,7 +98,7 @@ function toBody(form: Form, today: string): { body: Record<string, unknown>; pro
   const vendor = form.vendor.trim();
   if (!vendor || vendor.length > 120) problems.vendor = "Enter the supplier's name (up to 120 characters).";
   if (!/^\d{4}-\d{2}-\d{2}$/.test(form.date)) problems.date = "Enter the date on the receipt.";
-  else if (form.date > today) problems.date = `The date cannot be after today (${today}).`;
+  else if (form.date > today) problems.date = `The date cannot be after today (${fmtDay(today)}).`;
   const amount = money(form.amount);
   if (amount === null || Number.isNaN(amount) || amount <= 0) problems.amount = "Enter the amount on the receipt, above 0, with at most two decimals.";
   const foreign = form.currency !== "ZAR";
@@ -106,7 +107,7 @@ function toBody(form: Form, today: string): { body: Record<string, unknown>; pro
   const vat = foreign ? 0 : money(form.vatZar) ?? 0;
   if (Number.isNaN(vat) || vat < 0) problems.vatZar = "Enter the VAT in rand, or leave it empty.";
   else if (!foreign && typeof amount === "number" && !Number.isNaN(amount) && vat > Math.round(amount * VAT_FRACTION * 100) / 100 + 0.01) {
-    problems.vatZar = `VAT cannot be more than the 15% contained in the amount (R ${(Math.round(amount * VAT_FRACTION * 100) / 100).toFixed(2)}).`;
+    problems.vatZar = `VAT cannot be more than the 15% contained in the amount (${fmtZar(Math.round(amount * VAT_FRACTION * 100) / 100, { cents: "always" })}).`;
   }
   const invoice: Record<string, string> = {};
   if (form.kind) invoice.kind = form.kind;
@@ -145,7 +146,10 @@ export function ReceiptForm({ trip, receipt, onSaved, onCancel, onClosed }: {
   const now = useBusinessNow();
   // The server checks dates against its UTC calendar day (the fixed day in the demo).
   const today = new Date(now).toISOString().slice(0, 10);
-  const [form, setForm] = useState<Form>(() => (receipt ? fromReceipt(receipt) : blank(today)));
+  // U15: a new receipt starts on a day of the trip (its last day once it is over), never after today.
+  const tripLast = ((trip as { endDate?: string }).endDate ?? "").slice(0, 10);
+  const defaultDay = tripLast && tripLast < today ? tripLast : today;
+  const [form, setForm] = useState<Form>(() => (receipt ? fromReceipt(receipt) : blank(defaultDay)));
   const [file, setFile] = useState<File | null>(null);
   const [removeFile, setRemoveFile] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -228,6 +232,19 @@ export function ReceiptForm({ trip, receipt, onSaved, onCancel, onClosed }: {
       <p className="entry-note"><Icon name="info" size={13} color="var(--brand)"/> {ENTRY_NOTE}</p>
       <div className="entry-grid">
         <div className="entry-field is-wide">
+          <label htmlFor={fieldId("file")}>{editing && receipt?.file ? "Replace the document" : "Receipt document (optional)"}</label>
+          <input ref={fileRef} id={fieldId("file")} type="file" className="input" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+            onChange={(e) => pickFile(e.target.files?.[0] ?? null)} {...invalid("file")}/>
+          <span className="entry-help">PDF, JPEG or PNG, up to 5 MB. Kept for finance; its contents are not read.</span>
+          {editing && receipt?.file && !file && (
+            <label className="policy-check entry-remove-file">
+              <input type="checkbox" checked={removeFile} onChange={(e) => setRemoveFile(e.target.checked)}/>
+              <span>Remove the attached document ({receipt.file.name})</span>
+            </label>
+          )}
+          {err("file")}
+        </div>
+        <div className="entry-field is-wide">
           <label htmlFor={fieldId("vendor")}>Supplier</label>
           <input ref={firstRef} id={fieldId("vendor")} className="input" value={form.vendor} maxLength={120} onChange={(e) => set("vendor", e.target.value)} {...invalid("vendor")}/>
           {err("vendor")}
@@ -279,6 +296,7 @@ export function ReceiptForm({ trip, receipt, onSaved, onCancel, onClosed }: {
             <option value="abridged">Abridged tax invoice</option>
             <option value="none">No tax invoice</option>
           </select>
+          <span className="entry-help">A receipt that says &ldquo;Tax invoice&rdquo; and shows the supplier&apos;s VAT number. Only these let the company claim the VAT back.</span>
         </div>
         {hasInvoice && (
           <>
@@ -309,19 +327,6 @@ export function ReceiptForm({ trip, receipt, onSaved, onCancel, onClosed }: {
           <label htmlFor={fieldId("description")}>What it was for</label>
           <textarea id={fieldId("description")} className="input" rows={2} maxLength={500} value={form.description} placeholder="Optional. For example: dinner with the client team." onChange={(e) => set("description", e.target.value)} {...invalid("description")}/>
           {err("description")}
-        </div>
-        <div className="entry-field is-wide">
-          <label htmlFor={fieldId("file")}>{editing && receipt?.file ? "Replace the document" : "Receipt document (optional)"}</label>
-          <input ref={fileRef} id={fieldId("file")} type="file" className="input" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-            onChange={(e) => pickFile(e.target.files?.[0] ?? null)} {...invalid("file")}/>
-          <span className="entry-help">PDF, JPEG or PNG, up to 5 MB. Kept for finance; its contents are not read.</span>
-          {editing && receipt?.file && !file && (
-            <label className="policy-check entry-remove-file">
-              <input type="checkbox" checked={removeFile} onChange={(e) => setRemoveFile(e.target.checked)}/>
-              <span>Remove the attached document ({receipt.file.name})</span>
-            </label>
-          )}
-          {err("file")}
         </div>
       </div>
       {formError && <div className="entry-form-error" role="alert"><Icon name="alert" size={13}/> {formError}</div>}
@@ -392,7 +397,7 @@ export function ReceiptEntryPanel({ trip, editing, onEdit, onChanged, closed, se
   const saved = (s: Saved, verb: string) => {
     const state = s.item?.state ?? s.receipt.review?.state ?? "";
     setLast({
-      text: `${verb} ${s.receipt.vendor}, ${s.receipt.currency && s.receipt.currency !== "ZAR" ? `${s.receipt.currency} ${s.receipt.amountOriginal} (R ${s.receipt.amountZar.toFixed(2)})` : `R ${s.receipt.amountZar.toFixed(2)}`}. ${QUEUE_TEXT[state] ?? "It is on the claim"}.`,
+      text: `${verb} ${s.receipt.vendor}, ${s.receipt.currency && s.receipt.currency !== "ZAR" ? `${s.receipt.currency} ${s.receipt.amountOriginal} (${fmtZar(s.receipt.amountZar)})` : fmtZar(s.receipt.amountZar)}. ${QUEUE_TEXT[state] ?? "It is on the claim"}.`,
       tone: state === "pending" || state === "awaiting-employee" ? "amber" : "savanna",
       note: s.entry?.note,
     });

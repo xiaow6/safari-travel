@@ -14,7 +14,8 @@
 import { useEffect, useState } from "react";
 import type { Trip } from "@/lib/db/schema";
 import { Chip, Icon } from "./atoms";
-import type { SessionUser } from "./auth-context";
+import { useAuth, type SessionUser } from "./auth-context";
+import { apiJson } from "./demo-context";
 
 type Step = { id: string; title: string; detail: string; action: string; target: string; auto?: boolean };
 type Progress = { dismissed: boolean; opened: string[] };
@@ -70,12 +71,49 @@ export function stepsFor(user: SessionUser, trips: Trip[]): { title: string; ste
   ] };
 }
 
+/**
+ * U20: what the organisation's data already shows as done. The server's
+ * progress (`gettingStarted.done` on GET /api/auth/me, organisation parcel O6)
+ * wins when present; until then an administrator's steps are read from the
+ * admin pages' own data.
+ */
+function useDoneFromData(user: SessionUser): Set<string> {
+  const { me } = useAuth();
+  const fromServer = (me as unknown as { gettingStarted?: { done?: unknown } }).gettingStarted?.done;
+  const serverDone = Array.isArray(fromServer) ? fromServer.filter((x): x is string => typeof x === "string") : null;
+  const [found, setFound] = useState<string[]>([]);
+  useEffect(() => {
+    if (serverDone || user.role !== "admin") return;
+    let dead = false;
+    const ok = <T,>(p: Promise<T>) => p.catch(() => null);
+    Promise.all([
+      ok(apiJson<{ total: number }>("/api/admin/users?status=active&pageSize=1")),
+      ok(apiJson<{ configured: boolean }>("/api/admin/approval-policy")),
+      ok(apiJson<{ configured?: boolean; defaultNightlyCapZar?: number | null; rows?: unknown[] }>("/api/admin/hotel-caps")),
+      ok(apiJson<{ total?: number }>("/api/admin/notifications?page=1&pageSize=1")),
+    ]).then(([users, policy, caps, notes]) => {
+      if (dead) return;
+      setFound([
+        ...((users?.total ?? 0) > 1 ? ["people"] : []),
+        ...(policy?.configured ? ["policy"] : []),
+        ...(caps && (caps.configured || caps.defaultNightlyCapZar != null || (caps.rows?.length ?? 0) > 0) ? ["limits"] : []),
+        ...((notes?.total ?? 0) > 0 ? ["notify"] : []),
+      ]);
+    });
+    return () => { dead = true; };
+    // serverDone is derived from me; its presence is what matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user.id, user.role, Boolean(serverDone)]);
+  return new Set(serverDone ?? found);
+}
+
 export function FirstRunChecklist({ user, trips, onNavigate }: { user: SessionUser; trips: Trip[]; onNavigate: (id: string) => void }) {
   const [progress, setProgress] = useState<Progress | null>(null);
   useEffect(() => { setProgress(load(user.id)); }, [user.id]);
+  const fromData = useDoneFromData(user);
   if (!progress || progress.dismissed) return null;
   const { title, steps } = stepsFor(user, trips);
-  const isDone = (s: Step) => Boolean(s.auto) || progress.opened.includes(s.id);
+  const isDone = (s: Step) => Boolean(s.auto) || fromData.has(s.id) || progress.opened.includes(s.id);
   const done = steps.filter(isDone).length;
   const update = (next: Progress) => { setProgress(next); save(user.id, next); };
   const open = (s: Step) => {

@@ -18,9 +18,10 @@ import { useLiveTick } from "./live-refresh";
 import { FirstRunChecklist } from "./first-run";
 import { MISSING_TEXT } from "./my-profile";
 import { useBusinessCalendar } from "./policy-display";
-import { useAuth, type SessionUser } from "./auth-context";
+import { orgShort, useAuth, type SessionUser } from "./auth-context";
 import { PageError, PageLoading } from "./page-chrome";
-import { currentReviewer, stageLabel, workflowLabel } from "@/lib/travel/workflow-display";
+import { currentReviewer, workflowLabel } from "@/lib/travel/workflow-display";
+import { stepLabel } from "./trip-labels";
 import { walkthroughs } from "./hub";
 import { dayLabel } from "./trip-timeline";
 import type { QueueItem, QueuePayload } from "./expense-review";
@@ -89,7 +90,7 @@ export const RoleHome = ({ onNavigate, onOpenTrip }: { onNavigate: (id: string) 
       </header>
       <div className="hub-scroll">
         <div className="home-content">
-          <div className="section-label" style={{ marginBottom: 10 }}>{dayLabel(today)} · Standard Bank</div>
+          <div className="section-label" style={{ marginBottom: 10 }}>{dayLabel(today)}{orgShort(me.organization) ? ` · ${orgShort(me.organization)}` : ""}</div>
           <h1 className="serif home-title">Hello, {user.firstName}.</h1>
           <p className="hub-intro">{intro(user, decisions.length, isFinance, isAdmin)}</p>
 
@@ -186,7 +187,7 @@ function DecisionsSection({ trips, onOpenTrip, onNavigate }: { trips: Trip[]; on
               <button key={trip.id} type="button" className="list-row list-row--compact" aria-label={`Review ${trip.destination || "trip"} ${trip.id}`} onClick={() => onOpenTrip(trip.id)}>
                 <div className="list-row-main">
                   <div className="list-row-title">{trip.origin ? `${trip.origin} → ` : ""}{trip.destination || "—"}</div>
-                  <div className="list-row-sub">{requester(trip)} · {travellers} traveller{travellers === 1 ? "" : "s"} · {reviewer?.roleLabel ?? stageLabel(trip)}</div>
+                  <div className="list-row-sub">{requester(trip)} · {travellers} traveller{travellers === 1 ? "" : "s"} · {reviewer?.roleLabel ?? stepLabel(trip)}</div>
                 </div>
                 <div className="list-row-meta">
                   <span className="home-waited"><Icon name="clock" size={12}/> Waiting {waitedFor(stageSince(trip))}</span>
@@ -219,11 +220,11 @@ function TravelSection({ user, trips, today, onOpenTrip, onNavigate }: {
   for (const trip of mine.filter((t) => t.ownerId === user.id)) {
     const reviewer = currentReviewer(trip);
     if (trip.pipeline === "expense") {
-      if (isOpen(trip)) todos.push({ trip, label: `Expense reconciliation · ${stageLabel(trip)}`, tone: "brand" });
+      if (isOpen(trip)) todos.push({ trip, label: `Expense reconciliation · ${stepLabel(trip)}`, tone: "brand" });
     } else if (trip.stage === "approve" || trip.stage === "finance-approve") {
       todos.push({ trip, label: `Waiting on ${reviewer?.actorName ?? "the reviewer"}`, tone: "muted" });
     } else if (isOpen(trip)) {
-      todos.push({ trip, label: trip.stage === "self-confirm" ? "Confirm your trip" : `Continue · ${stageLabel(trip)}`, tone: "amber" });
+      todos.push({ trip, label: trip.stage === "self-confirm" ? "Confirm your trip" : `Continue · ${stepLabel(trip)}`, tone: "amber" });
     } else if (trip.status === "booked" && !trips.some((t) => t.sourceTripId === trip.id)) {
       todos.push({ trip, label: "Reconcile expenses", tone: "brand" });
     }
@@ -250,7 +251,7 @@ function TravelSection({ user, trips, today, onOpenTrip, onNavigate }: {
               <div className="home-next-route">{next.origin ? `${next.origin} → ` : ""}{next.destination || "Destination pending"}</div>
               <div className="list-row-sub">{dateRange(next)} · {next.travellerIds?.length ?? 1} traveller{(next.travellerIds?.length ?? 1) === 1 ? "" : "s"} · {isTravellerView(next) ? "Organised by someone else" : workflowLabel(next)}</div>
             </div>
-            <Chip tone={next.status === "booked" ? "savanna" : "amber"} dot>{next.status === "booked" ? "Booked (simulated)" : stageLabel(next)}</Chip>
+            <Chip tone={next.status === "booked" ? "savanna" : "amber"} dot>{next.status === "booked" ? "Booked (simulated)" : stepLabel(next)}</Chip>
             {!isTravellerView(next) && <span className="list-row-amount"><Rand amount={next.totalZar}/></span>}
             <Icon name="chevron" size={14} color="var(--text-3)"/>
           </button>
@@ -415,7 +416,7 @@ function FinanceSection({ trips, onOpenTrip, onNavigate }: { trips: Trip[]; onOp
               </div>
               <div className="list-row-meta">
                 <span className="home-waited"><Icon name="clock" size={12}/> Waiting {waitedFor(stageSince(trip))}</span>
-                <Chip tone="amber" dot>{stageLabel(trip)}</Chip>
+                <Chip tone="amber" dot>{stepLabel(trip)}</Chip>
                 <span className="list-row-amount"><Rand amount={trip.totalZar}/></span>
                 <Icon name="chevron" size={14} color="var(--text-3)"/>
               </div>

@@ -1,6 +1,6 @@
 import { type Page } from "@playwright/test";
 import { approvalSheet, humanPane, reviewerRow } from "../fixtures";
-import { DURBAN_PROMPT, approvalsRow, expect, fullName, getTrip, people, planTrip, startTile, test } from "./auth-fixtures";
+import { DURBAN_PROMPT, approvalsRow, expect, fullName, getTrip, people, planTrip, startTile, test, expectBookedAsApprover } from "./auth-fixtures";
 import { addReceipt, emptyClaim } from "./receipt-helpers";
 
 /**
@@ -39,7 +39,7 @@ test.describe("live refresh", () => {
     const manager = await signInAs("manager");
     await (await approvalsRow(manager, "Cape Town", id)).click();
     await approvalSheet(manager).getByRole("button", { name: "Approve", exact: true }).click();
-    await expect(manager.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
+    await expectBookedAsApprover(manager);
 
     // Neither page is reloaded or navigated.
     await expect(reviewerRow(owner, "Manager")).toContainText("Approved", LIVE);
@@ -70,7 +70,7 @@ test.describe("live refresh", () => {
     const manager = await signInAs("manager");
     await manager.goto(`/#trip/${id}`);
     await approvalSheet(manager).getByRole("button", { name: "Approve", exact: true }).click();
-    await expect(manager.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
+    await expectBookedAsApprover(manager);
     // Longer than the 10 s interval: still nothing from the hidden tab.
     await owner.waitForTimeout(11_000);
     expect(requests, "requests from a hidden tab").toEqual([]);

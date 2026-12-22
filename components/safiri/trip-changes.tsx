@@ -19,6 +19,7 @@ import { Chip, Icon, Rand, RunDot } from "./atoms";
 import { apiJson } from "./demo-context";
 import { useAuth } from "./auth-context";
 import { MISSING_TEXT } from "./my-profile";
+import { fmtDay as sharedFmtDay, fmtZar } from "./format";
 
 const MIN_REASON = 10;
 
@@ -32,11 +33,11 @@ type ChangeTrip = {
 const legName = (leg?: BookingLeg) => {
   if (!leg) return "—";
   const m = (leg.metadata ?? {}) as Record<string, unknown>;
-  if (leg.kind === "flight") return `${leg.vendor}${m.flightCode ? ` ${m.flightCode}` : ""}${m.from && m.to ? ` · ${m.from} → ${m.to}` : ""}${m.date ? ` · ${String(m.date).slice(0, 10)}` : ""}`;
-  if (leg.kind === "hotel") return `${leg.vendor}${m.checkIn ? ` · ${String(m.checkIn).slice(0, 10)}` : ""}${m.nights ? ` · ${m.nights} night${Number(m.nights) === 1 ? "" : "s"}` : ""}`;
+  if (leg.kind === "flight") return `${leg.vendor}${m.flightCode ? ` ${m.flightCode}` : ""}${m.from && m.to ? ` · ${m.from} → ${m.to}` : ""}${m.date ? ` · ${sharedFmtDay(String(m.date))}` : ""}`;
+  if (leg.kind === "hotel") return `${leg.vendor}${m.checkIn ? ` · ${sharedFmtDay(String(m.checkIn))}` : ""}${m.nights ? ` · ${m.nights} night${Number(m.nights) === 1 ? "" : "s"}` : ""}`;
   return `${leg.vendor} (${leg.kind})`;
 };
-const fmtDay = (iso?: string) => (iso ? new Date(`${iso.slice(0, 10)}T12:00:00Z`).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "—");
+const fmtDay = (iso?: string) => (iso ? sharedFmtDay(iso) : "—");
 const fmtWhen = (iso?: string) => (iso ? new Date(iso).toLocaleString("en-ZA", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Johannesburg" }) : "");
 
 export const pendingChange = (trip: ChangeTrip) => (trip.changeRequests ?? []).find((r) => r.status === "pending") ?? null;
@@ -232,7 +233,7 @@ export function ChangeRequestPanel({ trip, pending, onRequest }: {
           <label className="profile-field"><span>Booking to replace</span>
             <select className="input" value={legIndex ?? ""} onChange={(e) => setLegIndex(e.target.value === "" ? null : Number(e.target.value))}>
               <option value="">Choose a booking…</option>
-              {swappable.map(({ leg, i }) => <option key={i} value={i}>{legName(leg)} — R {leg.amountZar.toLocaleString("en-ZA")}</option>)}
+              {swappable.map(({ leg, i }) => <option key={i} value={i}>{legName(leg)} — {fmtZar(leg.amountZar)}</option>)}
             </select>
           </label>
           {legIndex != null && loadingOptions && <div role="status" className="admin-muted"><RunDot/> Loading options…</div>}
@@ -279,7 +280,7 @@ export function ChangeRequestPanel({ trip, pending, onRequest }: {
 type Readiness = { tripId: string; ready: boolean; travellers: Array<{ travellerId: string; name: string; ready: boolean; missing: string[] }> };
 
 export function TravellerReadiness({ tripId, tick }: { tripId: string; tick?: number }) {
-  const { sessionRequired } = useAuth();
+  const { sessionRequired, isCurrentUser } = useAuth();
   const [data, setData] = useState<Readiness | null>(null);
   useEffect(() => {
     let dead = false;
@@ -289,12 +290,15 @@ export function TravellerReadiness({ tripId, tick }: { tripId: string; tick?: nu
   }, [tripId, tick, sessionRequired]);
   if (!data || !data.travellers?.length) return null;
   const readyCount = data.travellers.filter((t) => t.ready).length;
+  const missing = data.travellers.filter((t) => !t.ready);
+  const mine = sessionRequired && missing.some((t) => isCurrentUser(t.travellerId));
+  // U5: one compact line by the trip; the per-traveller list opens on request.
   return (
-    <details className="card readiness" data-testid="traveller-readiness" open={!data.ready}>
+    <details className="readiness readiness--compact" data-testid="traveller-readiness">
       <summary>
-        <Icon name="user" size={14} color={data.ready ? "var(--savanna)" : "var(--amber)"}/>
-        <span>Traveller details for booking</span>
-        <Chip tone={data.ready ? "savanna" : "amber"} dot>{readyCount} of {data.travellers.length} ready</Chip>
+        <Icon name="user" size={13} color={data.ready ? "var(--savanna)" : "var(--amber)"}/>
+        <span>{data.ready ? "Traveller details are ready for booking" : `Traveller details: ${readyCount} of ${data.travellers.length} ready · missing for ${missing.map((t) => t.name).join(", ")}`}</span>
+        {mine && <a className="link-button" href="#profile" onClick={(e) => e.stopPropagation()}>Complete my profile</a>}
       </summary>
       <ul aria-label="Travellers' profile readiness">
         {data.travellers.map((t) => (

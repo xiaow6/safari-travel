@@ -182,7 +182,7 @@ test.describe("round 8 defects", () => {
     // in: the sidebar says "Standard Bank Group", Home and the AI Hub say
     // "· Standard Bank". Likely: components/safiri/shell.tsx:83, hub.tsx:83 and
     // role-home.tsx:89 (the example tenant's name is hard-coded).
-    test.fail();
+    // Fixed in UI round 9 (U2): the name is read from the session, never a fixed tenant.
     const page = await signInAs("freshAdmin");
     await expect(page.getByRole("main")).toContainText("Hello, Ayanda.");
     await expect(page.getByText(/Standard Bank/)).toHaveCount(0, { timeout: 2_000 });
@@ -190,7 +190,7 @@ test.describe("round 8 defects", () => {
 
   test("the guided example in a one-person organisation is priced for the people on it", async ({ signInAs }) => {
     // Medium (wrong number). Repro: the new organisation's first administrator
-    // selects Start guided demo: the brief says "Travellers 1 person(s)" but the
+    // selects Start guided demo: the brief says "Travellers 1 person" but the
     // cart is the five-traveller one (flight R 12 420, hotel R 16 080, total
     // R 29 860), and the request is held over budget and tier limit because of
     // it. Likely: lib/pipeline/scenarios.ts / lib/pipeline/demo.ts (fixed cart
@@ -200,7 +200,7 @@ test.describe("round 8 defects", () => {
     const id = await startTile(page, "Start guided demo");
     const trip = await getTrip(page, id);
     expect(trip.travellerIds).toHaveLength(1);
-    await expect(page.getByRole("main")).toContainText("1 person(s)");
+    await expect(page.getByRole("main")).toContainText(/\b1 person\b/);
     await expect(page.getByRole("main")).not.toContainText("R 29 860", { timeout: 2_000 });
   });
 
@@ -236,7 +236,9 @@ test.describe("round 8 defects", () => {
     allowResourceError(/^\/api\/trips\/start$/, 409);
     const manager = await signInAs("manager");
     await manager.getByRole("button", { name: "AI Hub", exact: true }).click();
-    await manager.getByRole("button", { name: "Start two-step approval" }).click();
+    // Since round 9 (D3) the scenario tiles are not shown to a manager in required
+    // sign-in mode, so this repro stops here, quickly, until it is rewritten.
+    await manager.getByRole("button", { name: "Start two-step approval" }).click({ timeout: 3_000 });
     const alert = manager.getByRole("alert").filter({ hasText: "can't be sent for approval" });
     await expect(alert).toBeVisible();
     await expect(alert).not.toContainText("no approver is set up", { timeout: 2_000 });

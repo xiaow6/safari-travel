@@ -34,11 +34,14 @@ import { TripTimeline } from "./trip-timeline";
 import type { PolicyEvaluation } from "./policy-display";
 import { TravellerTripPage, isTravellerView } from "./traveller-trip";
 import { TripItinerary } from "./trip-itinerary";
+import { DecisionDone, type DecisionMade } from "./decision-done";
 import { ApprovalRoute } from "./approval-route";
-import { currentReviewer, stageLabel, tripProgress, workflowLabel } from "@/lib/travel/workflow-display";
+import { currentReviewer, workflowLabel } from "@/lib/travel/workflow-display";
+import { stepLabel, stepProgress } from "./trip-labels";
 import type { StageOutput, Trip } from "@/lib/db/schema";
 import type { OperationSpec, StageSpec } from "@/lib/pipeline/stages";
 import type { DSLNode } from "@/lib/parser/dsl";
+import { fmtDay, fmtZar, saDay } from "./format";
 
 /** Slim stage spec returned by /api/stages. */
 type StageInfo = Pick<StageSpec, "key" | "title" | "humanView"> & { operations: Pick<OperationSpec, "key" | "label" | "tone">[] };
@@ -83,6 +86,7 @@ function PriceChangeNote({ change, onClose }: { change: PriceChange; onClose: ()
 
 /** Plain words for a trip that changed while this page showed an older state. */
 const CHANGE_OPS = new Set(["request-change", "request-cancellation"]);
+const DECISION_OPS = new Set(["approve", "decline", "finance-approve", "finance-decline"]);
 /** Plain sentences for the change / cancellation request errors (/advance). */
 const CHANGE_ERRORS: Record<string, string> = {
   change_not_allowed: "This trip can't be changed or cancelled at this point.",
@@ -125,8 +129,10 @@ function whatHappened(fresh: LiveTrip, body: StaleBody): string {
   return "This trip changed in the meantime (another tab or another person). The page now shows its current state; check it before acting again.";
 }
 
-export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; onBack: () => void; onOpenTrip?: (id: string) => void }) => {
+export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }: { tripId: string; onBack: () => void; backLabel?: string; onOpenTrip?: (id: string) => void }) => {
   const [trip, setTrip] = useState<LiveTrip | null>(null);
+  // Set right after the signed-in person decides someone else's request (U10).
+  const [decided, setDecided] = useState<DecisionMade | null>(null);
   const [stages, setStages] = useState<StageMap | null>(null);
   const [error, setError] = useState<string | null>(null);
   const errorRef = useRef<HTMLDivElement>(null);
@@ -259,6 +265,14 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
         setPolicyGate(null);
         const fresh = await apiJson(`/api/trips/${trip.id}`);
         setTrip(fresh.trip);
+        if (sessionRequired && DECISION_OPS.has(opKey) && !isCurrentUser(trip.ownerId)) {
+          const owner = (trip as unknown as { travellers?: Array<{ id: string; firstName: string; lastName: string }> }).travellers?.find((u) => u.id === trip.ownerId);
+          setDecided({
+            tripId: trip.id, opKey, ownerName: owner ? `${owner.firstName} ${owner.lastName}` : "The traveller",
+            route: `${trip.origin ? `${trip.origin} → ` : "to "}${trip.destination ?? ""}`.trim(),
+            startDate: trip.startDate, endDate: trip.endDate, nextStage: fresh.trip?.stage ?? null,
+          });
+        }
         if (opKey === "requote") setPriceChange(priceChangeOf(before, fresh.trip));
       }
     } catch (e) {
@@ -332,9 +346,12 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   const WIDE_STAGE_VIEWS = new Set(["booking-search", "distribution-card"]);
   const currentSpecForWidth = trip?.stage ? stages?.[trip.stage] : undefined;
   const stageIsWide = currentSpecForWidth && WIDE_STAGE_VIEWS.has(currentSpecForWidth.humanView);
+  // U6: the rail also stays closed until it has something to say, and with
+  // sign-in (a pilot) it starts closed: the page itself carries every action.
+  const railEmpty = (trip?.stageOutputs?.length ?? 0) === 0;
   useEffect(() => {
-    if (!userToggledAgent) setAgentCollapsed(Boolean(stageIsWide));
-  }, [stageIsWide, userToggledAgent]);
+    if (!userToggledAgent) setAgentCollapsed(Boolean(stageIsWide) || railEmpty || sessionRequired);
+  }, [stageIsWide, userToggledAgent, railEmpty, sessionRequired]);
 
   if (error && !trip) {
     return (
@@ -365,8 +382,11 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   const currentSpec = stages?.[currentStageKey];
   const isTerminal = currentStageKey === "done" || currentStageKey === "cancelled";
   const totalZar = trip.pipeline === "expense" ? trip.totalZar : trip.bookings.reduce((s, b) => s + (b.amountZar ?? 0), 0);
-  const progress = tripProgress(trip);
-  const progressIndex = currentStageKey === "done" ? progress.length : progress.findIndex(([key]) => key === currentStageKey);
+  const financeReader = !sessionRequired || user?.role === "finance" || user?.role === "admin";
+  const progress = stepProgress(trip, { finance: financeReader });
+  // A claimant's last step ("Submitted to finance") covers finance's own steps.
+  const progressStage = !financeReader && trip.pipeline === "expense" && currentStageKey === "post-gl" ? "vat-batch" : currentStageKey;
+  const progressIndex = currentStageKey === "done" ? progress.length : progress.findIndex(([key]) => key === progressStage);
   const waitingOn = !isTerminal ? currentReviewer(trip) : undefined;
   // Demo mode: the presenter acts at every step. With sign-in: only the recorded reviewer.
   const canAct = !waitingOn || isCurrentUser(waitingOn.actorId);
@@ -382,25 +402,25 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
   const showReadiness = mayReadReadiness && trip.pipeline !== "expense" && !["done", "cancelled", "distribute"].includes(currentStageKey) && trip.status !== "cancelled";
 
   return (
-    <div style={{flex: 1, display: "flex", flexDirection: "column", overflow: "hidden"}}>
+    <div style={{flex: 1, display: "flex", flexDirection: "column", overflow: "clip", minHeight: 0}}>
       {/* Top bar */}
       <header className="trip-header">
-        <button type="button" className="btn btn--ghost btn--icon" onClick={onBack} aria-label="Back">
+        <button type="button" className="btn btn--ghost btn--icon" onClick={onBack} aria-label="Back" title={backLabel}>
           <Icon name="arrowL" size={14}/>
         </button>
-        <span className="section-label trip-header-id">{trip.id}</span>
+        <span className="section-label trip-header-id">{trip.pipeline === "expense" && !financeReader ? `Expense claim · ${trip.id}` : trip.id}</span>
         <Chip tone={isTerminal ? (trip.status === "cancelled" ? "rose" : "savanna") : waitingOn ? "amber" : "brand"} dot={!isTerminal}>
-          <span title={`${currentStageKey} · ${trip.status}`}>{isTerminal ? (trip.status === "cancelled" ? "Cancelled" : "Completed") : stageLabel(trip)}</span>
+          <span title={`${currentStageKey} · ${trip.status}`}>{isTerminal ? (trip.status === "cancelled" ? "Cancelled" : "Completed") : stepLabel(trip, { finance: financeReader })}</span>
         </Chip>
         <div style={{flex: 1}}/>
         {agentCollapsed && (
           <button
             type="button"
-            className="btn btn--secondary"
+            className="btn btn--secondary show-safiri"
             style={{fontSize: 12}}
             onClick={() => { setAgentCollapsed(false); setUserToggledAgent(true); }}
           >
-            <Icon name="sparkle" size={12}/> Show Safiri
+            <Icon name="sparkle" size={12}/> Show Safiri{(trip.stageOutputs?.length ?? 0) > 0 ? ` · ${trip.stageOutputs!.length} note${trip.stageOutputs!.length === 1 ? "" : "s"}` : ""}
           </button>
         )}
       </header>
@@ -410,12 +430,12 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
         <Kv l={trip.pipeline === "expense" ? "Expense claim" : "Trip"} v={`${trip.origin && trip.pipeline !== "expense" ? `${trip.origin} → ` : ""}${trip.destination || "—"}`}/>
         <Kv l="Workflow" v={workflowLabel(trip)}/>
         <Kv l="Travellers" v={String(trip.travellerIds?.length ?? 0)}/>
-        <Kv l={isTerminal ? "Status" : myDecision ? "Your decision" : waitingOn ? "Waiting on" : "Next step"} v={isTerminal ? (trip.status === "cancelled" ? "Cancelled" : trip.pipeline === "expense" ? "Reconciled" : "Completed") : waitingOn ? `${waitingOn.actorName} · ${waitingOn.roleLabel}` : stageLabel(trip)} strong={Boolean(waitingOn)}/>
+        <Kv l={isTerminal ? "Status" : myDecision ? "Your decision" : waitingOn ? "Waiting on" : "Next step"} v={isTerminal ? (trip.status === "cancelled" ? "Cancelled" : trip.pipeline === "expense" ? "Reconciled" : "Completed") : waitingOn ? `${waitingOn.actorName} · ${waitingOn.roleLabel}` : stepLabel(trip, { finance: financeReader })} strong={Boolean(waitingOn)}/>
         <Kv l={trip.pipeline === "expense" ? "Claim total" : "Trip total"} v={<Rand amount={totalZar}/>} mono total/>
       </div>
 
       <nav className="trip-progress" aria-label="Trip progress">
-        {progress.map(([key, label], index) => <span key={key} className={index === progressIndex ? "current" : index < progressIndex ? "complete" : ""} aria-current={key === currentStageKey ? "step" : undefined}>{index < progressIndex ? "✓" : `${index + 1}.`} {label}</span>)}
+        {progress.map(([key, label], index) => <span key={key} className={index === progressIndex ? "current" : index < progressIndex ? "complete" : ""} aria-current={key === progressStage ? "step" : undefined}>{index < progressIndex ? "✓" : `${index + 1}.`} {label}</span>)}
       </nav>
 
       {/* Cascade in-flight banner */}
@@ -454,12 +474,19 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
         );
       })()}
 
+      {/* U10: the confirmation comes first; the trip stays below it. */}
+      {decided?.tripId === trip.id && (
+        <div className="decision-done-wrap">
+          <DecisionDone decision={decided} onOpenTrip={(id) => { setDecided(null); onOpenTrip?.(id); }} onQueue={() => { setDecided(null); window.location.hash = "approvals"; }} onShowTrip={() => setDecided(null)}/>
+        </div>
+      )}
+
       {/* Two-column body */}
       <div className="trip-workspace" style={{
         flex: 1,
         display: "grid",
         gridTemplateColumns: agentCollapsed ? "1fr" : "minmax(0, 1fr) 380px",
-        overflow: "hidden",
+        overflow: "clip",
       }}>
         {/* LEFT — human page */}
         {(() => {
@@ -485,7 +512,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
               return (
                 <div className="approval-alert source-cancelled" role="note" data-testid="source-booking-cancelled">
                   <Icon name="alert" size={14} color="var(--rose)"/>
-                  <span><strong>The trip this claim belongs to was cancelled</strong> on {new Date(c.at).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" })}; R {c.refundedZar.toLocaleString("en-ZA")} was refunded to the card (simulated). The claim stays open for costs already incurred, such as taxis or meals; the refund is not an expense line.</span>
+                  <span><strong>The trip this claim belongs to was cancelled</strong> on {fmtDay(saDay(Date.parse(c.at)))}; {fmtZar(c.refundedZar)} was refunded to the card (simulated). The claim stays open for costs already incurred, such as taxis or meals; the refund is not an expense line.</span>
                 </div>
               );
             })()}
@@ -494,8 +521,6 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
               <ChangeRequestHistory trip={trip} audience={isCurrentUser(trip.ownerId) && sessionRequired ? "owner" : canAct && pendingChange(trip) ? "approver" : sessionRequired ? "other" : "approver"}/>
             )}
 
-            {/* Before booking: travellers' profile readiness. On a decision page it follows the decision, so the buttons stay in the first screen. */}
-            {showReadiness && !decisionPage && <TravellerReadiness tripId={trip.id} tick={trip.updatedAt ? Date.parse(trip.updatedAt) : 0}/>}
 
             {/* On a decision page the decision comes first; the route follows it. */}
             {!decisionPage && <ApprovalRoute trip={trip}/>}
@@ -539,7 +564,7 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
                     <Icon name="sparkle" size={12}/> Reconcile expenses
                   </button>
                 )}
-                <button className="btn btn--secondary" onClick={onBack}>Back to Hub</button>
+                <button className="btn btn--secondary" onClick={onBack}>{backLabel}</button>
               </div>
             )}
 
@@ -576,7 +601,8 @@ export const LiveTripStage = ({ tripId, onBack, onOpenTrip }: { tripId: string; 
             </div>
 
             {decisionPage && <div style={{marginTop: 16}}><ApprovalRoute trip={trip}/></div>}
-            {showReadiness && decisionPage && <div style={{marginTop: 16}}><TravellerReadiness tripId={trip.id} tick={trip.updatedAt ? Date.parse(trip.updatedAt) : 0}/></div>}
+            {/* Before booking: travellers' profile readiness, one line after the trip and its actions (U5). */}
+            {showReadiness && <div style={{marginTop: 12}}><TravellerReadiness tripId={trip.id} tick={trip.updatedAt ? Date.parse(trip.updatedAt) : 0}/></div>}
 
             {trip.pipeline !== "expense" && trip.status !== "cancelled" && <TripTimeline trip={trip}/>}
           </div>

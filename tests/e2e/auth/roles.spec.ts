@@ -1,7 +1,6 @@
 import { classifyAllBusiness, clickOp, currentStep, humanPane, rand, reviewerRow } from "../fixtures";
 import {
-  DURBAN_PROMPT, approvalsRow, expect, fullName, getTrip, people, planTrip, signIn, startTile, test,
-} from "./auth-fixtures";
+  DURBAN_PROMPT, approvalsRow, expect, fullName, getTrip, people, planTrip, signIn, startTile, test, expectBookedAsApprover } from "./auth-fixtures";
 
 /**
  * Who sees and does what, with real sign-in. Every person signs in through
@@ -78,7 +77,7 @@ test.describe("approver", () => {
     await clickOp(managerPage, "Approve");
 
     await expect(reviewerRow(managerPage, "Manager")).toContainText("Approved");
-    await expect(managerPage.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
+    await expectBookedAsApprover(managerPage);
 
     // The traveller sees the approval and the simulated payment.
     await employeePage.reload();
@@ -127,7 +126,7 @@ test.describe("approver", () => {
     await expect(row).toContainText("Your decision");
     await row.click();
     await clickOp(cfoPage, "Approve as CFO");
-    await expect(cfoPage.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
+    await expectBookedAsApprover(cfoPage);
     await expect(reviewerRow(cfoPage, "CFO")).toContainText("Approved");
     trip = await getTrip(employeePage, id);
     expect(trip.paymentRecord?.chargedZar).toBe(41240);
@@ -163,10 +162,10 @@ test.describe("finance", () => {
     const managerPage = await signInAs("manager");
     await (await approvalsRow(managerPage, "Cape Town", bookingId)).click();
     await clickOp(managerPage, "Approve");
-    await expect(managerPage.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
+    await expectBookedAsApprover(managerPage);
 
     await employeePage.reload();
-    await clickOp(employeePage, "Finish booking");
+    await clickOp(employeePage, "Mark as complete");
     await clickOp(employeePage, "Reconcile expenses");
     await expect(employeePage).not.toHaveURL(new RegExp(`#trip/${bookingId}$`));
     const expenseId = decodeURIComponent(new URL(employeePage.url()).hash.replace(/^#trip\//, ""));
@@ -210,7 +209,7 @@ test.describe("finance", () => {
     await expect(pane.getByText("3 receipts")).toBeVisible();
     await expect(pane.getByText(rand(2760)).first()).toBeVisible();
     await clickOp(financePage, "Review flags");
-    await expect(pane.getByText("Hotel minibar")).toBeVisible();
+    await expect(pane.getByText("Hotel minibar", { exact: true })).toBeVisible();
     await classifyAllBusiness(financePage);
     await clickOp(financePage, "Continue to VAT summary");
     await expect(pane.getByText(rand(360)).first()).toBeVisible();

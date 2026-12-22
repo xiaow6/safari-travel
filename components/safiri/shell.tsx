@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { Avatar, Icon, Logo, ThemeToggle, useTheme } from "./atoms";
 import { useDemoConfig } from "./demo-context";
-import { roleLabel, useAuth } from "./auth-context";
+import { orgInitials, roleLabel, useAuth } from "./auth-context";
 
 type NavItem = { id: string; icon: string; label: string };
 type NavHeading = { heading: string };
@@ -20,7 +20,10 @@ export const Shell = ({
 }) => {
   useTheme(); // ensure mounted with theme
   const { mode } = useDemoConfig();
-  const { sessionRequired, user, signOut } = useAuth();
+  const { sessionRequired, user, me, signOut } = useAuth();
+  const org = me.organization;
+  // Design reference pages are for administrators in a signed-in workspace (D3); the demo keeps them.
+  const mayReference = !sessionRequired || user?.role === "admin";
   const displayName = sessionRequired && user ? `${user.firstName} ${user.lastName}` : "Sipho van Rooyen";
   const displayRole = sessionRequired && user ? [roleLabel(user.role), user.department].filter(Boolean).join(" · ") : "Director · Risk";
   const [showReference, setShowReference] = useState(false);
@@ -60,7 +63,7 @@ export const Shell = ({
         { id: "admin-notifications", icon: "mail", label: "Notifications" },
       ],
     }] : []),
-    ...(showReference ? [{
+    ...(showReference && mayReference ? [{
       label: "Design reference · preview only",
       items: [
         { id: "blueprint", icon: "layers", label: "Product blueprint" },
@@ -77,13 +80,15 @@ export const Shell = ({
           <Logo size={22} />
         </div>
 
-        <div className="shell-workspace">
-          <div className="shell-workspace-mark" aria-hidden="true">SB</div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="shell-workspace-name">Standard Bank Group</div>
-            <div className="shell-workspace-sub">Example workspace</div>
+        {(org || !sessionRequired) && (
+          <div className="shell-workspace" data-testid="workspace-org">
+            <div className="shell-workspace-mark" aria-hidden="true">{org ? orgInitials(org.name) : "D"}</div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="shell-workspace-name" title={org?.name ?? "Demo workspace"}>{org?.name ?? "Demo workspace"}</div>
+              <div className="shell-workspace-sub">{org ? (/sample/i.test(org.name) ? "Sample data" : "Workspace") : "Example data"}</div>
+            </div>
           </div>
-        </div>
+        )}
 
         <nav className="shell-nav">
           {groups.map((g, gi) => (
@@ -109,9 +114,11 @@ export const Shell = ({
               </div>
             </div>
           ))}
-          <button type="button" className="btn btn--ghost shell-reference-toggle" onClick={() => setShowReference(!showReference)} aria-expanded={showReference}>
-            <Icon name="layers" size={13}/> {showReference ? "Hide product reference" : "Product reference"}
-          </button>
+          {mayReference && (
+            <button type="button" className="btn btn--ghost shell-reference-toggle" onClick={() => setShowReference(!showReference)} aria-expanded={showReference}>
+              <Icon name="layers" size={13}/> {showReference ? "Hide product reference" : "Product reference"}
+            </button>
+          )}
         </nav>
 
         {sessionRequired ? (
@@ -129,8 +136,9 @@ export const Shell = ({
           <Avatar name={displayName} size={28} />
           <div className="shell-user-name" data-testid="signed-in-user">
             <div title={displayName}>{displayName}</div>
-            <div>{displayRole}</div>
+            <div title={displayRole}>{displayRole}</div>
           </div>
+          <div className="shell-user-actions">
           <button type="button" className={`btn btn--ghost btn--icon${active === "profile" ? " is-active" : ""}`} onClick={() => onNavigate("profile")} title="My profile" aria-label="My profile" aria-current={active === "profile" ? "page" : undefined}>
             <Icon name="user" size={15} />
           </button>
@@ -140,6 +148,7 @@ export const Shell = ({
               <Icon name="logout" size={15} />
             </button>
           )}
+          </div>
         </div>
       </aside>
 
