@@ -4,7 +4,9 @@
  * POST /api/admin/cost-centres  { code, budgetZarFy, name?, ownerId?, fiscalYear? }
  *      → 201 { costCentre }; 409 code_taken.
  * CostCentreView: { id, code, name, ownerId, ownerName, fiscalYear,
- *   budgetZarFy, spentZarFy (from bookings, read-only), remainingZarFy,
+ *   financialYear { from, to (YYYY-MM), startMonth (1–12), label },
+ *   budgetZarFy, spentZarFy (settled payments less refunds of its trips in
+ *   that financial year, as Reports counts spend; read-only), spentTripCount, remainingZarFy,
  *   utilisation (0–1+, null without a budget), people (active), inUse
  *   { people, trips }, updatedAt, updatedBy }.
  * Administrators only, SAFIRI_AUTH_MODE=required only. Audited

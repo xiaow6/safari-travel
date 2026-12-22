@@ -293,3 +293,63 @@ describe("getting-started progress from data (O6)", () => {
     assert.ok(finance.derivable < finance.steps.length);
   });
 });
+
+describe("cost centre spend agrees with Reports (X1)", () => {
+  it("settled payments less refunds of the trips charged to it, over the financial year the organisation sets", async () => {
+    const runner = await import("../lib/pipeline/runner");
+    const reports = await import("../lib/reports/summary");
+    const organisationRoute = await import("../app/api/admin/organisation/route");
+    // Scenario 03 booked and paid (demonstration sign-in builds it, as the presentation would).
+    process.env.SAFIRI_AUTH_MODE = "demo";
+    const fixture = scenarios.find((scenario) => scenario.id === "03")!;
+    const trip = await store.db.tx(() => runner.startTrip(fixture.seedPrompt, { initiatorId: fixture.seedActorId, pipeline: fixture.pipeline, tripSeed: structuredClone(fixture.seedTrip) as Partial<Trip> }));
+    const approved = await advanceRoute.POST(new Request("http://safiri.test/api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ opKey: "approve", expectedStage: "approve" }) }), params(trip.id));
+    assert.equal(approved.status, 200, await approved.clone().text());
+    process.env.SAFIRI_AUTH_MODE = "required";
+    const paid = store.db.state.trips.find((candidate) => candidate.id === trip.id)!;
+    assert.ok(paid.paymentRecord, "paid");
+    const centreId = paid.costCentreId;
+    const settledMonth = reports.saMonth(paid.paymentRecord!.settledAt)!;
+    const year = Number(settledMonth.slice(0, 4));
+    await store.db.tx(() => { store.db.state.costCentres.find((centre) => centre.id === centreId)!.fiscalYear = year; });
+
+    const listed = await read(await centresRoute.GET(await req(ADMIN, "GET")));
+    const centre = listed.body.costCentres.find((row: any) => row.id === centreId);
+    assert.ok(centre, listed.text);
+    assert.deepEqual(centre.financialYear, { from: `${year}-01`, to: `${year}-12`, startMonth: 1, label: `January – December ${year}` });
+    const summary = reports.buildSummary(store.db.state, ORG, reports.makePeriod(`${year}-01`, `${year}-12`) as never);
+    const row = summary.spend.byCostCentre.find((split) => split.key === centreId);
+    assert.ok(row, "Reports has the cost centre");
+    assert.equal(centre.spentZarFy, row.amountZar, "the same figure as the Reports row for the same months");
+    assert.equal(centre.spentZarFy, paid.paymentRecord!.chargedZar);
+    assert.ok(centre.spentTripCount >= 1);
+    assert.equal(centre.remainingZarFy, Math.round((centre.budgetZarFy - centre.spentZarFy) * 100) / 100);
+    const total = listed.body.costCentres.reduce((sum: number, row: any) => sum + (row.fiscalYear === year ? row.spentZarFy : 0), 0);
+    const inYear = summary.spend.byCostCentre.filter((split) => listed.body.costCentres.some((c: any) => c.id === split.key && c.fiscalYear === year)).reduce((sum, split) => sum + split.amountZar, 0);
+    assert.equal(Math.round(total * 100), Math.round(inYear * 100));
+
+    // A refund lowers it, as in Reports (net = gross − refunded).
+    await store.db.tx(() => {
+      paid.paymentRecord!.adjustments = [{ kind: "refund", amountZar: 1000, settledAt: paid.paymentRecord!.settledAt, changeRequestId: "CHG-x9", reference: "RFD-x9" } as never];
+      paid.paymentRecord!.chargedZar -= 1000;
+    });
+    const after = (await read(await centresRoute.GET(await req(ADMIN, "GET")))).body.costCentres.find((r: any) => r.id === centreId);
+    assert.equal(after.spentZarFy, centre.spentZarFy - 1000);
+
+    // The financial year is the organisation's setting, named by the year it ends: starting it in the
+    // payment's month puts that payment in the next financial year, so this year's spend is 0.
+    const org = await read(await organisationRoute.GET(await req(ADMIN, "GET")));
+    assert.equal(org.body.organization.financialYearStartMonth, 1);
+    const nextMonth = Number(settledMonth.slice(5, 7));
+    if (nextMonth > 1) {
+      const set = await read(await organisationRoute.PATCH(await req(ADMIN, "PATCH", { updatedAt: org.body.organization.updatedAt, financialYearStartMonth: nextMonth })));
+      assert.equal(set.status, 200, set.text);
+      assert.deepEqual(set.body.changed, ["financialYearStartMonth"]);
+      const moved = (await read(await centresRoute.GET(await req(ADMIN, "GET")))).body.costCentres.find((r: any) => r.id === centreId);
+      assert.equal(moved.spentZarFy, 0, `financial year ${year} now ends before the payment's month`);
+      assert.match(moved.financialYear.label, new RegExp(`${year - 1} – .* ${year}$`));
+      assert.equal(moved.financialYear.startMonth, nextMonth);
+    }
+    assert.equal((await read(await organisationRoute.PATCH(await req(ADMIN, "PATCH", { financialYearStartMonth: 13 })))).status, 400);
+  });
+});

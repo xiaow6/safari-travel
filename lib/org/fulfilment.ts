@@ -34,7 +34,7 @@ import { canViewTrip, holdsGrantFrom, tripAccess } from "../auth/access";
 import { convert } from "../expenses/fx-rates";
 import { CURRENCIES } from "../expenses/entry";
 import { dayText, randText } from "../expenses/types";
-import { queuePersonEmail } from "./outbox";
+import { queuePersonEmail, tripPage } from "./outbox";
 
 export const DEFAULT_TOLERANCE = { percent: 5, zar: 500 } as const;
 export const MAX_TOLERANCE_PERCENT = 100;
@@ -51,6 +51,15 @@ const round2 = (value: number) => Math.round(value * 100) / 100;
 const fullName = (user: User | undefined) => (user ? `${user.firstName} ${user.lastName}` : null);
 const userOf = (id: string | undefined) => (id ? db.state.users.find((user) => user.id === id) : undefined);
 const KIND_WORDS: Record<BookingLeg["kind"], string> = { flight: "flight", hotel: "hotel", ground: "ground transport", visa: "visa", meal: "meal" };
+
+/** "Thandi Nkosi", "Thandi Nkosi and Sipho Dlamini", "Thandi Nkosi and 4 others": the people travelling. */
+export function travellersText(trip: Trip): string {
+  const names = [...new Set(trip.travellerIds?.length ? trip.travellerIds : [trip.ownerId])].map((id) => fullName(userOf(id)) ?? "a colleague");
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names[0]} and ${names.length - 1} others`;
+}
+const supplierText = (vendor: string | undefined) => (vendor?.trim() ? ` (${vendor.trim()})` : "");
 
 /* ------------------------------------------------------------------ */
 /* Who                                                                  */
@@ -404,15 +413,16 @@ export function recordItem(desk: User, trip: Trip, key: string, input: RecordInp
     priceReview: review,
   });
   if (review === "requested") {
-    const traveller = fullName(userOf(trip.ownerId)) ?? "a colleague";
+    const recorder = fullName(desk) ?? "The travel desk";
     queuePersonEmail({
       orgId: trip.orgId, entry, recipientId: item.priceReview!.approverId, kind: "price-review", tripId: trip.id, at: new Date(),
-      subject: `Price check: ${KIND_WORDS[item.kind]} for ${traveller}'s trip to ${trip.destination}`,
+      subject: `Price check: ${KIND_WORDS[item.kind]} for the trip to ${trip.destination} on ${dayText(trip.startDate)}`,
       paragraphs: [
-        `The travel desk paid ${randText(item.paid!.amountZar)} for the ${KIND_WORDS[item.kind]} (${leg.vendor}) on ${traveller}'s trip to ${trip.destination}, ${dayText(trip.startDate)}. You approved ${randText(item.approvedZar)}: ${randText(item.differenceZar!)} more${item.differencePercent !== null ? ` (${item.differencePercent} %)` : ""}.`,
-        "It is not issued until you approve or decline the new price. Sign in to Safiri to decide.",
+        `${recorder} of the travel desk paid ${randText(item.paid!.amountZar)} for the ${KIND_WORDS[item.kind]}${supplierText(leg.vendor)} on the trip to ${trip.destination}, ${dayText(trip.startDate)} to ${dayText(trip.endDate)}, for ${travellersText(trip)}.`,
+        `You approved ${randText(item.approvedZar)}, so this is ${randText(item.differenceZar!)} more${item.differencePercent !== null ? ` (${item.differencePercent} %)` : ""}.`,
+        "It is not issued until you approve or decline the new price. Sign in to Safiri to decide; decisions are never made from this e-mail.",
       ],
-      link: `/trips/${encodeURIComponent(trip.id)}`,
+      link: tripPage(trip.id),
     });
   }
   return { replacedKey };
@@ -438,9 +448,13 @@ export function decidePrice(approver: User, trip: Trip, key: string, decision: u
   if (review.state === "declined") {
     queuePersonEmail({
       orgId: trip.orgId, entry, recipientId: item.updatedBy, kind: "price-review-result", tripId: trip.id, at: new Date(),
-      subject: `Price declined: ${KIND_WORDS[item.kind]} for the trip to ${trip.destination}`,
-      paragraphs: [`${fullName(approver)} declined ${randText(review.amountZar)} for the ${KIND_WORDS[item.kind]}: "${words}". Record another price or option before issuing it.`],
-      link: `/trips/${encodeURIComponent(trip.id)}`,
+      subject: `Price declined: ${KIND_WORDS[item.kind]} for the trip to ${trip.destination} on ${dayText(trip.startDate)}`,
+      paragraphs: [
+        `${fullName(approver)} declined the ${randText(review.amountZar)} you recorded for the ${KIND_WORDS[item.kind]}${supplierText(currentLegs(trip).find((entry) => entry.key === key)?.leg.vendor)} on the trip to ${trip.destination} for ${travellersText(trip)}.`,
+        `Their reason: "${words}"`,
+        "Record another price or option before issuing it.",
+      ],
+      link: tripPage(trip.id),
     });
   }
 }
@@ -469,16 +483,17 @@ export function issueItem(desk: User, trip: Trip, key: string): { completed: boo
   for (const recipientId of who) {
     queuePersonEmail({
       orgId: trip.orgId, entry, recipientId, kind: "tickets-issued", tripId: trip.id, at: new Date(),
-      subject: `Your tickets for ${trip.destination} are ready`,
+      subject: trip.travellerIds.includes(recipientId) || !trip.travellerIds.length ? `Your tickets for ${trip.destination} are ready` : `Tickets for the trip to ${trip.destination} are ready (${travellersText(trip)})`,
       paragraphs: [
-        `The travel desk has issued everything for the trip to ${trip.destination}, ${dayText(trip.startDate)} to ${dayText(trip.endDate)}.`,
-        ...legs.map(({ leg: booked, key: k }) => {
+        `The travel desk has issued everything for the trip to ${trip.destination}, ${dayText(trip.startDate)} to ${dayText(trip.endDate)}, for ${travellersText(trip)}.`,
+        legs.map(({ leg: booked, key: k }) => {
           const record = trip.fulfilment!.items.find((candidate) => candidate.legKey === k)!;
-          return `${KIND_WORDS[booked.kind][0].toUpperCase()}${KIND_WORDS[booked.kind].slice(1)} · ${record.supplier ?? booked.vendor}: reference ${record.supplierReference}${record.file ? " (document in Safiri)" : ""}`;
-        }),
-        "Sign in to Safiri to download the e-tickets and vouchers.",
+          const supplier = record.supplier?.trim() || booked.vendor?.trim();
+          return `• ${KIND_WORDS[booked.kind][0].toUpperCase()}${KIND_WORDS[booked.kind].slice(1)}${supplier ? ` · ${supplier}` : ""}: reference ${record.supplierReference}${record.file ? " (document in Safiri)" : ""}`;
+        }).join("\n"),
+        legs.some(({ key: k }) => trip.fulfilment!.items.find((candidate) => candidate.legKey === k)?.file) ? "Sign in to Safiri to download the e-tickets and vouchers." : "Sign in to Safiri to see the trip.",
       ],
-      link: `/trips/${encodeURIComponent(trip.id)}`,
+      link: tripPage(trip.id),
     });
   }
   return { completed: true };

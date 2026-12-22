@@ -461,3 +461,98 @@ describe("approvers' daily digest (G5)", () => {
     assert.equal(store.verifyAuditChain(), -1);
   });
 });
+
+describe("e-mail templates read right with real names and open the right page (X4)", () => {
+  it("price check, price declined, tickets issued and the digest: greeting, names, dates, money, a working link", async () => {
+    const SITE = "https://safiri.example.co.za";
+    process.env.SAFIRI_PUBLIC_URL = `${SITE}/`;
+    try {
+      const { readFile } = await import("node:fs/promises");
+      const app = await readFile(new URL("../components/safiri/App.tsx", import.meta.url), "utf8");
+      // The single-page app's own routes: /#trip/<id> opens a trip, /#approvals the approval queue.
+      assert.match(app, /hash\.startsWith\("trip\/"\)/);
+      assert.match(app, /case "approvals":/);
+
+      const { trip, approver } = await bookedTrip();
+      required();
+      await grantDesk();
+      const users = store.db.state.users;
+      const nameOf = (id: string) => { const u = users.find((c) => c.id === id)!; return `${u.firstName} ${u.lastName}`; };
+      const firstOf = (id: string) => users.find((c) => c.id === id)!.firstName;
+      const tripLink = `${SITE}/#trip/${encodeURIComponent(trip.id)}`;
+      const outbox = () => store.db.state.notificationOutbox;
+      const check = (row: { text: string; html: string; subject: string; recipientId: string }, link: string) => {
+        assert.ok(row.text.startsWith(`Hello ${firstOf(row.recipientId)},`), row.text);
+        assert.ok(row.text.includes(`Open in Safiri: ${link}`), row.text);
+        assert.ok(row.html.includes(`<a href="${link.replace(/&/g, "&amp;")}">Open in Safiri</a>`), row.html);
+        for (const bad of [/undefined|null|NaN|\[object/, /\d{4}-\d{2}-\d{2}/, /\/trips\//, /a colleague/]) {
+          assert.doesNotMatch(row.subject, bad);
+          assert.doesNotMatch(row.text, bad, `${bad} in ${row.text}`);
+        }
+      };
+      const queue = await read(await deskTrips.GET(await req(DESK, "GET")));
+      const items: any[] = queue.body.trips.find((row: any) => row.tripId === trip.id).items;
+      const travellers = trip.travellerIds.length;
+
+      let mark = outbox().length;
+      const [first, ...rest] = items;
+      assert.equal((await record(DESK, trip.id, first.legKey, { supplierReference: "REF-A1", paidAmount: first.approvedZar + 5000, paidCurrency: "ZAR" })).status, 200);
+      const check1 = outbox().slice(mark).find((row) => (row.kind as string) === "price-review")!;
+      check(check1, tripLink);
+      assert.equal(check1.recipientId, approver);
+      assert.match(check1.subject, new RegExp(`^Price check: \\w[\\w ]* for the trip to ${trip.destination} on \\d{1,2} \\w+ 2026$`));
+      assert.ok(check1.text.includes(`${nameOf(DESK)} of the travel desk paid`), check1.text);
+      assert.ok(check1.text.includes(travellers > 2 ? `${nameOf(trip.travellerIds[0])} and ${travellers - 1} others` : nameOf(trip.travellerIds[0])), check1.text);
+      assert.match(check1.text, /R\u00A0[\d\u00A0]+\.\d\d more/);
+
+      mark = outbox().length;
+      assert.equal((await read(await deskPrice.POST(await req(approver, "POST", { decision: "decline", note: "Book the earlier flight." }), itemParams(trip.id, first.legKey)))).status, 200);
+      const declined = outbox().slice(mark).find((row) => (row.kind as string) === "price-review-result")!;
+      check(declined, tripLink);
+      assert.equal(declined.recipientId, DESK);
+      assert.ok(declined.text.includes(`${nameOf(approver)} declined the R`), declined.text);
+      assert.ok(declined.text.includes('Their reason: "Book the earlier flight."'));
+
+      // Issue every leg: tickets-issued to the owner and each traveller.
+      assert.equal((await record(DESK, trip.id, first.legKey, { paidAmount: first.approvedZar, paidCurrency: "ZAR" }, first.kind === "flight" ? PNG() : undefined)).status, 200);
+      for (const item of rest) assert.equal((await record(DESK, trip.id, item.legKey, { supplierReference: `REF-${item.kind}`, paidAmount: item.approvedZar, paidCurrency: "ZAR" }, item.kind === "flight" ? PNG() : undefined)).status, 200);
+      mark = outbox().length;
+      for (const item of items) assert.equal((await issue(DESK, trip.id, item.legKey)).status, 200);
+      const issued = outbox().slice(mark).filter((row) => (row.kind as string) === "tickets-issued");
+      assert.ok(issued.length >= 1);
+      for (const row of issued) {
+        check(row, tripLink);
+        assert.match(row.text, /^• \w/m, "one line per booking");
+        assert.match(row.text, /reference REF-/);
+        assert.match(row.subject, trip.travellerIds.includes(row.recipientId) ? /^Your tickets for / : /^Tickets for the trip to .* are ready \(/);
+      }
+
+      // The digest: one link to the queue and one per waiting trip.
+      const fixture = scenarios.find((scenario) => scenario.id === "03")!;
+      const waiting = await store.db.tx(() => runner.startTrip(fixture.seedPrompt, { initiatorId: fixture.seedActorId, pipeline: fixture.pipeline, tripSeed: structuredClone(fixture.seedTrip) as Partial<Trip> }));
+      const digestApprover = waiting.approvalWorkflow!.steps.find((step) => step.key === "approve")!.actorId;
+      assert.equal((await read(await digestRoute.PATCH(await req(ADMIN, "PATCH", { enabled: true, hour: 7 })))).status, 200);
+      await timers.runApprovalTimers(new Date("2026-12-28T06:00:00Z"));
+      const digest = outbox().find((row) => (row.kind as string) === "approval-digest" && row.recipientId === digestApprover)!;
+      assert.ok(digest, "digest sent");
+      check(digest, `${SITE}/#approvals`);
+      assert.ok(digest.text.includes(`• ${nameOf(waiting.ownerId)} to ${waiting.destination}`), digest.text);
+      assert.ok(digest.text.includes(`  ${SITE}/#trip/${encodeURIComponent(waiting.id)}`), "a link per waiting trip");
+      const preview = await read(await digestRoute.GET(await req(ADMIN, "GET", undefined, `http://safiri.test/api?preview=${digestApprover}`)));
+      assert.equal(preview.body.preview.approvals.find((a: any) => a.tripId === waiting.id).link, `${SITE}/#trip/${encodeURIComponent(waiting.id)}`);
+      if (process.env.SAFIRI_PRINT_EMAILS) for (const row of [check1, declined, issued[0], digest]) console.log(`--- ${row.kind} → ${row.to}\nSubject: ${row.subject}\n\n${row.text}\n`);
+
+      // Without SAFIRI_PUBLIC_URL there is no link, and the e-mail says where to look instead.
+      delete process.env.SAFIRI_PUBLIC_URL;
+      assert.equal((await read(await deskReopen.POST(await req(DESK, "POST", { reason: "Wrong reference." }), itemParams(trip.id, first.legKey)))).status, 200);
+      mark = outbox().length;
+      assert.equal((await issue(DESK, trip.id, first.legKey)).status, 200);
+      for (const row of outbox().slice(mark)) {
+        assert.doesNotMatch(row.text, /https?:\/\//);
+        assert.match(row.text, /Open Safiri to see the details\.$/);
+      }
+    } finally {
+      delete process.env.SAFIRI_PUBLIC_URL;
+    }
+  });
+});

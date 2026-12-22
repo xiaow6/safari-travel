@@ -125,6 +125,7 @@ const ROUTE_FILES = {
   deskFile: "../app/api/travel-desk/trips/[id]/items/[key]/file/route",
   priceReviews: "../app/api/travel-desk/price-reviews/route",
   tolerance: "../app/api/admin/fulfilment-tolerance/route",
+  signIn: "../app/api/admin/sign-in/route",
   travelling: "../app/api/travelling/route",
   feedback: "../app/api/feedback/route",
   adminFeedback: "../app/api/admin/feedback/route",
@@ -569,6 +570,8 @@ const CASES: Case[] = [
   { name: "GET /api/travel-desk/price-reviews", call: (c) => routes.priceReviews.GET(get("/api/travel-desk/price-reviews", c)), expect: SIGNED_IN },
   { name: "GET /api/admin/fulfilment-tolerance", call: (c) => routes.tolerance.GET(get("/api/admin/fulfilment-tolerance", c)), expect: ADMIN_OWN_ORG() },
   { name: "PATCH /api/admin/fulfilment-tolerance", call: (c) => routes.tolerance.PATCH(post("/api/admin/fulfilment-tolerance", { percent: 4 }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
+  { name: "GET /api/admin/sign-in", call: (c) => routes.signIn.GET(get("/api/admin/sign-in", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PATCH /api/admin/sign-in", call: (c) => routes.signIn.PATCH(post("/api/admin/sign-in", { passwordSignIn: "allowed" }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
   // Who is travelling: organisation-wide for admin and finance, the reporting line for managers.
   { name: "GET /api/travelling", call: (c) => routes.travelling.GET(get("/api/travelling?from=2026-01-01&to=2026-03-31", c)), expect: TRAVELLING },
   { name: "POST /api/feedback", call: (c) => routes.feedback.POST(post("/api/feedback", { page: "hub", text: "A matrix note." }, c)), expect: row(201) },

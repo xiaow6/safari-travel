@@ -31,6 +31,17 @@ export interface Organization {
   shortName?: string;
   /** IATA city code a person's trips start from when they have no base city of their own. Missing means none. */
   defaultBaseCity?: string;
+  /**
+   * Who may sign in with a password (lib/auth/oidc/policy.ts). "allowed" (also
+   * when missing): everyone with a password. "administrators": administrators
+   * only, everyone else uses single sign-on. "off": nobody; single sign-on only.
+   * The last two need single sign-on configured.
+   */
+  passwordSignIn?: "allowed" | "administrators" | "off";
+  passwordSignInUpdatedAt?: string;
+  passwordSignInUpdatedBy?: string;
+  /** First month (1–12) of the financial year; cost centre budgets run over it (lib/org/financial-year.ts). Missing means January. */
+  financialYearStartMonth?: number;
   /** Last save of name, short name, home country or default base city (lost-update guard). Missing on older records. */
   identityUpdatedAt?: string;
   identityUpdatedBy?: string;
@@ -328,7 +339,13 @@ export interface CostCentre {
   code: string;
   ownerId: string;
   budgetZarFy: number;
+  /**
+   * Stored estimate from the seed and older records; NOT spend. The spend an
+   * administrator sees is computed from settled payments less refunds
+   * (lib/org/financial-year.ts costCentreSpend), as Reports does.
+   */
   spentZarFy: number;
+  /** The financial year of the budget, named by the calendar year in which it ends (lib/org/financial-year.ts). */
   fiscalYear: number;
   /** Display name beside the code (lib/org/cost-centres.ts). Missing on older records. */
   name?: string;
