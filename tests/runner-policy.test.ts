@@ -215,8 +215,10 @@ describe("traveller auto-fill", () => {
 
     let trip = await tx(() => runner.startTrip("Take 4 of my team to Cape Town from 2030-09-17 to 2030-09-19.", { initiatorId: "USR-sipho" }));
     trip = await tx(() => runner.clarifyTrip(trip.id, "Johannesburg"));
-    assert.equal(trip.travellerIds.length, 4);
-    assert.ok(trip.travellerIds.every((id) => !gone.some((u) => u.id === id)), "clarify skips deactivated users");
+    // A typed count names nobody (round 12 Z2): the seats wait to be named.
+    assert.deepEqual(trip.travellerIds, ["USR-sipho"]);
+    assert.equal(trip.unnamedTravellers, 3);
+    assert.ok(trip.travellerIds.every((id) => !gone.some((u) => u.id === id)), "clarify adds no deactivated users");
   });
 });
 

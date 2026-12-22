@@ -930,11 +930,13 @@ describe("required mode: tightened entries", () => {
     peers[1].orgId = "ORG-elsewhere";
     const { cookie } = await login("USR-sipho");
     const fixture = scenarios.find((item) => item.id === "03")!;
-    // No seed: the party size comes from the prompt ("Take 5 of my Risk team…"), so the runner picks.
+    // No seed: the party size comes from the prompt ("Take 5 of my Risk team…").
+    // Nobody is named, so nobody is picked (round 12 Z2): four seats wait to be named.
     const result = await start(cookie, { prompt: fixture.seedPrompt });
     assert.equal(result.status, 200, JSON.stringify(result.body));
     const trip = result.body.trip as Trip;
-    assert.equal(trip.travellerIds.length, 5, "the party size is kept");
+    assert.deepEqual(trip.travellerIds, ["USR-sipho"], "nobody is guessed");
+    assert.equal((trip.travellerIds.length + (trip.unnamedTravellers ?? 0)), 5, "the party size is kept");
     // The runner's own choice (travelCompanions) skips unusable colleagues, so nothing needs replacing.
     assert.ok(!store.db.state.auditLog.some((entry) => entry.subjectId === trip.id && entry.action === "trip:travellers:replaced-unavailable"));
     for (const id of trip.travellerIds) {

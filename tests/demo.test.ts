@@ -121,12 +121,33 @@ async function advance(trip: Trip, opKey: string, actorId = "USR-sipho"): Promis
  * A typed request waits at plan for its traveller (round 10 R1): check it
  * stopped there with a prepared cart, then submit it as the owner would.
  */
-async function submitTyped(trip: Trip): Promise<Trip> {
+async function submitTyped(trip: Trip, justification?: string): Promise<Trip> {
   assert.equal(trip.stage, "plan", "a typed request is not submitted by Safiri");
   assert.equal(trip.reviewBeforeSubmit, true);
   assert.ok(trip.bookings.length > 0, "the cart is prepared for review");
   assert.equal(trip.approvals.length, 0);
-  return tripResponse(await advanceRoute.POST(request({ opKey: "confirm-plan", actorId: trip.ownerId, expectedStage: "plan" }), params(trip.id)));
+  trip = await nameUnnamed(trip);
+  return tripResponse(await advanceRoute.POST(request({ opKey: "confirm-plan", actorId: trip.ownerId, expectedStage: "plan", ...(justification ? { justification } : {}) }), params(trip.id)));
+}
+
+/**
+ * "for 5 travellers" with nobody named leaves seats to be named (round 12
+ * Z2); name them from the owner's department with the form operation.
+ */
+async function nameUnnamed(trip: Trip): Promise<Trip> {
+  const open = trip.unnamedTravellers ?? 0;
+  if (open === 0) return trip;
+  const owner = store.db.state.users.find((u) => u.id === trip.ownerId)!;
+  const colleagues = store.db.state.users
+    .filter((u) => u.orgId === owner.orgId && u.department === owner.department && !u.deactivatedAt && !trip.travellerIds.includes(u.id) && /^USR-\d+$/.test(u.id))
+    .slice(0, open);
+  assert.equal(colleagues.length, open, "enough colleagues to name");
+  const named = await tripResponse(await advanceRoute.POST(request({
+    opKey: "update-brief", actorId: trip.ownerId, expectedStage: "plan",
+    args: { travellerIds: [...trip.travellerIds, ...colleagues.map((u) => u.id)], unnamedTravellers: 0 },
+  }), params(trip.id)));
+  assert.equal(named.unnamedTravellers, undefined);
+  return named;
 }
 
 /**
@@ -245,7 +266,10 @@ describe("Offline demo product flow", () => {
       justification: "Whole review team must attend the FSCA session in person.",
     })));
     assert.equal(prepared.submissionHold, undefined, "the reason given with the request is kept for submission");
-    const trip = await submitTyped(prepared);
+    assert.equal(prepared.travellerIds.length, 1, "nobody is named, so nobody is guessed");
+    assert.equal(prepared.unnamedTravellers, 4, "four seats wait to be named");
+    // Naming them re-plans the cart, so the reason is given again at submission.
+    const trip = await submitTyped(prepared, "Whole review team must attend the FSCA session in person.");
     assert.equal(trip.origin, "Johannesburg");
     assert.equal(trip.destination, "Cape Town");
     assert.equal(trip.startDate.slice(0, 10), "2030-09-17");
@@ -261,7 +285,7 @@ describe("Offline demo product flow", () => {
   });
 
   it("the same over-policy request without a reason stays at plan, marked for the traveller's reason", async () => {
-    const trip = await tripResponse(await startRoute.POST(request({
+    let trip = await tripResponse(await startRoute.POST(request({
       prompt: "Book a trip from Johannesburg to Cape Town for 5 travellers from 2030-09-17 to 2030-09-19 for the FSCA review.",
     })));
     assert.equal(trip.stage, "plan");
@@ -271,6 +295,9 @@ describe("Offline demo product flow", () => {
     assert.ok(trip.submissionHold?.ruleIds.includes("R02-tier-cap"));
     assert.equal(trip.approvals.length, 0);
     assertNotBooked(trip);
+    // Seats nobody named are refused first; the trip stays as it is.
+    await rejectAdvance(trip, { opKey: "confirm-plan", actorId: trip.ownerId }, 409);
+    trip = await nameUnnamed(trip);
     await rejectAdvance(trip, { opKey: "confirm-plan", actorId: trip.ownerId }, 422);
     const submitted = await tripResponse(await advanceRoute.POST(request({ opKey: "confirm-plan", actorId: trip.ownerId, justification: "Whole review team must attend the FSCA session in person." }), params(trip.id)));
     assert.equal(submitted.stage, "approve");
@@ -1129,6 +1156,8 @@ describe("Demo persistence across process restarts", () => {
         const { startTrip, advanceTrip } = require('./lib/pipeline/runner.ts');
         ensureBooted();
         const trip = await db.tx(() => startTrip('Book a trip from Johannesburg to Cape Town for 2 travellers from 2030-09-17 to 2030-09-19.', { initiatorId: 'USR-sipho' }));
+        const colleague = db.state.users.find(u => u.orgId === trip.orgId && /^USR-\\d+$/.test(u.id) && !u.deactivatedAt);
+        await db.tx(() => advanceTrip(trip.id, 'update-brief', { actorId: 'USR-sipho', args: { travellerIds: ['USR-sipho', colleague.id], unnamedTravellers: 0 } }));
         await db.tx(() => advanceTrip(trip.id, 'confirm-plan', { actorId: 'USR-sipho' }));
         // Rewrite the cart into the shape older versions saved.
         await db.tx(() => {

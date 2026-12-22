@@ -31,7 +31,9 @@ import { holdsGrantFrom } from "../auth/access";
 import { assertClaimHasReceipts, assertClaimReviewed, decideReceipt, OPEN_STATES, screenClaim } from "../expenses/queue";
 import { getAuthMode } from "../server/config";
 import { getRuntimeMode } from "../server/config";
-import { baseCityFor, parseDemoBrief, runDemoStage, syncExpenseTotal, type BriefContext } from "./demo";
+import { applyParty, baseCityFor, parseDemoBrief, runDemoStage, syncExpenseTotal, type BriefContext } from "./demo";
+import { BriefEditError, checkBriefFields, peopleOf, readBriefEdit, type BriefChanges } from "./brief-edit";
+import { partySize } from "./party-size";
 import { sampleExpenseReceipts, scenarioForSeedCart } from "./scenarios";
 import { assertDestinationAllowed, assertSubmissionJustified, cleanJustification, evaluateTripPolicy, holdForJustification, recordJustification, recordPolicyAtSubmission, refreshTripPolicy, submissionNeedsJustification } from "../policy";
 import { RequoteError, requoteExpiredLegs } from "../providers/requote";
@@ -102,6 +104,17 @@ export interface ParsedBrief {
   departByLocal?: string;
   /** Anything else worth preserving — meeting venue, hotel preferences, etc. */
   notes?: string;
+  /** Who travels, when the organisation's people were known (round 12 Z2): named colleagues and seats still to be named. */
+  party?: { namedIds: string[]; unnamed: number };
+}
+
+/** What the intake knows about the requester: base city, and the organisation's people for names. */
+export function briefContextFor(ownerId: string): BriefContext {
+  const owner = db.state.users.find((u) => u.id === ownerId);
+  return {
+    baseCity: baseCityFor(ownerId),
+    ...(owner ? { people: peopleOf(owner.orgId, owner.id), self: { id: owner.id, firstName: owner.firstName, lastName: owner.lastName, department: owner.department } } : {}),
+  };
 }
 
 export type BriefParseResult =
@@ -122,6 +135,16 @@ export interface BriefTurn {
  * round-trip. Ask.
  */
 export async function parseBriefConversation(
+  turns: BriefTurn[],
+  opts: { deterministic?: boolean; context?: BriefContext } = {},
+): Promise<BriefParseResult> {
+  const result = await parseBriefWithModelOrLocal(turns, opts);
+  // Names are always resolved against the organisation here, whichever parser read the text.
+  if (!opts.context?.people || result.brief.party) return result;
+  return applyParty(result, turns, opts.context, turns.some((t) => t.role === "user" && /[\u3400-\u9fff]/.test(t.content)));
+}
+
+async function parseBriefWithModelOrLocal(
   turns: BriefTurn[],
   opts: { deterministic?: boolean; context?: BriefContext } = {},
 ): Promise<BriefParseResult> {
@@ -344,7 +367,7 @@ export async function startTrip(
   const briefNeeded = !hasCompleteSeed && pipeline === "booking";
   const intakePrompt = [prompt, tripSeed.origin && `from ${tripSeed.origin}`, tripSeed.destination && `to ${tripSeed.destination}`, tripSeed.startDate && `depart ${String(tripSeed.startDate).slice(0, 10)}`, tripSeed.endDate && `return ${String(tripSeed.endDate).slice(0, 10)}`].filter(Boolean).join(". ");
   const parseResult: BriefParseResult = briefNeeded
-    ? await parseBriefConversation([{ role: "user", content: intakePrompt }], { ...opts, context: { baseCity: baseCityFor(explicitOwnerId ?? initiator.id) } })
+    ? await parseBriefConversation([{ role: "user", content: intakePrompt }], { ...opts, context: briefContextFor(explicitOwnerId ?? initiator.id) })
     : { status: "complete", brief: {} };
   const brief = parseResult.brief;
   const needsClarification = parseResult.status === "needs-clarification";
@@ -358,6 +381,14 @@ export async function startTrip(
   // Resolve traveller list: explicit > paxCount-based teammate lookup > [initiator].
   // Teammates are filled in from active members only.
   let travellerIds = explicitTravellerIds;
+  // A typed request names its travellers (round 12 Z2): named colleagues
+  // travel, seats counted but not named wait to be named. A fixture's party
+  // size (tripSeed.paxCount) still fills seats with colleagues.
+  let unnamedTravellers = 0;
+  if (!travellerIds && seedPartySize === null && brief.party) {
+    travellerIds = [initiator.id, ...brief.party.namedIds.filter((id) => id !== initiator.id)];
+    unnamedTravellers = brief.party.unnamed;
+  }
   if (!travellerIds) {
     if (paxCount > 1) {
       // Colleagues who would approve the trip are picked only when nobody else is available.
@@ -425,6 +456,7 @@ export async function startTrip(
   // typed waits at plan for that person to review it and submit (round 10 R1).
   const fixtureCart = Array.isArray(tripSeed.bookings) && tripSeed.bookings.length > 0;
   if (pipeline === "booking" && !fixtureCart) trip.reviewBeforeSubmit = true;
+  if (unnamedTravellers > 0) trip.unnamedTravellers = unnamedTravellers;
   trip.brief = {
     ...trip.brief,
     status: needsClarification ? "needs-clarification" : "complete",
@@ -534,15 +566,28 @@ export async function openBriefEdit(
   if (trip.stage && trip.stage !== "plan") {
     throw new Error(`cannot edit brief once stage advanced to ${trip.stage}`);
   }
+  if (trip.brief?.editing) return trip;
   const now = new Date().toISOString();
-  const q = question?.trim() || "What would you like to change? You can update destination, dates, traveller count, anything.";
+  const q = question?.trim() || "What would you like to change? You can change the destination, the departure city, the dates or who travels, for example \"add Ayesha Patel\" or \"return on 16 January\". Nothing changes until you answer.";
   const conversation = trip.brief?.conversation ?? [];
   conversation.push({ role: "assistant", content: q, at: now });
+  // The trip, its cart and total stay as they are while the question is open
+  // (round 12 Z3); the brief view shows the current values.
   trip.brief = {
     ...trip.brief,
     status: "needs-clarification",
     pendingQuestion: q,
     missing: [],
+    missingLabels: [],
+    understood: {
+      origin: trip.origin || undefined,
+      destination: trip.destination || undefined,
+      startDate: trip.startDate,
+      endDate: trip.endDate,
+      paxCount: partySize(trip),
+      originFromBase: trip.brief?.originFromBase,
+    },
+    editing: { openedAt: now, since: conversation.length - 1 },
     conversation,
   };
   trip.updatedAt = now;
@@ -573,13 +618,15 @@ export async function clarifyTrip(
   if (trip.brief?.status !== "needs-clarification") {
     throw new NotAwaitingClarificationError();
   }
+  // An answer to "What would you like to change?" changes only what it names.
+  if (trip.brief.editing) return answerBriefEdit(trip, userReply, opts);
 
   const now = new Date().toISOString();
   const conversation = trip.brief.conversation ?? [];
   conversation.push({ role: "user", content: userReply, at: now });
 
   const turns: BriefTurn[] = conversation.map((c) => ({ role: c.role, content: c.content }));
-  const parseResult = await parseBriefConversation(turns, { ...opts, context: { baseCity: baseCityFor(trip.ownerId) } });
+  const parseResult = await parseBriefConversation(turns, { ...opts, context: briefContextFor(trip.ownerId) });
 
   if (parseResult.status === "needs-clarification") {
     conversation.push({
@@ -621,7 +668,12 @@ export async function clarifyTrip(
   if (b.origin) trip.origin = b.origin;
   if (b.startDate) trip.startDate = b.startDate;
   if (b.endDate) trip.endDate = b.endDate;
-  if (b.paxCount && trip.travellerIds.length !== b.paxCount) {
+  if (b.party) {
+    // Named colleagues travel; counted seats nobody named wait to be named (round 12 Z2).
+    trip.travellerIds = [trip.ownerId, ...b.party.namedIds.filter((id) => id !== trip.ownerId)];
+    if (b.party.unnamed > 0) trip.unnamedTravellers = b.party.unnamed;
+    else delete trip.unnamedTravellers;
+  } else if (b.paxCount && trip.travellerIds.length !== b.paxCount) {
     // Expand traveller list using teammates from the same dept.
     const initiator = db.state.users.find((u) => u.id === trip.ownerId);
     if (initiator) {
@@ -682,6 +734,125 @@ export async function clarifyTrip(
       /* soft fail — user can still see brief view and confirm manually */
     }
   }
+  return trip;
+}
+
+/* ------------------------------------------------------------ */
+/* Brief edits at PLAN (round 12 Z1, Z3, Z4)                      */
+/* ------------------------------------------------------------ */
+
+export const BRIEF_EDIT_APPLIED = "trip:brief:edit-applied";
+export const BRIEF_EDIT_KEPT = "trip:brief:edit-kept";
+export const BRIEF_EDIT_ASKED = "trip:brief:edit-asked";
+
+/** Only the owner, or someone booking on their behalf, changes the brief. */
+function assertBriefEditor(trip: Trip, actorId: string): User | undefined {
+  const actor = db.state.users.find((u) => u.id === actorId);
+  if (actorId === trip.ownerId) return actor;
+  if (getAuthMode() !== "required") return actor;
+  if (actor && holdsGrantFrom(actor, trip.ownerId)) return actor;
+  throw new Error("actor not allowed: only the trip's owner, or someone booking on their behalf, can change the brief.");
+}
+
+function assertAtPlan(trip: Trip): void {
+  if ((trip.stage ?? "plan") !== "plan") throw new BriefEditError(`The brief can only be changed before the trip is submitted (it is at ${trip.stage}).`, "stage", 409);
+  if (trip.pipeline === "expense") throw new BriefEditError("An expense claim has no brief to change.", "pipeline", 409);
+}
+
+/** Close the edit question and show the brief as complete again. */
+function closeBriefEdit(trip: Trip): void {
+  trip.brief = {
+    ...trip.brief,
+    status: "complete",
+    pendingQuestion: undefined,
+    missing: undefined,
+    missingLabels: undefined,
+    understood: undefined,
+    editing: undefined,
+  };
+}
+
+/** "Keep it as it is": the open edit closes; nothing about the trip changes. */
+async function keepBrief(trip: Trip, actorId: string): Promise<Trip> {
+  assertAtPlan(trip);
+  assertBriefEditor(trip, actorId);
+  if (!trip.brief?.editing) return trip;
+  const at = new Date().toISOString();
+  trip.brief.conversation = [...(trip.brief.conversation ?? []), { role: "user", content: "Keep it as it is.", at }];
+  closeBriefEdit(trip);
+  trip.updatedAt = at;
+  appendAudit({ orgId: trip.orgId, actorId, actorKind: "human", action: BRIEF_EDIT_KEPT, subjectKind: "trip", subjectId: trip.id, payload: { businessAt: businessNowIso() } });
+  return trip;
+}
+
+/** Explicit fields from a form (operation "update-brief"): validated, applied, re-planned. */
+async function updateBrief(trip: Trip, actorId: string, args: Record<string, unknown> | undefined, opts: AdvanceOpts): Promise<Trip> {
+  assertAtPlan(trip);
+  const actor = assertBriefEditor(trip, actorId);
+  const changes = checkBriefFields(trip, args, actor, businessToday(), getAuthMode() === "required");
+  return applyBriefEdit(trip, changes, actorId, "form", opts);
+}
+
+/** A typed answer to the edit question. */
+async function answerBriefEdit(trip: Trip, reply: string, opts: { strict?: boolean; deterministic?: boolean }): Promise<Trip> {
+  assertAtPlan(trip);
+  const at = new Date().toISOString();
+  const conversation = trip.brief!.conversation ?? [];
+  conversation.push({ role: "user", content: reply, at });
+  trip.brief!.conversation = conversation;
+  const since = trip.brief!.editing!.since;
+  const turns = conversation.slice(since + 1).map((c) => ({ role: c.role, content: c.content }));
+  const reading = readBriefEdit(trip, turns, businessToday());
+  if (reading.keep) return keepBrief(trip, trip.ownerId);
+  if (reading.question) {
+    conversation.push({ role: "assistant", content: reading.question, at: new Date().toISOString() });
+    trip.brief = { ...trip.brief, pendingQuestion: reading.question };
+    trip.updatedAt = new Date().toISOString();
+    appendAudit({ orgId: trip.orgId, actorId: trip.ownerId, actorKind: "human", action: BRIEF_EDIT_ASKED, subjectKind: "trip", subjectId: trip.id, payload: { reply, question: reading.question } });
+    return trip;
+  }
+  return applyBriefEdit(trip, reading.changes, trip.ownerId, "typed", opts);
+}
+
+/**
+ * Apply brief changes and prepare a new cart for the trip as it now is: the
+ * same plan stage as a new request, and the trip waits at PLAN for review.
+ */
+async function applyBriefEdit(trip: Trip, changes: BriefChanges, actorId: string, via: "typed" | "form", opts: { strict?: boolean; deterministic?: boolean }): Promise<Trip> {
+  const before = { origin: trip.origin, destination: trip.destination, startDate: trip.startDate, endDate: trip.endDate, travellerIds: [...trip.travellerIds], unnamedTravellers: trip.unnamedTravellers ?? 0, costCentreId: trip.costCentreId };
+  const at = (d: string) => `${d}T09:00:00.000Z`;
+  if (changes.origin) { trip.origin = changes.origin; if (trip.brief) trip.brief.originFromBase = undefined; }
+  if (changes.destination) trip.destination = changes.destination;
+  if (changes.startDate) trip.startDate = at(changes.startDate);
+  if (changes.endDate) trip.endDate = at(changes.endDate);
+  if (changes.travellerIds) trip.travellerIds = changes.travellerIds;
+  if (changes.unnamedTravellers !== undefined) {
+    if (changes.unnamedTravellers > 0) trip.unnamedTravellers = changes.unnamedTravellers;
+    else delete trip.unnamedTravellers;
+  }
+  if (changes.costCentreId) trip.costCentreId = changes.costCentreId;
+  if (changes.purpose) trip.brief = { ...trip.brief, purpose: changes.purpose };
+  if (changes.arriveByLocal !== undefined) trip.brief = { ...trip.brief, arriveByLocal: changes.arriveByLocal ?? undefined };
+  if (trip.endDate < trip.startDate) throw new BriefEditError("The return date cannot be before the departure date.", "endDate");
+  const reply = via === "form" ? `Changed: ${Object.keys(changes).join(", ")}.` : undefined;
+  if (reply) trip.brief = { ...trip.brief, conversation: [...(trip.brief?.conversation ?? []), { role: "user", content: reply, at: new Date().toISOString() }] };
+  closeBriefEdit(trip);
+  // The old cart and any reason given for it no longer apply.
+  trip.bookings = [];
+  delete trip.policyJustification;
+  delete trip.submissionHold;
+  trip.totalZar = 0;
+  trip.approvedCapZar = undefined;
+  trip.reviewBeforeSubmit = true;
+  trip.updatedAt = new Date().toISOString();
+  appendAudit({
+    orgId: trip.orgId, actorId, actorKind: "human", action: BRIEF_EDIT_APPLIED, subjectKind: "trip", subjectId: trip.id,
+    payload: { via, changes, before, businessAt: businessNowIso() },
+  });
+  if (trip.pipeline !== "expense") trip.approvalWorkflow = draftApprovalWorkflow(trip);
+  await runStageSafe(trip, BOOKING_PIPELINE[0], actorId, opts);
+  refreshTripPolicy(trip);
+  if (trip.stage === "plan" && trip.bookings.length > 0) holdForJustification(trip);
   return trip;
 }
 
@@ -902,6 +1073,9 @@ export async function advanceTrip(
   if (opKey === "requote") return requoteTrip(trip, stageKey, opts.actorId ?? trip.ownerId);
   // The owner takes back a request still waiting for a decision (round 10 R4).
   if (opKey === "withdraw") return withdrawRequest(trip, stageKey, opts.actorId ?? trip.ownerId, opts.note);
+  // Brief changes at PLAN (round 12): close an open edit unchanged, or change explicit fields and re-plan.
+  if (opKey === "keep-brief") return keepBrief(trip, opts.actorId ?? trip.ownerId);
+  if (opKey === "update-brief") return updateBrief(trip, opts.actorId ?? trip.ownerId, opts.args, opts);
   // Change / cancellation of a booked trip (lib/pipeline/changes.ts): the
   // owner asks, and the approval stage's own operations decide it.
   if (CHANGE_REQUEST_OPS.has(opKey)) return openChangeRequest(trip, stageKey, opKey, opts.actorId ?? trip.ownerId, { ...(opts.args ?? {}), ...(opts.note && opts.args?.reason === undefined ? { reason: opts.note } : {}) });
@@ -920,6 +1094,10 @@ export async function advanceTrip(
   if (stageKey === "plan" && opKey === "confirm-plan" &&
       (trip.brief?.status === "needs-clarification" || !trip.destination || trip.bookings.length === 0)) {
     throw new Error("Complete the travel brief and prepare an itinerary before submitting.");
+  }
+  if (stageKey === "plan" && opKey === "confirm-plan" && (trip.unnamedTravellers ?? 0) > 0) {
+    const n = trip.unnamedTravellers!;
+    throw new ChangeRequestError(`${n === 1 ? "One traveller is" : `${n} travellers are`} still to be named. Name everyone travelling (Edit brief) before you submit.`, "travellers_unnamed", 409);
   }
   if (["approve", "finance-approve", "confirm-booking", "confirm-cart", "advance-to-distribute"].includes(opKey) &&
       (trip.bookings.length === 0 || trip.bookings.some((b) => !Number.isFinite(b.amountZar) || b.amountZar <= 0))) {
@@ -1555,9 +1733,9 @@ async function checkSelfServicePolicy(trip: Trip): Promise<boolean> {
     return [booking.metadata, ...segments].every((metadata) => [metadata.class, metadata.cabin].every((cabin) => cabin === undefined || cabin === "eco"));
   });
   const cabin = allEconomy ? "eco" : "biz";
-  const result = await callTool("evaluate_policy", { travellerId: trip.ownerId, costCentreId: trip.costCentreId, totalZar: total, paxCount: trip.travellerIds.length, cabin }, { actorId: "Approval-01", tripId: trip.id });
+  const result = await callTool("evaluate_policy", { travellerId: trip.ownerId, costCentreId: trip.costCentreId, totalZar: total, paxCount: partySize(trip), cabin }, { actorId: "Approval-01", tripId: trip.id });
   const policy = result.result as { overallVerdict?: string } | undefined;
-  const eligible = result.ok && policy?.overallVerdict === "pass" && total > 0 && total <= cap && trip.travellerIds.length === 1 && cabin === "eco";
+  const eligible = result.ok && policy?.overallVerdict === "pass" && total > 0 && total <= cap && partySize(trip) === 1 && cabin === "eco";
   trip.totalZar = total;
   if (!eligible) {
     trip.approvalWorkflow = createApprovalWorkflow(trip, "single");
@@ -1636,7 +1814,7 @@ function composeSystem(stage: StageSpec, ctx: StageContext): string {
       totalZar: ctx.trip.totalZar,
       approvedCapZar: ctx.trip.approvedCapZar,
       bookings: ctx.trip.bookings.length,
-      travellerCount: ctx.trip.travellerIds.length,
+      travellerCount: partySize(ctx.trip),
     }),
     "initiator": ctx.initiator ? `${ctx.initiator.firstName} ${ctx.initiator.lastName}` : "unknown",
     "costCentre.remainingZarFy": ctx.costCentre ? String(ctx.costCentre.remainingZarFy) : "0",
@@ -1669,7 +1847,7 @@ function composeUser(stage: StageSpec, ctx: StageContext): string {
           endDate: ctx.trip.endDate,
           nights,
           travellerIds: ctx.trip.travellerIds,
-          paxCount: ctx.trip.travellerIds.length,
+          paxCount: partySize(ctx.trip),
           costCentreId: ctx.trip.costCentreId,
           status: ctx.trip.status,
           totalZar: ctx.trip.totalZar,

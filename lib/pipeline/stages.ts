@@ -276,6 +276,25 @@ const PLAN: StageSpec = {
       tone: "secondary",
       effects: [{ kind: "audit", action: "stage:plan:edit" }],
     },
+    /**
+     * Change explicit brief fields and re-plan (round 12 Z4). Intercepted in
+     * the runner (updateBrief): args { origin?, destination?, startDate?,
+     * endDate?, travellerIds?, unnamedTravellers?, purpose?, costCentreId?,
+     * arriveByLocal? }. The trip stays at PLAN with a new cart.
+     */
+    {
+      key: "update-brief",
+      label: "Save trip details",
+      tone: "secondary",
+      effects: [{ kind: "audit", action: "stage:plan:update-brief" }],
+    },
+    /** Close an open "Edit brief" question without changing anything (round 12 Z3). */
+    {
+      key: "keep-brief",
+      label: "Keep it as it is",
+      tone: "secondary",
+      effects: [{ kind: "audit", action: "stage:plan:keep-brief" }],
+    },
     REQUOTE_OPERATION,
   ],
   tripStatusOnEnter: "draft",
