@@ -124,9 +124,12 @@ const ROUTE_FILES = {
   deskReopen: "../app/api/travel-desk/trips/[id]/items/[key]/reopen/route",
   deskPrice: "../app/api/travel-desk/trips/[id]/items/[key]/price-decision/route",
   deskFile: "../app/api/travel-desk/trips/[id]/items/[key]/file/route",
+  deskTravellers: "../app/api/travel-desk/trips/[id]/travellers/route",
   priceReviews: "../app/api/travel-desk/price-reviews/route",
   tolerance: "../app/api/admin/fulfilment-tolerance/route",
   signIn: "../app/api/admin/sign-in/route",
+  readiness: "../app/api/admin/pilot-readiness/route",
+  testEmail: "../app/api/admin/pilot-readiness/test-email/route",
   oidc: "../app/api/auth/oidc/route",
   oidcStart: "../app/api/auth/oidc/start/route",
   oidcCallback: "../app/api/auth/oidc/callback/route",
@@ -588,9 +591,14 @@ const CASES: Case[] = [
   // No price waits for a decision: those who see the trip get 409 no_review.
   { name: "POST /api/travel-desk/trips/{id}/items/{key}/price-decision", call: (c) => routes.deskPrice.POST(post(`/api/travel-desk/trips/${ids.paidBooking}/items/x/price-decision`, { decision: "approve" }, c), deskParams()), expect: row(404, { owner: 409, admin: 409 }) },
   { name: "GET /api/travel-desk/trips/{id}/items/{key}/file", call: (c) => routes.deskFile.GET(get(`/api/travel-desk/trips/${ids.paidBooking}/items/x/file`, c), deskParams()), expect: row(404) },
+  // Round 12: travellers' document details only with the travel-desk permission, which nobody holds here:
+  // the administrator acting as the desk does not see them; another organisation gets 404.
+  { name: "GET /api/travel-desk/trips/{id}/travellers", call: (c) => routes.deskTravellers.GET(get(`/api/travel-desk/trips/${ids.paidBooking}/travellers`, c), params(ids.paidBooking)), expect: row(403, { bEmployee: 404, bManager: 404, bFinance: 404, bAdmin: 404 }) },
   { name: "GET /api/travel-desk/price-reviews", call: (c) => routes.priceReviews.GET(get("/api/travel-desk/price-reviews", c)), expect: SIGNED_IN },
   { name: "GET /api/admin/fulfilment-tolerance", call: (c) => routes.tolerance.GET(get("/api/admin/fulfilment-tolerance", c)), expect: ADMIN_OWN_ORG() },
   { name: "PATCH /api/admin/fulfilment-tolerance", call: (c) => routes.tolerance.PATCH(post("/api/admin/fulfilment-tolerance", { percent: 4 }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
+  { name: "GET /api/admin/pilot-readiness", call: (c) => routes.readiness.GET(get("/api/admin/pilot-readiness", c)), expect: ADMIN_OWN_ORG() },
+  { name: "POST /api/admin/pilot-readiness/test-email", call: (c) => routes.testEmail.POST(post("/api/admin/pilot-readiness/test-email", {}, c)), expect: ADMIN_OWN_ORG(202) },
   { name: "GET /api/admin/sign-in", call: (c) => routes.signIn.GET(get("/api/admin/sign-in", c)), expect: ADMIN_OWN_ORG() },
   { name: "PATCH /api/admin/sign-in", call: (c) => routes.signIn.PATCH(post("/api/admin/sign-in", { passwordSignIn: "allowed" }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
   // Who is travelling: organisation-wide for admin and finance, the reporting line for managers.

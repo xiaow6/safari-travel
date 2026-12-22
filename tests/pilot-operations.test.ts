@@ -556,3 +556,206 @@ describe("e-mail templates read right with real names and open the right page (X
     }
   });
 });
+
+describe("who decides a price above the tolerance (round 12)", () => {
+  it("a self-service trip goes up the line; never the owner, a traveller or the desk person; 409 no_approver when nobody is left", async () => {
+    const { trip } = await bookedTrip();
+    const fulfilment = await import("../lib/org/fulfilment");
+    const owner = store.db.state.users.find((u) => u.id === trip.ownerId)!;
+    // As the UI session's self-service trip: the owner confirmed it themself, nobody else approved.
+    await store.db.tx(() => {
+      const t = tripOf(trip.id);
+      t.approvalWorkflow = { kind: "self", steps: [{ key: "self-confirm", actorId: owner.id, actorName: `${owner.firstName} ${owner.lastName}`, roleLabel: "Self-service" }] } as never;
+      t.approvals = t.approvals.map((a) => ({ ...a, approverId: owner.id }));
+    });
+    const self = tripOf(trip.id);
+    const onTrip = new Set([self.ownerId, ...self.travellerIds]);
+    const decider = fulfilment.priceApproverFor(self)!;
+    assert.ok(decider && !onTrip.has(decider), "not the owner nor a traveller");
+    const expected = owner.managerId && !onTrip.has(owner.managerId) ? owner.managerId : ADMIN;
+    assert.equal(decider, expected, "the owner's manager, else an administrator");
+    assert.notEqual(fulfilment.priceApproverFor(self, decider), decider, "never the person who recorded the price");
+
+    // Nobody left: the manager and every administrator are on the trip or recorded it.
+    await store.db.tx(() => {
+      for (const u of store.db.state.users) if (u.orgId === ORG && u.role === "admin" && u.id !== ADMIN) u.deactivatedAt = new Date().toISOString();
+      const o = store.db.state.users.find((u) => u.id === owner.id)!;
+      o.managerId = undefined;
+    });
+    assert.equal(fulfilment.priceApproverFor(tripOf(trip.id)), ADMIN);
+    assert.equal(fulfilment.priceApproverFor(tripOf(trip.id), ADMIN), null, "the only administrator recorded it");
+    required();
+    await grantDesk();
+    await store.db.tx(() => { store.db.state.users.find((u) => u.id === ADMIN)!.deactivatedAt = undefined; tripOf(trip.id).travellerIds.push(ADMIN); });
+    const queue = await read(await deskTrips.GET(await req(DESK, "GET")));
+    const item = queue.body.trips.find((row: any) => row.tripId === trip.id).items[0];
+    const refused = await record(DESK, trip.id, item.legKey, { paidAmount: item.approvedZar + 5000, paidCurrency: "ZAR" });
+    assert.equal(refused.status, 409, refused.text);
+    assert.equal(refused.body.code, "no_approver");
+    const within = await record(DESK, trip.id, item.legKey, { paidAmount: item.approvedZar, paidCurrency: "ZAR" });
+    assert.equal(within.status, 200, "a price within the tolerance needs no decider");
+  });
+});
+
+describe("what the desk needs to issue a real ticket (round 12, O1 and O3)", () => {
+  it("identities only with the travel-desk permission, audited and masked; booking details per item; departed trips apart", async () => {
+    process.env.SAFIRI_DATA_KEY = randomBytes(32).toString("base64");
+    try {
+      const deskTravellers = await import("../app/api/travel-desk/trips/[id]/travellers/route");
+      const profile = await import("../lib/profile");
+      const { trip } = await bookedTrip();
+      required();
+      const [first, second] = trip.travellerIds;
+      await store.db.tx(() => {
+        const user = store.db.state.users.find((u) => u.id === first)!;
+        profile.applyProfilePatch(first, user, profile.parseProfilePatch({
+          acceptNotice: profile.PROFILE_NOTICE.version,
+          legalName: { givenNames: "Sipho Andile", surname: "Van Rooyen" },
+          document: { type: "passport", country: "ZAF", expiresOn: "2031-04-30", number: "M00123456" },
+          dateOfBirth: "1988-03-14", nationality: "ZAF", frequentFlyer: [{ airline: "SA", number: "VOY123456" }],
+        }));
+      });
+      const call = async (userId: string) => read(await deskTravellers.GET(await req(userId, "GET"), tripParams(trip.id)));
+
+      // Without the permission: refused, the administrator acting as the desk included; nothing audited.
+      const audits = () => store.db.state.auditLog.filter((e) => e.action === "profile:read" && (e.payload as any).purpose === "travel-desk-ticketing");
+      for (const who of [ADMIN, trip.ownerId, DESK]) assert.equal((await call(who)).status, 403, who);
+      assert.equal((await call(OTHER_ADMIN)).status, 404);
+      assert.equal(audits().length, 0);
+
+      await grantDesk();
+      const result = await call(DESK);
+      assert.equal(result.status, 200, result.text);
+      const full = result.body.travellers.find((t: any) => t.travellerId === first);
+      assert.deepEqual(full.nameOnDocument, { givenNames: "Sipho Andile", surname: "Van Rooyen" });
+      assert.equal(full.dateOfBirth, "1988-03-14");
+      assert.deepEqual(full.document, { type: "passport", number: "M00123456", numberMasked: "•••• 3456", country: "ZAF", expiresOn: "2031-04-30", validForTrip: true });
+      assert.equal(full.nationality, "ZAF");
+      assert.deepEqual(full.loyalty, [{ airline: "SA", number: "VOY123456" }]);
+      assert.equal(full.incomplete, false);
+      const empty = result.body.travellers.find((t: any) => t.travellerId === second);
+      assert.equal(empty.incomplete, true);
+      assert.deepEqual(empty.missing, ["legal-name", "travel-document", "date-of-birth", "nationality"]);
+      assert.equal(result.body.incomplete, true);
+
+      // One audit entry per traveller; fields named, values never stored.
+      assert.equal(audits().length, trip.travellerIds.length);
+      const entry = audits().find((e) => e.subjectId === first)!;
+      assert.equal(entry.actorId, DESK);
+      assert.equal((entry.payload as any).documentNumber, "•••• 3456");
+      assert.ok((entry.payload as any).fields.includes("document.number"));
+      assert.doesNotMatch(JSON.stringify(store.db.state.auditLog), /M00123456|1988-03-14|VOY123456/);
+      assert.equal(store.verifyAuditChain(), -1);
+
+      // The trip view: booking details per item, identity flags for the desk only, nothing protected.
+      const view = await read(await deskTrip.GET(await req(DESK, "GET"), tripParams(trip.id)));
+      const flight = view.body.fulfilment.items.find((i: any) => i.kind === "flight");
+      assert.equal(flight.details.flightNumber, "FA213 / FA216");
+      assert.equal(flight.details.route, "JNB ⇄ CPT");
+      assert.equal(flight.details.segments[0].departs, "07:25");
+      assert.equal(flight.details.segments[1].date, trip.endDate.slice(0, 10));
+      const hotel = view.body.fulfilment.items.find((i: any) => i.kind === "hotel");
+      assert.equal(hotel.details.nights, 2);
+      assert.equal(hotel.details.rooms, 3);
+      assert.equal(hotel.details.checkIn, trip.startDate.slice(0, 10));
+      assert.equal(view.body.fulfilment.identity.incompleteCount, trip.travellerIds.length - 1);
+      assert.doesNotMatch(view.text, /M00123456|1988-03-14/);
+      const ownerView = await read(await deskTrip.GET(await req(trip.ownerId, "GET"), tripParams(trip.id)));
+      assert.equal(ownerView.body.fulfilment.identity, null, "owners and travellers do not see others' gaps");
+
+      // O3: departure date and departed flag; counts leave departed trips out.
+      const queue = await read(await deskTrips.GET(await req(DESK, "GET")));
+      const row = queue.body.trips.find((r: any) => r.tripId === trip.id);
+      assert.equal(row.departureDate, trip.startDate.slice(0, 10));
+      assert.equal(typeof row.departed, "boolean");
+      const departedNow = row.departed;
+      const counts = queue.body.counts;
+      const notDeparted = queue.body.trips.filter((r: any) => !r.departed);
+      assert.equal(counts.toIssue, notDeparted.filter((r: any) => r.state === "to-issue").length);
+      assert.equal(counts.departed, queue.body.trips.filter((r: any) => r.departed).length + (await read(await deskTrips.GET(await req(DESK, "GET", undefined, "http://safiri.test/api?state=issued")))).body.trips.filter((r: any) => r.departed).length);
+      const upcoming = await read(await deskTrips.GET(await req(DESK, "GET", undefined, "http://safiri.test/api?when=upcoming")));
+      assert.ok(upcoming.body.trips.every((r: any) => !r.departed));
+      const gone = await read(await deskTrips.GET(await req(DESK, "GET", undefined, "http://safiri.test/api?when=departed")));
+      assert.ok(gone.body.trips.every((r: any) => r.departed));
+      assert.equal(gone.body.trips.some((r: any) => r.tripId === trip.id), departedNow);
+      assert.equal((await read(await deskTrips.GET(await req(DESK, "GET", undefined, "http://safiri.test/api?when=soon")))).status, 400);
+    } finally {
+      delete process.env.SAFIRI_DATA_KEY;
+    }
+  });
+});
+
+describe("pilot readiness (round 12, O4)", () => {
+  it("each line says what to do; read-only; turns ok as the settings are made", async () => {
+    const readiness = await import("../app/api/admin/pilot-readiness/route");
+    const testEmail = await import("../app/api/admin/pilot-readiness/test-email/route");
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    const envKeys = ["SMTP_URL", "SMTP_FROM", "SMTP_PASSWORD", "SAFIRI_PUBLIC_URL", "SAFIRI_DATA_KEY", "SAFIRI_BACKUP_DIR"];
+    const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+    for (const k of envKeys) delete process.env[k];
+    const backupDir = await mkdtemp(join(tmpdir(), "safiri-r12-backups-"));
+    try {
+      required();
+      const look = async () => (await read(await readiness.GET(await req(ADMIN, "GET")))).body;
+      const line = (body: any, id: string) => body.checks.find((c: any) => c.id === id);
+      await as(ADMIN);
+      const auditBefore = store.db.state.auditLog.length;
+      let body = await look();
+      assert.equal(store.db.state.auditLog.length, auditBefore, "reading writes nothing");
+      assert.deepEqual(body.checks.map((c: any) => c.id), ["sign-in", "mail", "backups", "public-url", "data-key", "privacy-notice", "approvers", "base-city", "travel-desk"]);
+      assert.equal(body.ready, false);
+      for (const check of body.checks) {
+        assert.ok(["ok", "warning", "action", "unknown"].includes(check.status), check.id);
+        if (check.status !== "ok") assert.ok(typeof check.action === "string" && check.action.length > 10, `${check.id} says what to do`);
+      }
+      assert.equal(line(body, "mail").status, "action");
+      assert.equal(line(body, "backups").status, "unknown");
+      assert.equal(line(body, "public-url").status, "action");
+      assert.equal(line(body, "data-key").status, "action");
+      assert.equal(line(body, "travel-desk").status, "action");
+      assert.equal(line(body, "sign-in").status, "warning", "passwords only: fine for a small pilot");
+
+      // Make the settings.
+      Object.assign(process.env, { SMTP_URL: "smtp://mailer@mail.example.co.za:587", SMTP_FROM: "Safiri <noreply@example.co.za>", SAFIRI_PUBLIC_URL: "https://safiri.example.co.za", SAFIRI_DATA_KEY: randomBytes(32).toString("base64"), SAFIRI_BACKUP_DIR: backupDir });
+      body = await look();
+      assert.equal(line(body, "mail").status, "action");
+      assert.match(line(body, "mail").action, /test message/);
+      assert.equal(line(body, "backups").status, "action", "the folder is empty");
+      const sent = await read(await testEmail.POST(await req(ADMIN, "POST", {})));
+      assert.equal(sent.status, 202, sent.text);
+      const row = store.db.state.notificationOutbox.find((r) => (r.kind as string) === "test-email")!;
+      assert.equal(row.recipientId, ADMIN);
+      assert.match(row.text, /https:\/\/safiri\.example\.co\.za\/#admin-readiness/);
+      assert.equal(line(await look(), "mail").status, "warning", "queued, not yet sent");
+      await store.db.tx(() => { Object.assign(row, { status: "sent", transport: "smtp", sentAt: new Date().toISOString() }); }); // as the notification worker would
+      assert.equal(line(await look(), "mail").status, "ok");
+      for (const hoursAgo of [25, 1]) {
+        const at = new Date(Date.now() - hoursAgo * 3_600_000);
+        const dir = join(backupDir, `safiri-backup-${at.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}`);
+        await mkdir(dir);
+        await writeFile(join(dir, "manifest.json"), JSON.stringify({ createdAt: at.toISOString() }));
+      }
+      body = await look();
+      assert.equal(line(body, "backups").status, "ok", line(body, "backups").detail);
+      assert.equal(line(body, "public-url").status, "ok");
+      assert.equal(line(body, "data-key").status, "ok");
+      await grantDesk();
+      assert.equal(line(await look(), "travel-desk").status, "ok");
+
+      // Someone without an approver is named.
+      const lonely = store.db.state.users.find((u) => u.orgId === ORG && u.role === "employee" && !u.deactivatedAt && u.id !== DESK)!;
+      await store.db.tx(() => {
+        lonely.managerId = undefined;
+        const org = store.db.state.organizations.find((o) => o.id === ORG)!;
+        if (org.approvalPolicy) org.approvalPolicy.noManagerApproverId = null;
+      });
+      const approvers = line(await look(), "approvers");
+      assert.equal(approvers.status, "action");
+      assert.ok(approvers.people.some((p: any) => p.id === lonely.id));
+      assert.ok(approvers.count >= approvers.people.length);
+    } finally {
+      for (const k of envKeys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+      await rm(backupDir, { recursive: true, force: true });
+    }
+  });
+});
