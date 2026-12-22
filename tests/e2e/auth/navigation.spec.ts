@@ -15,7 +15,8 @@ const WORK = ["Home", "AI Hub", "My Trips", "Approvals", "Expenses"];
 const work = (...after: string[]) => ["Home", "AI Hub", "My Trips", "Approvals", ...after, "Expenses"];
 const ADMIN = [...work("Travel desk", "Who is travelling"), "Expense review", "Users", "Organisation", "Approval policy", "Hotel caps", "Destinations", "Expense rules", "Cost centres", "Exchange rates", "Reports", "Notifications", "Audit trail", "Feedback", "Product reference"];
 const EXPECTED: Record<AccountKey, string[]> = {
-  employee: [...WORK],
+  // The "employee" account is a director in the seed (USR-sipho): it sees its reporting line travelling.
+  employee: work("Who is travelling"),
   manager: work("Who is travelling"),
   cfo: work("Who is travelling"),
   peer: [...WORK],

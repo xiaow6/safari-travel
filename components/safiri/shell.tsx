@@ -105,7 +105,8 @@ export const Shell = ({
           <div className="shell-workspace" data-testid="workspace-org">
             <div className="shell-workspace-mark" aria-hidden="true">{org ? orgInitials(org.name) : "D"}</div>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div className="shell-workspace-name" title={org?.name ?? "Demo workspace"}>{org?.name ?? "Demo workspace"}</div>
+              {/* The short name is "used where space is short, such as the sidebar" (Organisation page); the full name stays in the tooltip. */}
+              <div className="shell-workspace-name" title={org?.name ?? "Demo workspace"}>{org ? (org.shortName || org.name) : "Demo workspace"}</div>
               <div className="shell-workspace-sub">{org ? (/sample/i.test(org.name) ? "Sample data" : "Workspace") : "Example data"}</div>
             </div>
           </div>

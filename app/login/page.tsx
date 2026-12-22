@@ -4,7 +4,23 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Icon, Logo, RunDot } from "@/components/safiri/atoms";
 
 type Check = "checking" | "ready" | "not-required";
-type Failure = { kind: "invalid" | "rate-limited" | "network" | "other"; message: string; retryAt?: number };
+type Failure = { kind: "invalid" | "rate-limited" | "network" | "other" | "sso" | "password-off"; message: string; retryAt?: number };
+
+/** The words for ?signin_error= codes; the same table as lib/auth/oidc/flow.ts SIGN_IN_ERRORS (server-only module). */
+const SIGN_IN_ERRORS: Record<string, string> = {
+  sso_off: "Single sign-on is not set up for Safiri yet. Sign in with your password.",
+  expired: "The sign-in took too long or was started in another browser. Please try again.",
+  cancelled: "The sign-in was cancelled.",
+  provider_unavailable: "The sign-in provider could not be reached. Please try again in a few minutes.",
+  provider_misconfigured: "Single sign-on is not set up correctly. Tell your Safiri administrator.",
+  provider_refused: "The sign-in provider did not accept the sign-in. Please try again.",
+  invalid_token: "The sign-in could not be verified. Please try again.",
+  email_not_verified: "Your provider did not confirm your e-mail address, so Safiri cannot match it to an account.",
+  domain_not_allowed: "That e-mail address is not one of your organisation's addresses for Safiri.",
+  no_account: "There is no active Safiri account for that e-mail address. Ask your administrator to add you.",
+};
+type Sso = { label: string; startUrl: string };
+const ssoHref = (sso: Sso) => `${sso.startUrl}${sso.startUrl.includes("?") ? "&" : "?"}next=${encodeURIComponent("/")}`;
 
 const formatWait = (seconds: number) =>
   seconds >= 90 ? `${Math.ceil(seconds / 60)} minutes` : `${seconds} second${seconds === 1 ? "" : "s"}`;
@@ -16,6 +32,26 @@ export default function LoginPage() {
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [sso, setSso] = useState<Sso | null>(null);
+
+  // A failed single sign-on comes back as ?signin_error=<code>.
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get("signin_error");
+    if (code) setFailure({ kind: "sso", message: SIGN_IN_ERRORS[code] ?? "The single sign-on did not complete. Please try again." });
+  }, []);
+
+  // Offer "Sign in with …" when the organisation's single sign-on is set up.
+  useEffect(() => {
+    if (check !== "ready") return;
+    let dead = false;
+    fetch("/api/auth/oidc", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: { enabled?: boolean; label?: string | null; startUrl?: string | null } | null) => {
+        if (!dead && body?.enabled && body.startUrl) setSso({ label: body.label || "single sign-on", startUrl: body.startUrl });
+      })
+      .catch(() => {});
+    return () => { dead = true; };
+  }, [check]);
 
   // Match the workspace theme the person last chose.
   useEffect(() => {
@@ -65,8 +101,11 @@ export default function LoginPage() {
         window.location.assign("/");
         return;
       }
-      const body = (await response.json().catch(() => null)) as { error?: string } | null;
-      if (response.status === 429) {
+      const body = (await response.json().catch(() => null)) as { error?: string; code?: string; sso?: Sso | null } | null;
+      if (response.status === 403 && body?.code === "password_sign_in_off") {
+        if (body.sso?.startUrl) setSso({ label: body.sso.label || "single sign-on", startUrl: body.sso.startUrl });
+        setFailure({ kind: "password-off", message: body.error ?? "Your organisation signs in with single sign-on, not passwords." });
+      } else if (response.status === 429) {
         const retryAfter = Number(response.headers.get("Retry-After"));
         const seconds = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 60;
         setNow(Date.now());
@@ -108,6 +147,15 @@ export default function LoginPage() {
               <p className="login-sub">Use your company account to open your travel workspace.</p>
             </div>
 
+            {sso && (
+              <>
+                <a className="btn btn--secondary login-submit login-sso" href={ssoHref(sso)} data-testid="sso-sign-in">
+                  <Icon name="lock" size={14}/> Sign in with {sso.label}
+                </a>
+                <div className="login-or" aria-hidden="true"><span>or with your password</span></div>
+              </>
+            )}
+
             <label className="login-field">
               <span>Work email</span>
               <input
@@ -142,13 +190,14 @@ export default function LoginPage() {
 
             {failure && (
               <div role="alert" className={`login-alert login-alert--${failure.kind}`}>
-                <Icon name={failure.kind === "rate-limited" ? "clock" : "alert"} size={14}/>
+                <Icon name={failure.kind === "rate-limited" ? "clock" : failure.kind === "password-off" ? "lock" : "alert"} size={14}/>
                 <div>
                   <strong>{failure.message}</strong>
                   {failure.kind === "rate-limited" && (
                     <span>{locked ? `You can try again in ${formatWait(waitSeconds)}.` : "You can try again now."}</span>
                   )}
                   {failure.kind === "invalid" && <span>Check the email and password, then try again.</span>}
+                  {failure.kind === "password-off" && (sso ? <span>Use “Sign in with {sso.label}” above.</span> : <span>Ask your Safiri administrator how to sign in.</span>)}
                 </div>
               </div>
             )}

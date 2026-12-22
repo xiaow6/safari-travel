@@ -1440,3 +1440,14 @@ html:has(.safiri-shell) { overflow: hidden; overflow: clip; height: 100%; }
 }
 .price-decisions-done { margin-bottom: 16px; }
 .travelling-city .admin-grid-table { table-layout: fixed; }
+/* Round 11: single sign-on on the sign-in page */
+.login-sso { display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; }
+.login-or { display: flex; align-items: center; gap: 10px; color: var(--text-3); font-size: 11.5px; }
+.login-or::before, .login-or::after { content: ""; flex: 1; height: 1px; background: var(--divider); }
+.admin-grid-table td .admin-cell-sub { display: block; }
+.sso-status { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); font-size: 12.5px; color: var(--text-2); }
+.sso-status.is-on { border-color: var(--savanna-border, var(--border)); }
+.sso-status > div { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.sso-status strong { color: var(--text-strong); }
+.sign-in-choices { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+.sign-in-choices legend { font-size: 12.5px; color: var(--text-2); margin-bottom: 6px; }
