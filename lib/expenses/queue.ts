@@ -10,7 +10,8 @@
  */
 import { appendAudit, db, newId } from "../db/store";
 import type { Receipt, Trip } from "../db/schema";
-import { getDemoNow, getDemoVatBatch, getRuntimeMode } from "../server/config";
+import { getDemoNow, getDemoVatBatch } from "../server/config";
+import { usesDemoCalendar } from "../pipeline/calendar";
 import { effectiveRuleSettings } from "./config";
 import { EXPENSE_RULES, RULES_VERSION } from "./rules";
 import type { InvoiceDetails, ReceiptReview, RuleContext, RuleHit, RuleSetting, SuggestedAction } from "./types";
@@ -90,7 +91,7 @@ function assertSubmitted(trip: Trip) {
 function claimContext(trip: Trip): RuleContext {
   const source = trip.sourceTripId ? db.state.trips.find((candidate) => candidate.id === trip.sourceTripId) : undefined;
   const created = Date.parse(trip.createdAt);
-  const submittedAt = getRuntimeMode().mode === "demo" ? getDemoNow() : new Date(Number.isFinite(created) ? created : Date.now());
+  const submittedAt = usesDemoCalendar() ? getDemoNow() : new Date(Number.isFinite(created) ? created : Date.now());
   const lines = claimReceipts(trip.id);
   return {
     trip,
@@ -111,7 +112,7 @@ function addVatClaim(trip: Trip, receipt: Receipt) {
     amountZar: receipt.amountZar,
     vatZar: receipt.vatZar,
     sarsValid: receipt.vatZar >= 10 && receipt.amountZar >= 50,
-    batchId: getRuntimeMode().mode === "demo"
+    batchId: usesDemoCalendar()
       ? getDemoVatBatch()
       : `Q${Math.floor(new Date().getUTCMonth() / 3) + 1}-${new Date().getUTCFullYear()}`,
   });

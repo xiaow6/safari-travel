@@ -71,7 +71,8 @@ test("blocked, extra-approval and advisory destinations change new requests; an 
     const notice = employee.getByTestId("destination-notice");
     await expect(notice).toContainText("Nigeria");
     await expect(notice).toContainText(NIGERIA_NOTE);
-    await submit(employee);
+    // Within policy, the plan goes for approval by itself.
+    if ((await getTrip(employee, lagos)).stage === "plan") await submit(employee);
     await expect.poll(async () => (await getTrip(employee, lagos)).stage, { timeout: 15_000 }).toBe("approve");
     await (await approvalsRow(manager, "Lagos", lagos)).click();
     const lagosSheet = approvalSheet(manager);

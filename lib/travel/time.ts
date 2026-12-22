@@ -8,7 +8,7 @@
  */
 
 import { resolveCity } from "../agents/inventory-gen";
-import { getDemoNow, getRuntimeMode } from "../server/config";
+import { calendarNowMs } from "../pipeline/calendar";
 
 /** IANA zone for every city in the inventory directory (lib/agents/inventory-gen.ts). */
 const TIME_ZONES: Record<string, string> = {
@@ -31,9 +31,9 @@ export function timeZoneOf(place: string): string {
   return TIME_ZONES[iata] ?? "UTC";
 }
 
-/** Business "now": the fixed demo calendar in demo mode, the real clock otherwise. */
+/** Business "now": the fixed demo calendar when it applies (lib/pipeline/calendar.ts), the real clock otherwise. */
 export function businessNowMs(): number {
-  return getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
+  return calendarNowMs();
 }
 
 /** Default travel date for searches that name none: one week after the business date. */

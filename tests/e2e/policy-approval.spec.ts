@@ -36,7 +36,7 @@ test.describe("over-policy request", () => {
     expect(trip.stage).toBe("plan");
     expect(trip.submissionHold?.ruleIds).toContain("R02-tier-cap");
     await expect(currentStep(page)).toContainText("Trip brief");
-    await expect(humanPane(page).getByText(rand(40750)).first()).toBeVisible();
+    await expect(humanPane(page).getByText(rand(35150)).first()).toBeVisible();
 
     const pane = humanPane(page);
     const submit = pane.getByRole("button", { name: "Confirm and submit for approval" });
@@ -59,7 +59,7 @@ test.describe("over-policy request", () => {
     await expect(currentStep(page)).toContainText("Manager");
     const sheet = approvalSheet(page);
     await expect(sheet.getByTestId("policy-justification")).toContainText(REASON);
-    await expect(sheet).toContainText(/R\s?5[\s,  ]?750 over/);
+    await expect(sheet).toContainText(/R\s?150 over/);
     await expect(sheet.getByRole("button", { name: "Approve", exact: true })).toBeEnabled();
     trip = await fetchTrip(page, id);
     expect(trip.stage).toBe("approve");

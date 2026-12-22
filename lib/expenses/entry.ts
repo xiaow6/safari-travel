@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { appendAudit, db, newId } from "../db/store";
 import type { Receipt, ReceiptFx, Trip } from "../db/schema";
-import { getDemoNow, getRuntimeMode } from "../server/config";
+import { calendarNowMs } from "../pipeline/calendar";
 import { convert } from "./fx-rates";
 import { employeeAsk } from "./employee-ask";
 import { dropVatClaim, QueueError, recheckDuplicates, recheckRule, screenClaim, syncExpenseTotal } from "./queue";
@@ -69,7 +69,7 @@ export const round2 = (value: number) => Math.round(value * 100) / 100;
 
 /** Business "today" (fixed in the demonstration). */
 export function today(): string {
-  const now = getRuntimeMode().mode === "demo" ? getDemoNow() : new Date();
+  const now = new Date(calendarNowMs());
   return now.toISOString().slice(0, 10);
 }
 

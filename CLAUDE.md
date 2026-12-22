@@ -11,15 +11,21 @@ The working UI uses `/api/trips/start` and `/api/trips/:id/advance` through
 - `npm run demo` builds and starts the production server with
   `SAFIRI_AI_MODE=demo`, overriding shell and `.env.local` mode settings.
 - `npm run dev:demo` runs the development server with the same mode lock.
-- `getDemoDate()` / `getDemoNow()` use a fixed business calendar, default
-  `2026-09-15`, configurable via strictly validated `SAFIRI_DEMO_DATE`.
+- Business dates come from one calendar, chosen in
+  `lib/pipeline/calendar.ts`: the fixed demo calendar (`getDemoDate()` /
+  `getDemoNow()`, default `2026-09-15`, configurable via strictly validated
+  `SAFIRI_DEMO_DATE`) under demonstration sign-in, and the real calendar
+  under `SAFIRI_AUTH_MODE=required` (a pilot) or `SAFIRI_AI_MODE=live`.
+  `SAFIRI_CALENDAR=demo|real` overrides it (not in live mode); `npm run demo`
+  and the test suites lock it to `demo`.
 - Scenario 03 is the guided presentation: five travellers to Cape Town,
   total ZAR 29,860. The Hub's example prompt uses the same fixture and price.
 - `lib/pipeline/demo.ts` uses a bounded local parser, fixed tool sequences
   and DSL templates. Predefined business results repeat. Business times
   (decisions, settlement, submission, change requests, quotes, holds) come
   from the business clock in `lib/pipeline/clock.ts`: the demo calendar plus
-  one second per audit entry in demo mode, the real clock otherwise; audited
+  one second per audit entry when the demo calendar applies, the real clock
+  otherwise; audited
   steps carry it as `payload.businessAt`. Audit entry timestamps, unique IDs
   and persistence metadata (`createdAt`/`updatedAt`) remain real.
 - `getGLM()` returns null in demo. `GLMClient.chat()` independently blocks

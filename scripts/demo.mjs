@@ -13,7 +13,7 @@ import { assertBuilt, copyStaticAssets, createRunner, productionEnv, projectRoot
 
 const next = fileURLToPath(new URL("../node_modules/next/dist/bin/next", import.meta.url));
 const dev = process.argv.includes("--dev");
-const lockedEnv = { SAFIRI_AI_MODE: "demo", NEXT_TELEMETRY_DISABLED: "1" };
+const lockedEnv = { SAFIRI_AI_MODE: "demo", SAFIRI_CALENDAR: "demo", NEXT_TELEMETRY_DISABLED: "1" };
 const runner = createRunner();
 
 console.log("Safiri scripted demo · local responses · model calls disabled");

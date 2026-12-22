@@ -11,7 +11,8 @@
 import { db } from "../db/store";
 import type { AuditLogEntry, Receipt, Trip, User } from "../db/schema";
 import { currentApprovalActor } from "../pipeline/approval";
-import { getAuthMode, getDemoNow, getRuntimeMode } from "../server/config";
+import { getAuthMode, getRuntimeMode } from "../server/config";
+import { calendarNowMs } from "../pipeline/calendar";
 import { sessionToken, userForToken } from "./session";
 
 export type ActorContext =
@@ -97,7 +98,7 @@ function tripOfReceipt(actor: User, receipt: Receipt): Trip | undefined {
 export function holdsGrantFrom(user: User, grantorId: string): boolean {
   const grantor = orgUser(user, grantorId);
   if (!grantor || grantor.deactivatedAt) return false;
-  const now = getRuntimeMode().mode === "demo" ? getDemoNow().getTime() : Date.now();
+  const now = calendarNowMs();
   return (user.onBehalfGrants ?? []).some((grant) =>
     grant.granteeId === user.id && grant.grantorId === grantorId &&
     Number.isFinite(Date.parse(grant.validUntil)) && Date.parse(grant.validUntil) > now);
@@ -127,10 +128,13 @@ function isApproverOf(user: User, trip: Trip): boolean {
  */
 export type TripAccess = "none" | "traveller" | "full";
 
+/** D4: an expense claim reaches finance when its owner submits it (leaves match). Same rule as lib/expenses/queue.ts claimSubmitted. */
+const submittedClaim = (trip: Trip) => trip.pipeline === "expense" && (trip.stage ?? "match") !== "match";
+
 export function tripAccess(user: User, trip: Trip): TripAccess {
   if (!inOrg(user, trip.orgId)) return "none";
   if (isAdmin(user) || actsForOwner(user, trip) || isApproverOf(user, trip) ||
-    (isFinance(user) && trip.pipeline === "expense")) return "full";
+    (isFinance(user) && submittedClaim(trip))) return "full";
   // An expense claim is the owner's spending, not an itinerary: being listed
   // as a traveller on it (copied from the booking) gives no view at all.
   if (trip.pipeline === "expense") return "none";
@@ -146,7 +150,7 @@ export const canViewTrip = (user: User, trip: Trip) => tripAccess(user, trip) !=
  */
 export function canOperateTrip(user: User, trip: Trip): boolean {
   if (!inOrg(user, trip.orgId)) return false;
-  return isAdmin(user) || actsForOwner(user, trip) || (isFinance(user) && trip.pipeline === "expense");
+  return isAdmin(user) || actsForOwner(user, trip) || (isFinance(user) && submittedClaim(trip));
 }
 
 const APPROVAL_STAGES = new Set(["approve", "finance-approve", "self-confirm"]);
@@ -182,7 +186,10 @@ export function visibleTrips(ctx: ActorContext): Trip[] {
 export function canViewReceipt(user: User, receipt: Receipt): boolean {
   const trip = tripOfReceipt(user, receipt);
   if (!trip) return false;
-  return isAdmin(user) || isFinance(user) || actsForOwner(user, trip);
+  if (actsForOwner(user, trip)) return true;
+  // A draft claim's receipts are the owner's alone (D4).
+  if (trip.pipeline === "expense" && !submittedClaim(trip)) return false;
+  return isAdmin(user) || isFinance(user);
 }
 
 export function canResolveReceipt(user: User, receipt: Receipt): boolean {

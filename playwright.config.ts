@@ -37,7 +37,7 @@ if (!process.env.SAFIRI_E2E_DATA_FILE) {
   const dir = mkdtempSync(join(tmpdir(), "safiri-e2e-"));
   process.env.SAFIRI_E2E_DATA_FILE = join(dir, "safiri-e2e.json");
 }
-const AUTH_DATA_FILE = prepareRequiredModeData({ SAFIRI_AI_MODE: "demo", SAFIRI_DEMO_DATE: DEMO_DATE, ZHIPU_API_KEY: "" });
+const AUTH_DATA_FILE = prepareRequiredModeData({ SAFIRI_AI_MODE: "demo", SAFIRI_CALENDAR: "demo", SAFIRI_DEMO_DATE: DEMO_DATE, ZHIPU_API_KEY: "" });
 
 // Port 9 (discard) is not served on developer machines or CI runners; a
 // connection there is refused locally without any network traffic.
@@ -119,6 +119,8 @@ export default defineConfig({
       HOSTNAME: "127.0.0.1",
       SAFIRI_AI_MODE: "demo",
       SAFIRI_AUTH_MODE: "required",
+      // Fixed dates for repeatable runs; a real pilot uses the real calendar.
+      SAFIRI_CALENDAR: "demo",
       SAFIRI_DATA_FILE: AUTH_DATA_FILE,
       SAFIRI_DEMO_DATE: DEMO_DATE,
       NEXT_TELEMETRY_DISABLED: "1",

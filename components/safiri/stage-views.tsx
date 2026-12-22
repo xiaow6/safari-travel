@@ -13,6 +13,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import { humanDate, plural } from "@/lib/parser/intake";
 import { TripItinerary } from "./trip-itinerary";
 import { FlightCard } from "./flight-card";
 import { Avatar, Chip, Icon, Rand, RunDot, formatZarNumber } from "./atoms";
@@ -29,6 +30,8 @@ import {
   MIN_REASON_CHARS, PolicyChip, legName, useBusinessCalendar, DestinationNotice, destinationPlace, PolicyResults, QuoteNote, durationText, earliestQuoteExpiry, latestCartPolicy,
   offerPolicies, quoteClock, quoteState, useBusinessNow, type PolicyEvaluation, type PolicyJustification,
 } from "./policy-display";
+
+const briefDate = (value?: string) => (value ? humanDate(value) : "—");
 
 /* ============================================================ */
 /* Shared types                                                  */
@@ -197,8 +200,8 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
           <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 14}}>
             <Icon name="sparkle" size={16} color="var(--brand)"/>
             <div className="section-label">Safiri needs more info</div>
-            {(trip.brief?.missing ?? []).length > 0 && (
-              <Chip tone="rose">missing: {(trip.brief?.missing ?? []).join(", ")}</Chip>
+            {(trip.brief?.missingLabels ?? []).length > 0 && (
+              <Chip tone="rose">Still needed: {(trip.brief?.missingLabels ?? []).join(", ")}</Chip>
             )}
           </div>
 
@@ -286,11 +289,12 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
         <div className="section-label" style={{marginBottom: 14}}>Your trip</div>
 
         <div style={{display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 18, marginBottom: 18}}>
-          <Field label="From" value={trip.origin || "—"}/>
-          <Field label="Destination" value={trip.destination || "—"}/>
+          {/* While Safiri is still asking, trip dates are placeholders: show only what it understood. */}
+          <Field label="From" value={(needsClarification ? trip.brief?.understood?.origin : trip.origin) || "—"}/>
+          <Field label="Destination" value={(needsClarification ? trip.brief?.understood?.destination : trip.destination) || "—"}/>
           <Field label="Travellers" value={`${trip.travellerIds?.length ?? 1} ${(trip.travellerIds?.length ?? 1) === 1 ? "person" : "people"}`}/>
-          <Field label="Start" value={fmtDay(trip.startDate, { weekday: true }) || "—"}/>
-          <Field label="End" value={fmtDay(trip.endDate, { weekday: true }) || "—"}/>
+          <Field label="Start" value={fmtDay(needsClarification ? trip.brief?.understood?.startDate : trip.startDate, { weekday: true }) || "—"}/>
+          <Field label="End" value={fmtDay(needsClarification ? trip.brief?.understood?.endDate : trip.endDate, { weekday: true }) || "—"}/>
           <Field label="Cost centre" value={trip.costCentreId} mono/>
         </div>
 

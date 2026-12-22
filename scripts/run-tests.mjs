@@ -27,5 +27,9 @@ if (missing.length) {
 }
 const names = suite === "unit" ? UNIT : all.filter((name) => !UNIT.includes(name) && !LEGACY.includes(name));
 const args = ["--import", "tsx", "--test", ...(suite === "demo" ? ["--test-timeout=60000"] : []), ...process.argv.slice(3), ...names.map((name) => `tests/${name}.test.ts`)];
-const result = spawnSync(process.execPath, args, { stdio: "inherit" });
+// Tests that use real sign-in (SAFIRI_AUTH_MODE=required) keep the fixed
+// demo calendar their dates are written for; tests of the calendar choice
+// clear this themselves (lib/pipeline/calendar.ts).
+const env = { ...process.env, SAFIRI_CALENDAR: process.env.SAFIRI_CALENDAR ?? "demo" };
+const result = spawnSync(process.execPath, args, { stdio: "inherit", env });
 process.exit(result.status ?? 1);

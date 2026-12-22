@@ -20,7 +20,7 @@
  */
 import { appendAudit, db, newId } from "../db/store";
 import type { Trip, TripApprovalWorkflow, User } from "../db/schema";
-import { getDemoNow, getRuntimeMode } from "../server/config";
+import { calendarNowMs } from "../pipeline/calendar";
 import { queueGateEmail } from "./outbox";
 import type { ApproverAbsence, StepDelegation } from "./types";
 
@@ -30,7 +30,7 @@ const MAX_CHAIN = 5;
 const SAST_OFFSET_MS = 2 * 3_600_000;
 const DAY_MS = 86_400_000;
 
-export const absenceNow = () => (getRuntimeMode().mode === "demo" ? getDemoNow() : new Date());
+export const absenceNow = () => new Date(calendarNowMs());
 const sastDate = (at: Date) => new Date(at.getTime() + SAST_OFFSET_MS).toISOString().slice(0, 10);
 const addDays = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 const validDate = (value: unknown): value is string =>

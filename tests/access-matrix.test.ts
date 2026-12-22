@@ -434,6 +434,8 @@ const CASES: Case[] = [
   { name: "GET /api/expenses/receipts/{id}/file", call: (c) => routes.receiptFile.GET(get(`/api/expenses/receipts/${ids.receipt}/file`, c), params(ids.receipt)), expect: RECEIPT_READ(404) },
 
   // D4: a draft claim (not submitted) is the owner's alone; finance and admin see no receipt of it.
+  { name: "draft: GET /api/trips/{id}", call: (c) => routes.trip.GET(get(`/api/trips/${ids.draft}`, c), params(ids.draft)), expect: row(404, { owner: 200, admin: 200 }) },
+  { name: "draft: POST /api/trips/{id}/advance (finance cannot submit it)", call: (c) => routes.advance.POST(post(`/api/trips/${ids.draft}/advance`, { opKey: "review-flags", expectedStage: "match" }, c), params(ids.draft)), expect: row(404, { owner: 200, admin: 200 }) },
   { name: "draft: GET /api/expenses/receipts/{id}", call: (c) => routes.receipt.GET(get(`/api/expenses/receipts/${ids.draftReceipt}`, c), params(ids.draftReceipt)), expect: row(404, { owner: 200 }) },
   { name: "draft: PATCH /api/expenses/receipts/{id}", call: (c) => routes.receipt.PATCH(post(`/api/expenses/receipts/${ids.draftReceipt}`, { description: "Team lunch" }, c, "PATCH"), params(ids.draftReceipt)), expect: row(404, { owner: 200 }) },
   { name: "draft: POST /api/expenses/review", call: (c) => routes.review.POST(post("/api/expenses/review", { receiptId: ids.draftReceipt, action: "approve" }, c)), expect: row(404, { owner: 403 }) },
@@ -444,7 +446,7 @@ const CASES: Case[] = [
       tripId: ids.draft, vendor: "Bootlegger Coffee", date: snapshot.receipts.find((receipt) => receipt.id === ids.draftReceipt)!.date,
       amount: 86, currency: "ZAR", category: "meals", vatZar: 11.22,
     }, c)),
-    expect: row(404, { owner: 201, finance: 403, admin: 403 }),
+    expect: row(404, { owner: 201, admin: 403 }),
   },
 
   // Reports: finance and administrators, each on their own organisation.
