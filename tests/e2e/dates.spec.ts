@@ -34,6 +34,8 @@ async function realDateLines(page: Page): Promise<string[]> {
 
 test("no main page in the demo shows the real month next to business data", async ({ page }) => {
   test.skip(realDatePatterns().length === 0, "the real month is the business month; nothing to tell apart");
+  // The guided flow plus seven pages takes close to the default 30 s (round 9 failure: timeout mid-wait).
+  test.setTimeout(90_000);
   const claimId = await guidedClaim(page);
   const found: Record<string, string[]> = {};
   const look = async (where: string) => {

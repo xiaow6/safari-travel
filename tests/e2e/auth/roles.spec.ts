@@ -1,4 +1,5 @@
 import { classifyAllBusiness, clickOp, currentStep, humanPane, rand, reviewerRow } from "../fixtures";
+import { submitClaim } from "./receipt-helpers";
 import {
   DURBAN_PROMPT, approvalsRow, expect, fullName, getTrip, people, planTrip, signIn, startTile, test, expectBookedAsApprover } from "./auth-fixtures";
 
@@ -199,6 +200,8 @@ test.describe("finance", () => {
       states.push(body.item.state);
     }
     expect(states).toEqual(["auto-approved", "auto-approved", "pending"]);
+    // D4 (round 9): finance sees the claim once the employee submits it.
+    await submitClaim(employeePage, expenseId);
 
     // Finance finds it in Expenses and runs it to the posted journal.
     const financePage = await signInAs("finance");
@@ -206,9 +209,8 @@ test.describe("finance", () => {
     const queue = financePage.getByRole("region", { name: "Reconciliation queue" });
     await queue.getByRole("button", { name: `Open Cape Town ${expenseId}` }).click();
     const pane = humanPane(financePage);
-    await expect(pane.getByText("3 receipts")).toBeVisible();
-    await expect(pane.getByText(rand(2760)).first()).toBeVisible();
-    await clickOp(financePage, "Review flags");
+    // Submitted claims open at "Review exceptions": the claim total is in the header.
+    await expect(financePage.getByRole("main")).toContainText(rand(2760));
     await expect(pane.getByText("Hotel minibar", { exact: true })).toBeVisible();
     await classifyAllBusiness(financePage);
     await clickOp(financePage, "Continue to VAT summary");

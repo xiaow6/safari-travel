@@ -21,7 +21,7 @@ const receiptCard = (page: Page, vendor: string, claimId: string) =>
   page.getByRole("article", { name: new RegExp(`^${vendor}, `) }).filter({ has: page.getByRole("button", { name: `Open claim ${claimId}` }) });
 
 test("finance sends a receipt back, the employee answers, finance approves; the counts follow", async ({ page }) => {
-  const claimId = await guidedClaim(page);
+  const claimId = await guidedClaim(page, { submit: true });
   await page.getByRole("button", { name: "Expense review", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Expense review", level: 1 })).toBeVisible();
   const card = receiptCard(page, "Truth Coffee", claimId);

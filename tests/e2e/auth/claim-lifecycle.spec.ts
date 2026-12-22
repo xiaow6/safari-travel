@@ -1,7 +1,7 @@
 import { type Page } from "@playwright/test";
 import { clickOp, humanPane, rand } from "../fixtures";
 import { expect, getTrip, test } from "./auth-fixtures";
-import { PNG, addReceipt, soloClaim } from "./receipt-helpers";
+import { PNG, addReceipt, soloClaim, submitClaim } from "./receipt-helpers";
 
 /**
  * One expense claim from empty to the posted journal through the pages only:
@@ -26,6 +26,8 @@ test("a claim goes from empty to a posted journal by clicks alone", async ({ sig
   });
   await addReceipt(employee, { supplier: "Truth Coffee", amount: "76", purpose: "Coffee before the client meeting" });
   await expect(pane.getByText("2 receipts")).toBeVisible();
+  // D4: nothing reaches finance until the employee submits the claim.
+  await submitClaim(employee, claimId);
 
   // Finance: the coffee waits for a decision; send it back with a question.
   const finance = await signInAs("finance");
@@ -58,9 +60,8 @@ test("a claim goes from empty to a posted journal by clicks alone", async ({ sig
   await finance.getByRole("button", { name: "Expenses", exact: true }).click();
   await finance.getByRole("region", { name: "Reconciliation queue" }).getByRole("button", { name: `Open Durban ${claimId}` }).click();
   const financePane = humanPane(finance);
-  await expect(financePane.getByText("2 receipts")).toBeVisible();
-  await expect(financePane.getByText(rand(306)).first()).toBeVisible();
-  await clickOp(finance, "Review flags");
+  // Submitted claims open at "Review exceptions": the claim total is in the header.
+  await expect(finance.getByRole("main")).toContainText(rand(306));
   await clickOp(finance, "Continue to VAT summary");
   await expect(financePane.getByText(rand(30)).first()).toBeVisible();
   await clickOp(finance, "Review simulated journal");

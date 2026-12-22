@@ -47,7 +47,7 @@ test.describe("round 6 defects", () => {
     // five travellers. Every guided claim raises this false exception.
     // Likely: lib/expenses/rules/booking-mismatch.ts (sums all legs of the
     // supplier instead of matching the leg and traveller).
-    const claimId = await guidedClaim(page);
+    const claimId = await guidedClaim(page, { submit: true });
     await page.getByRole("button", { name: "Expense review", exact: true }).click();
     const flight = page.getByRole("article", { name: /^FlySafair · FA213, / })
       .filter({ has: page.getByRole("button", { name: `Open claim ${claimId}` }) });
