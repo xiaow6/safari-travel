@@ -211,7 +211,6 @@ test.describe("round 8 defects", () => {
     // R 29 860), and the request is held over budget and tier limit because of
     // it. Likely: lib/pipeline/scenarios.ts / lib/pipeline/demo.ts (fixed cart
     // kept when the party shrinks to the travellers the organisation has).
-    test.fail();
     const page = await signInAs("freshAdmin");
     const id = await startTile(page, "Start guided demo");
     const trip = await getTrip(page, id);
