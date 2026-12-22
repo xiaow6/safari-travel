@@ -35,6 +35,7 @@ import { convert } from "../expenses/fx-rates";
 import { CURRENCIES } from "../expenses/entry";
 import { dayText, randText } from "../expenses/types";
 import { queuePersonEmail, tripPage } from "./outbox";
+import { identityGaps, legDetails } from "./desk-identity";
 
 export const DEFAULT_TOLERANCE = { percent: 5, zar: 500 } as const;
 export const MAX_TOLERANCE_PERCENT = 100;
@@ -148,10 +149,11 @@ const pendingChange = (trip: Trip) => (trip.changeRequests ?? []).some((request)
 const deskVisible = (trip: Trip) => deskOpen(trip) || ((trip.pipeline ?? "booking") === "booking" && trip.status === "booked" && Boolean(trip.paymentRecord) && pendingChange(trip));
 
 /** Who decides a price above tolerance. */
-export function priceApproverFor(trip: Trip): string | null {
+export function priceApproverFor(trip: Trip, recorderId?: string): string | null {
   // Nobody decides a price on a trip they asked for or travel on (a
   // self-service trip's own confirmation included): it goes up the line.
-  const onTrip = new Set<string>([trip.ownerId, ...(trip.travellerIds ?? [])]);
+  // Nor the person who recorded the price (decidePrice refuses own_price).
+  const onTrip = new Set<string>([trip.ownerId, ...(trip.travellerIds ?? []), ...(recorderId ? [recorderId] : [])]);
   const active = (id: string | undefined) => {
     const user = userOf(id);
     return user && user.orgId === trip.orgId && !user.deactivatedAt && !onTrip.has(user.id) ? user.id : null;
@@ -183,6 +185,8 @@ function itemView(trip: Trip, leg: BookingLeg, index: number, item: FulfilmentIt
     legKey: key,
     kind: leg.kind,
     vendor: leg.vendor,
+    /** Route, dates, times, flight numbers, check-in/out, nights, rooms (lib/org/desk-identity.ts legDetails). */
+    details: legDetails(trip, leg),
     /** The simulated reference the pipeline assigned; not a real booking. */
     simulatedReference: leg.reference ?? null,
     supplier: item?.supplier ?? null,
@@ -222,9 +226,16 @@ export function tripFulfilmentView(viewer: User, trip: Trip) {
   const state = pendingChange(trip) && deskVisible(trip) ? "change-pending" : !deskOpen(trip) ? "not-open" : issued === items.length && items.length > 0 ? "issued" : waitingOnApprover ? "waiting-on-approver" : "to-issue";
   const travellers = [...new Set([trip.ownerId, ...trip.travellerIds])].map((id) => ({ id, name: fullName(userOf(id)) ?? "a colleague", isOwner: id === trip.ownerId }));
   const paidZar = records.filter((record) => keys.has(record.legKey) && record.paid).reduce((sum, record) => sum + record.paid!.amountZar, 0);
+  const departureDate = (trip.startDate ?? "").slice(0, 10);
+  const gaps = isTravelDesk(viewer) ? identityGaps(trip) : null;
   return {
     tripId: trip.id,
     state,
+    /** First travel day (YYYY-MM-DD) and whether it is before today (business calendar). */
+    departureDate,
+    departed: departureDate < businessToday(),
+    /** For the desk only: whose ticketing identity is incomplete (no protected value; details at /travellers). Null for others. */
+    identity: gaps ? { complete: gaps.every((g) => g.complete), incompleteCount: gaps.filter((g) => !g.complete).length, travellers: gaps, url: `/api/travel-desk/trips/${encodeURIComponent(trip.id)}/travellers` } : null,
     ownerId: trip.ownerId,
     ownerName: fullName(userOf(trip.ownerId)),
     travellers,
@@ -248,7 +259,7 @@ export function tripFulfilmentView(viewer: User, trip: Trip) {
 
 export type TripFulfilmentView = ReturnType<typeof tripFulfilmentView>;
 
-export interface QueueFilter { state?: "to-issue" | "waiting-on-approver" | "issued" | "all"; q?: string }
+export interface QueueFilter { state?: "to-issue" | "waiting-on-approver" | "issued" | "all"; q?: string; when?: "upcoming" | "departed" | "all" }
 
 /** The desk's queue: booked trips of the organisation, soonest departure first. */
 export function deskQueue(desk: User, filter: QueueFilter = {}) {
@@ -260,11 +271,15 @@ export function deskQueue(desk: User, filter: QueueFilter = {}) {
     .filter((row) => {
       if (wanted === "open" && (row.state === "issued" || row.state === "not-open")) return false;
       if (wanted !== "open" && wanted !== "all" && row.state !== wanted) return false;
+      if (filter.when === "upcoming" && row.departed) return false;
+      if (filter.when === "departed" && !row.departed) return false;
       if (q && ![row.tripId, row.destination, row.origin ?? "", row.ownerName ?? "", ...row.travellers.map((t) => t.name)].some((text) => text.toLowerCase().includes(q))) return false;
       return true;
     })
     .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.tripId.localeCompare(b.tripId));
-  const all = db.state.trips.filter((trip) => trip.orgId === desk.orgId && deskVisible(trip)).map((trip) => tripFulfilmentView(desk, trip).state);
+  const views = db.state.trips.filter((trip) => trip.orgId === desk.orgId && deskVisible(trip)).map((trip) => tripFulfilmentView(desk, trip));
+  // Counts are of trips not yet departed; departed ones are counted on their own.
+  const all = views.filter((view) => !view.departed).map((view) => view.state);
   return {
     trips: rows,
     counts: {
@@ -272,6 +287,8 @@ export function deskQueue(desk: User, filter: QueueFilter = {}) {
       waitingOnApprover: all.filter((state) => state === "waiting-on-approver").length,
       changePending: all.filter((state) => state === "change-pending").length,
       issued: all.filter((state) => state === "issued").length,
+      departed: views.filter((view) => view.departed).length,
+      departedNotIssued: views.filter((view) => view.departed && view.state !== "issued").length,
     },
     tolerance: toleranceFor(desk.orgId),
   };
@@ -386,8 +403,8 @@ export function recordItem(desk: User, trip: Trip, key: string, input: RecordInp
     changed.push("paid");
     if (overTolerance(trip.orgId, item.approvedZar, paid.amountZar)) {
       if (priceChanged || !item.priceReview || item.priceReview.amountZar !== paid.amountZar) {
-        const approverId = priceApproverFor(trip);
-        if (!approverId) throw new FulfilmentError("Nobody can decide this price: the trip has no active approver and the organisation has no administrator.", 409, "no_approver");
+        const approverId = priceApproverFor(trip, desk.id);
+        if (!approverId) throw new FulfilmentError("Nobody can decide this price: every approver, the owner's manager and every administrator travels on this trip, asked for it or recorded the price. Record a price within the tolerance, or ask an administrator to add an approver.", 409, "no_approver");
         item.priceReview = { state: "pending", approverId, requestedAt: businessNowIso(), amountZar: paid.amountZar };
         review = "requested";
       }
