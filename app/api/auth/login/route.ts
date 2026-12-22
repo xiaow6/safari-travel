@@ -2,6 +2,9 @@
  * POST /api/auth/login  Body: { email, password }
  * One generic failure message for unknown accounts and wrong passwords;
  * repeated failures are throttled per account and per client.
+ * An organisation may restrict password sign-in to administrators or turn it
+ * off for single sign-on (lib/auth/oidc/policy.ts): checked only after the
+ * password is right, 403 { error, code: "password_sign_in_off", sso: { label, startUrl } }.
  */
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { appendAudit, db } from "@/lib/db/store";
@@ -10,6 +13,7 @@ import { createSession, publicUser, sessionCookie } from "@/lib/auth/session";
 import { crossSiteRejected } from "@/lib/auth/access";
 import { clearAccountFailures, clientKeyFor, loginBlockedFor, loginKeys, recordLoginFailure } from "@/lib/auth/rate-limit";
 import { getAuthMode } from "@/lib/server/config";
+import { PASSWORD_OFF_MESSAGE, passwordSignInAllowed, ssoStatus } from "@/lib/auth/oidc";
 
 export const runtime = "nodejs";
 
@@ -40,6 +44,10 @@ export async function POST(req: Request) {
     return Response.json({ error: INVALID }, { status: 401 });
   }
   clearAccountFailures(keys);
+  if (!passwordSignInAllowed(user)) {
+    const sso = ssoStatus();
+    return Response.json({ error: PASSWORD_OFF_MESSAGE, code: "password_sign_in_off", sso: { label: sso.enabled ? sso.config.label : null, startUrl: "/api/auth/oidc/start" } }, { status: 403, headers: { "Cache-Control": "no-store" } });
+  }
 
   const session = await db.tx(() => {
     const created = createSession(user.id);

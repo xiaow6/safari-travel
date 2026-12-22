@@ -126,6 +126,9 @@ const ROUTE_FILES = {
   priceReviews: "../app/api/travel-desk/price-reviews/route",
   tolerance: "../app/api/admin/fulfilment-tolerance/route",
   signIn: "../app/api/admin/sign-in/route",
+  oidc: "../app/api/auth/oidc/route",
+  oidcStart: "../app/api/auth/oidc/start/route",
+  oidcCallback: "../app/api/auth/oidc/callback/route",
   travelling: "../app/api/travelling/route",
   feedback: "../app/api/feedback/route",
   adminFeedback: "../app/api/admin/feedback/route",
@@ -376,6 +379,10 @@ const CASES: Case[] = [
   { name: "GET /api/demo", call: () => routes.demo.GET(get("/api/demo")), expect: PUBLIC() },
   { name: "GET /api/auth/me", call: (c) => routes.me.GET(get("/api/auth/me", c)), expect: PUBLIC() },
   { name: "POST /api/auth/logout", call: (c) => routes.logout.POST(post("/api/auth/logout", {}, c)), expect: PUBLIC() },
+  // Single sign-on is not configured here: the status says so, start and callback send everyone back with sso_off.
+  { name: "GET /api/auth/oidc", call: (c) => routes.oidc.GET(get("/api/auth/oidc", c)), expect: PUBLIC() },
+  { name: "GET /api/auth/oidc/start", call: (c) => routes.oidcStart.GET(get("/api/auth/oidc/start", c)), expect: PUBLIC(303) },
+  { name: "GET /api/auth/oidc/callback", call: (c) => routes.oidcCallback.GET(get("/api/auth/oidc/callback?code=x&state=y", c)), expect: PUBLIC(303) },
   // Ends only the caller's own sessions (ended: 0 without one); never anybody else's.
   { name: "POST /api/auth/logout everywhere", call: (c) => routes.logout.POST(post("/api/auth/logout", { everywhere: true }, c)), expect: PUBLIC() },
   { name: "POST /api/auth/login (wrong password)", call: (c) => routes.login.POST(post("/api/auth/login", { email: "nobody@safiri.test", password: "not-the-password" }, c)), expect: PUBLIC(401) },

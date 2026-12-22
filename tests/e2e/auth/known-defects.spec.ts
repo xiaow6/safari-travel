@@ -336,7 +336,6 @@ test.describe("round 10 defects", () => {
     // (withdraw.spec.ts). Likely: components/safiri/live-trip-stage.tsx:594
     // drops every OWNER_OPS key (withdraw included) from the operations it
     // passes to the approval sheet, so stage-views.tsx:580 never finds one.
-    test.fail();
     const owner = await signInAs("employee");
     const id = await planTrip(owner, DURBAN_PROMPT);
     const main = owner.getByRole("main");

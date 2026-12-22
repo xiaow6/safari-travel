@@ -591,7 +591,7 @@ export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }
                 <View
                   key={`${trip.id}:${currentStageKey}:${trip.approvalWorkflow?.round ?? 1}`}
                   trip={trip}
-                  operations={(currentSpec?.operations ?? []).filter((op) => op.key !== "requote" && !OWNER_OPS.has(op.key))}
+                  operations={(currentSpec?.operations ?? []).filter((op) => op.key !== "requote" && (op.key === "withdraw" || !OWNER_OPS.has(op.key)))}
                   canRequote={(currentSpec?.operations ?? []).some((op) => op.key === "requote") && (!sessionRequired || isCurrentUser(trip.ownerId))}
                   onAdvance={(opKey: string, note?: string, extra?: { justification?: string }) => { void advance(opKey, note, extra); }}
                   policyGate={currentStageKey === "plan" ? policyGate : null}
