@@ -269,7 +269,7 @@ export function partyQuestion(party: Party, zh = false): string | null {
     });
     const list = options.length === 2 ? options.join(zh ? " 还是 " : " or ") : `${options.slice(0, -1).join(", ")}${zh ? " 还是 " : " or "}${options.at(-1)}`;
     if (sameName) {
-      return zh ? `有 ${open.matches.length} 位 ${open.name}：${list}。是哪一位？` : `Which ${open.name}? There are ${open.matches.length}: ${list}. Say the department or e-mail.`;
+      return zh ? `是哪位 ${open.name}？共有 ${open.matches.length} 位：${list}。请说部门或邮箱。` : `Which ${open.name}? There are ${open.matches.length}: ${list}. Say the department or e-mail.`;
     }
     return zh ? `是哪位 ${open.name}：${list}？` : `Which ${open.name}: ${list}?`;
   }
