@@ -194,6 +194,6 @@ export async function planOverPolicyTrip(page: Page, hubButton = "AI Hub"): Prom
   await expect(page).toHaveURL(/#trip\/TRIP-\d+/);
   await page.getByRole("textbox", { name: "Your answer…" }).fill("Johannesburg");
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(humanPane(page).getByRole("button", { name: "Confirm and submit for approval" })).toBeEnabled();
+  await expect(humanPane(page).getByRole("button", { name: "Submit for approval" })).toBeEnabled();
   return decodeURIComponent(new URL(page.url()).hash.replace(/^#trip\//, ""));
 }

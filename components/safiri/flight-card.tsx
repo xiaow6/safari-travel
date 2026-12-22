@@ -4,6 +4,7 @@ import type { BookingLeg } from "@/lib/db/schema";
 import { cabinLabel, flightDate, flightSegments } from "@/lib/travel/flight-details";
 import { Chip, Icon, Rand } from "./atoms";
 import { SimulatedBadge } from "./simulated";
+import { FlightFacts } from "./flight-facts";
 
 export function FlightCard({ leg, travellers }: { leg: BookingLeg; travellers: number }) {
   const segments = flightSegments(leg);
@@ -25,6 +26,7 @@ export function FlightCard({ leg, travellers }: { leg: BookingLeg; travellers: n
       </div>
       <div className="flight-info-meta"><span>{cabinLabel(segment.cabin)}</span><span>Demo timetable · 24-hour clock</span></div>
     </div>)}
+    <FlightFacts source={leg.metadata} layout="list" testId="itinerary-fare-facts"/>
     <div className="flight-info-footer">
       <div><span>{pax} traveller{pax === 1 ? "" : "s"} · {returnTrip ? "round-trip" : "flight"} total</span><strong className="mono"><Rand amount={leg.amountZar}/></strong></div>
       {leg.status === "confirmed" || leg.status === "held" ? <div className="flight-info-reference"><span>Reservation reference <SimulatedBadge source={leg.metadata?.source as string | undefined} detail="Simulated reservation: no seat is held with an airline."/></span><code>{leg.reference || "Pending"}</code></div> : <Chip>Proposed</Chip>}

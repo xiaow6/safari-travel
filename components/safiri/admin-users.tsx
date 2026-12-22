@@ -13,9 +13,10 @@ import { Avatar, Chip, Icon, RunDot } from "./atoms";
 import { ApiError, apiJson } from "./demo-context";
 import { roleLabel, useAuth } from "./auth-context";
 import { PageError, PageHeader, PageLoading } from "./page-chrome";
+import { CitySelect } from "./admin-org";
 import { MISSING_TEXT } from "./my-profile";
 import {
-  FieldError, PersonPicker, ROLES, formatDateTime, fullName, rememberUsers, useUsersById,
+  FieldError, PersonPicker, ROLES, baseCityText, formatDateTime, fullName, rememberUsers, useUsersById,
   type AdminUser, type UserPage,
 } from "./admin-shared";
 
@@ -189,7 +190,10 @@ export const AdminUsersPage = ({ onNavigate }: { onNavigate: (id: string) => voi
                           </span>
                         </span>
                         <span>{roleLabel(user.role)}</span>
-                        <span className="admin-cell-clip" title={user.department}>{user.department}</span>
+                        <span className="admin-cell-clip" title={[user.department, baseCityText(user)].filter(Boolean).join(" · ")}>
+                          {user.department}
+                          {baseCityText(user) && <span className="admin-cell-sub" data-testid="user-base-city">{baseCityText(user)}</span>}
+                        </span>
                         <span className="admin-cell-clip">
                           {user.managerId ? (manager ? fullName(manager) : manager === null ? <span className="mono">{user.managerId}</span> : "…") : <span className="admin-muted">None</span>}
                         </span>
@@ -260,7 +264,7 @@ function CreateUserPanel({ seen, onCancel, onCreated }: {
   onCancel: () => void;
   onCreated: (user: AdminUser) => void;
 }) {
-  const [form, setForm] = useState({ firstName: "", lastName: "", email: "", role: "employee" as Role, tier: 1, department: "", costCentreId: "" });
+  const [form, setForm] = useState({ firstName: "", lastName: "", email: "", role: "employee" as Role, tier: 1, department: "", costCentreId: "", baseCity: "" });
   const [manager, setManager] = useState<AdminUser | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{ message: string; field?: string } | null>(null);
@@ -272,7 +276,8 @@ function CreateUserPanel({ seen, onCancel, onCreated }: {
     setBusy(true);
     setFailure(null);
     try {
-      const body = { ...form, ...(manager ? { managerId: manager.id } : {}) };
+      const { baseCity, ...rest } = form;
+      const body = { ...rest, ...(baseCity ? { baseCity } : {}), ...(manager ? { managerId: manager.id } : {}) };
       const result = await apiJson<{ user: AdminUser }>("/api/admin/users", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -345,6 +350,10 @@ function CreateUserPanel({ seen, onCancel, onCreated }: {
             <FieldError message={fieldError("costCentreId")}/>
           </label>
         </div>
+        <label className="admin-field"><span>Base city <small className="admin-muted">(where their trips start; empty uses the organisation&apos;s default)</small></span>
+          <CitySelect value={form.baseCity} onChange={(code) => set("baseCity", code)} emptyLabel="Organisation default"/>
+          <FieldError message={fieldError("baseCity")}/>
+        </label>
         <Suggestions seen={seen}/>
         {failure && !failure.field && <div role="alert" className="login-alert"><Icon name="alert" size={14}/><div><strong>{failure.message}</strong></div></div>}
         <div className="admin-actions">
@@ -406,6 +415,7 @@ function UserPanel({ user, seen, onClose, onUpdated, onStatusChanged, onOpenUser
   const [role, setRole] = useState<Role>(user.role);
   const [managerId, setManagerId] = useState<string | null>(user.managerId);
   const [department, setDepartment] = useState(user.department);
+  const [baseCity, setBaseCity] = useState(user.baseCity ?? "");
   const [saving, setSaving] = useState(false);
   const [saveResult, setSaveResult] = useState<{ ok: boolean; message: string; field?: string } | null>(null);
   const [invite, setInvite] = useState<Invite | null>(null);
@@ -420,7 +430,7 @@ function UserPanel({ user, seen, onClose, onUpdated, onStatusChanged, onOpenUser
   const pickedManager = lookup(managerId);
   const reportLookup = useUsersById(warnings?.directReports ?? []);
 
-  const dirty = role !== user.role || managerId !== user.managerId || department.trim() !== user.department;
+  const dirty = role !== user.role || managerId !== user.managerId || department.trim() !== user.department || baseCity !== (user.baseCity ?? "");
   const self = isCurrentUser(user.id);
 
   async function save(event: FormEvent) {
@@ -432,6 +442,7 @@ function UserPanel({ user, seen, onClose, onUpdated, onStatusChanged, onOpenUser
     if (role !== user.role) body.role = role;
     if (managerId !== user.managerId) body.managerId = managerId;
     if (department.trim() !== user.department) body.department = department;
+    if (baseCity !== (user.baseCity ?? "")) body.baseCity = baseCity || null;
     try {
       const result = await apiJson<{ user: AdminUser; changed: string[] }>(`/api/admin/users/${encodeURIComponent(user.id)}`, {
         method: "PATCH",
@@ -519,7 +530,7 @@ function UserPanel({ user, seen, onClose, onUpdated, onStatusChanged, onOpenUser
     >
       <div className="admin-panel-meta">
         <SignInStatus user={user}/>
-        <span className="admin-muted">Tier {user.tier} · <span className="mono">{user.costCentreId}</span></span>
+        <span className="admin-muted">Tier {user.tier} · <span className="mono">{user.costCentreId}</span>{baseCityText(user) ? ` · Based in ${baseCityText(user)}` : ""}</span>
       </div>
 
       {off && (
@@ -595,6 +606,11 @@ function UserPanel({ user, seen, onClose, onUpdated, onStatusChanged, onOpenUser
           <input className="input" required maxLength={100} list="admin-departments" disabled={off} value={department} onChange={(e) => { setDepartment(e.target.value); setSaveResult(null); }}/>
           {saveResult?.field === "department" && <FieldError message={saveResult.message}/>}
         </label>
+        <label className="admin-field"><span>Base city</span>
+          <CitySelect value={baseCity} ariaLabel="Base city" onChange={(code) => { setBaseCity(code); setSaveResult(null); }}
+            emptyLabel={`Organisation default${user.effectiveBaseCitySource === "organisation" && user.effectiveBaseCityName ? ` (${user.effectiveBaseCityName})` : ""}`}/>
+          {saveResult?.field === "baseCity" && <FieldError message={saveResult.message}/>}
+        </label>
         <Suggestions seen={seen}/>
         {saveResult && !saveResult.field && (
           <div role={saveResult.ok ? "status" : "alert"} className={saveResult.ok ? "admin-saved" : "login-alert"}>
@@ -604,7 +620,7 @@ function UserPanel({ user, seen, onClose, onUpdated, onStatusChanged, onOpenUser
         {!off && (
           <div className="admin-actions">
             <button type="submit" className="btn btn--primary" disabled={!dirty || saving}>{saving ? <><RunDot color="currentColor"/> Saving…</> : "Save changes"}</button>
-            {dirty && <button type="button" className="btn btn--secondary" disabled={saving} onClick={() => { setRole(user.role); setManagerId(user.managerId); setDepartment(user.department); setSaveResult(null); }}>Discard</button>}
+            {dirty && <button type="button" className="btn btn--secondary" disabled={saving} onClick={() => { setRole(user.role); setManagerId(user.managerId); setDepartment(user.department); setBaseCity(user.baseCity ?? ""); setSaveResult(null); }}>Discard</button>}
           </div>
         )}
       </form>

@@ -39,7 +39,7 @@ test.describe("over-policy request", () => {
     await expect(humanPane(page).getByText(rand(35150)).first()).toBeVisible();
 
     const pane = humanPane(page);
-    const submit = pane.getByRole("button", { name: "Confirm and submit for approval" });
+    const submit = pane.getByRole("button", { name: "Submit for approval" });
     await submit.click();
     const reason = pane.getByLabel("Reason for going outside travel policy");
     await expect(reason).toBeVisible();
@@ -86,9 +86,9 @@ test.describe("one-screen approval page at 1440×900", () => {
     await openHub(page);
     await planOverPolicyTrip(page, "");
     const pane = humanPane(page);
-    await pane.getByRole("button", { name: "Confirm and submit for approval" }).click();
+    await pane.getByRole("button", { name: "Submit for approval" }).click();
     await pane.getByLabel("Reason for going outside travel policy").fill(REASON);
-    await pane.getByRole("button", { name: "Confirm and submit for approval" }).click();
+    await pane.getByRole("button", { name: "Submit for approval" }).click();
     await expect(currentStep(page)).toContainText("Manager");
     // Measure the decision page as the approver first opens it.
     await page.reload();

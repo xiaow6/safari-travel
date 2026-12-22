@@ -68,9 +68,9 @@ test.describe("round 6 defects", () => {
     await openHub(page);
     await planOverPolicyTrip(page, "");
     const pane = humanPane(page);
-    await pane.getByRole("button", { name: "Confirm and submit for approval" }).click();
+    await pane.getByRole("button", { name: "Submit for approval" }).click();
     await pane.getByLabel("Reason for going outside travel policy").fill("Quarterly FSCA review needs the whole team.");
-    await pane.getByRole("button", { name: "Confirm and submit for approval" }).click();
+    await pane.getByRole("button", { name: "Submit for approval" }).click();
     const reason = approvalSheet(page).getByTestId("policy-justification");
     await expect(reason).toContainText("Quarterly FSCA review");
     await expect(reason).toContainText("15 Sept 2026", { timeout: 2_000 });

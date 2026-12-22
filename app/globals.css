@@ -1263,6 +1263,15 @@ button.nav-item.is-active { background: var(--surface-2); }
    control near the bottom into view no longer shifts the whole shell. */
 .safiri-shell, .safiri-shell main, .trip-workspace, .page { overflow: hidden; overflow: clip; }
 body:has(.safiri-shell) { overflow: hidden; overflow: clip; }
+/* Round 10 (V3): the shell is the only scroll container. The viewport itself
+   is "hidden", which programmatic scrolling (focus, scrollIntoView) can still
+   move whenever anything overflows the document: an absolutely positioned
+   element (sr-only text, a popover) whose containing block is the initial one
+   escapes the shell's clip and makes the document taller than the window.
+   A fixed shell is the containing block of every such element, so nothing
+   overflows the document and there is nothing left for the viewport to scroll. */
+html:has(.safiri-shell) { overflow: hidden; overflow: clip; height: 100%; }
+.safiri-shell { position: fixed; inset: 0; height: auto; }
 /* "clip" is not a scroll container, so a flex or grid item's automatic minimum
    height would become its content height: bound every level explicitly, so the
    page's own scroll area (.page-scroll, .trip-human-pane) is what scrolls. */
@@ -1270,3 +1279,84 @@ body:has(.safiri-shell) { overflow: hidden; overflow: clip; }
 .trip-workspace { grid-template-rows: minmax(0, 1fr); }
 .trip-workspace > * { min-height: 0; }
 @media (max-width: 1050px) { .show-safiri { display: none !important; } }
+
+/* ---------- Round 10 (V1): Organisation, Cost centres, Exchange rates, Audit trail ---------- */
+.admin-narrow { max-width: 760px; }
+.admin-card { padding: 18px 20px; margin-bottom: 14px; }
+.admin-card .caps-title { margin: 0 0 12px; }
+.admin-table { margin-bottom: 14px; }
+.admin-table-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px 6px; }
+.admin-table-head .caps-title { margin: 0; }
+.admin-inline-filter { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); }
+.admin-grid-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.admin-grid-table th, .admin-grid-table td { padding: 9px 12px; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--divider); }
+.admin-grid-table thead th { font-size: 11px; font-weight: 500; color: var(--text-3); background: var(--surface-2, var(--surface)); }
+.admin-grid-table tbody th { font-weight: 600; }
+.admin-grid-table tfoot th, .admin-grid-table tfoot td { font-weight: 600; border-bottom: 0; }
+.admin-grid-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.admin-grid-table .tnum { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.admin-grid-table .is-over { color: var(--rose); }
+.admin-grid-table td[colspan] .admin-form { padding: 6px 0; }
+.admin-row-actions { white-space: nowrap; text-align: right; width: 1%; }
+.cc-form-grid, .fx-form-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 900px) { .cc-form-grid, .fx-form-grid { grid-template-columns: 1fr 1fr; } }
+.budget-bar { position: relative; display: inline-flex; align-items: center; width: 110px; height: 8px; border-radius: 4px; background: var(--divider); }
+.budget-bar > span { position: absolute; inset: 0 auto 0 0; border-radius: 4px; background: var(--savanna, var(--brand)); }
+.budget-bar.is-near > span { background: var(--amber); }
+.budget-bar.is-over > span { background: var(--rose); }
+.budget-bar > em { position: absolute; left: calc(100% + 8px); font-style: normal; font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.fx-latest { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; padding: 0; list-style: none; }
+.fx-latest li { display: grid; gap: 2px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); font-size: 13px; }
+.fx-latest small { font-size: 11px; color: var(--text-3); }
+.audit-filters .audit-search { flex: 1 1 200px; }
+.audit-filters .audit-search .input { width: 100%; }
+.audit-table td { font-size: 12.5px; }
+.audit-detail td { background: var(--surface-2, var(--surface)); }
+.audit-detail pre { margin: 0; max-height: 280px; overflow: auto; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.admin-cell-clip .admin-cell-sub { display: block; }
+/* V4: the owner's withdraw action, when the pipeline offers it. */
+.owner-waiting div.owner-waiting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 4px; color: var(--text-2); font-size: 12px; }
+.owner-waiting div.owner-waiting-actions > span:first-child { flex: 1 1 260px; }
+.owner-waiting div.owner-waiting-actions textarea { flex-basis: 100%; }
+.owner-withdraw-buttons { display: flex; gap: 8px; }
+
+/* ---------- Round 10 (V5/V6): the plan as a review screen; fare facts ---------- */
+.plan-cart { margin-top: 4px; }
+.plan-cart .section-label { margin: 0 0 8px; }
+.plan-cart-list { list-style: none; margin: 0 0 10px; padding: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.plan-cart-item { display: grid; grid-template-columns: 74px minmax(0, 1.6fr) minmax(0, 1fr) 96px 92px; gap: 12px; align-items: center; padding: 10px 14px; font-size: 12.5px; border-bottom: 1px solid var(--divider); }
+.plan-cart-item:last-child { border-bottom: 0; }
+.plan-cart-item.is-swapping { background: var(--brand-tint); }
+.plan-cart-what { display: grid; gap: 2px; min-width: 0; }
+.plan-cart-what strong { color: var(--text-strong); font-weight: 600; }
+.plan-cart-detail { color: var(--text-3); font-size: 11.5px; }
+.plan-cart-policy { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.plan-cart-amount { text-align: right; color: var(--text-strong); }
+.plan-cart-swap { text-align: right; }
+.plan-cart-swap .btn { font-size: 12px; padding: 4px 10px; }
+.plan-cart-total { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; background: var(--surface-2); border-radius: 8px; }
+.plan-cart-total-figure { display: grid; justify-items: end; gap: 2px; }
+.plan-cart-total-figure strong { font-size: 20px; color: var(--text-strong); font-weight: 500; }
+.plan-limit { font-size: 11.5px; color: var(--text-2); }
+.plan-limit.is-over { color: var(--rose); }
+@media (max-width: 760px) {
+  .plan-cart-item { grid-template-columns: 64px minmax(0, 1fr) auto; }
+  .plan-cart-policy { grid-column: 2 / -1; }
+  .plan-cart-swap { grid-column: 1 / -1; text-align: left; }
+}
+.plan-footer { position: sticky; bottom: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding: 12px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 -6px 18px -12px rgba(0, 0, 0, 0.35); }
+.plan-footer-total { flex: 1 1 auto; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+.plan-footer-label { font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
+.plan-footer-total strong { font-size: 17px; color: var(--text-strong); font-weight: 500; }
+.plan-footer-hint { font-size: 12px; color: var(--text-3); }
+.plan-footer-submit { min-width: 168px; justify-content: center; }
+.flight-facts { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 11px; color: var(--text-3); }
+.flight-fact + .flight-fact::before { content: "·"; margin-right: 10px; color: var(--text-mute, var(--text-3)); }
+.plan-offers-table th .flight-facts { margin-top: 2px; font-weight: 400; }
+.plan-offer-stops { display: block; font-size: 11px; color: var(--text-3); }
+.flight-facts--list { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px 16px; margin: 0; padding: 10px 16px; border-top: 1px solid var(--divider); }
+.flight-facts--list div { display: grid; gap: 2px; }
+.flight-facts--list dt { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
+.flight-facts--list dd { margin: 0; font-size: 12.5px; color: var(--text-strong); }
+.plan-offers-table th .flight-facts { flex-direction: column; gap: 1px; }
+.plan-offers-table th .flight-fact::before { content: none; }

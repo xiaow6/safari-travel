@@ -23,7 +23,13 @@ export type EntryReceipt = {
   review?: { state?: string };
   file?: { name: string; contentType: string; size: number } | null;
   fileUrl?: string;
+  /** Round 9 (O3): how the rand amount was found. */
+  fx?: { source: "table" | "typed"; rate?: number | null; rateDate?: string | null; tableRate?: number | null; tableRateDate?: string | null } | null;
 };
+
+/** GET /api/expenses/fx-rate answer (round 9, O3). */
+type RateAnswer = { currency: string; date: string; rate: { zarPerUnit: number; rateDate: string; ageDays: number } | null; amountZar: number | null; lookbackDays: number };
+const zar2 = (n: number) => (Math.round(n * 100) / 100).toFixed(2);
 type EntryTrip = { id: string; pipeline?: string; stage?: string; status?: string; ownerId?: string; startDate?: string | null; endDate?: string | null };
 
 export const ENTRY_NOTE = "Receipt details are typed in by hand. Nothing is read from an attached document; finance compares it with what you enter.";
@@ -139,6 +145,23 @@ const QUEUE_TEXT: Record<string, string> = {
  * Add a receipt, or change one (`receipt` given). Field problems show at the
  * field; 413/415 at the document; 409 closes the form with a clear state.
  */
+/** V2: where the rand amount comes from, under the field. */
+function RateHelp({ rate, currency, typed, amountZar, onUseRate }: { rate: RateAnswer | null; currency: string; typed: boolean; amountZar: string; onUseRate: () => void }) {
+  if (!rate || rate.currency !== currency) return <span className="entry-help">From your card statement, or left to the company&apos;s reference rate once you enter the amount and date.</span>;
+  if (!rate.rate) {
+    return <span className="entry-help" data-testid="fx-rate-help">The company table has no {currency} rate within {rate.lookbackDays} days before this date. Enter the rand amount from your card statement.</span>;
+  }
+  const rateText = <>1 {currency} = {fmtZar(rate.rate.zarPerUnit, { cents: "always" })}</>;
+  const fromTable = rate.amountZar != null && money(amountZar) === Math.round(rate.amountZar * 100) / 100;
+  return (
+    <span className="entry-help" data-testid="fx-rate-help">
+      {typed && !fromTable && rate.amountZar != null
+        ? <>Your amount. At the company rate of {fmtDay(rate.rate.rateDate)} ({rateText}) it would be {fmtZar(rate.amountZar, { cents: "always" })}. <button type="button" className="link-button" onClick={onUseRate}>Use the company rate</button></>
+        : <>Rate of {fmtDay(rate.rate.rateDate)} from the company table ({rateText}). Change it if your card statement shows a different amount.</>}
+    </span>
+  );
+}
+
 export function ReceiptForm({ trip, receipt, onSaved, onCancel, onClosed }: {
   trip: EntryTrip; receipt?: EntryReceipt; onSaved: (saved: Saved) => void; onCancel: () => void; onClosed: (code: string, message: string) => void;
 }) {
@@ -155,13 +178,41 @@ export function ReceiptForm({ trip, receipt, onSaved, onCancel, onClosed }: {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // V2: the rand amount is prefilled from the company's reference rate until the person types their own.
+  const [rate, setRate] = useState<RateAnswer | null>(null);
+  const [zarTyped, setZarTyped] = useState(() => Boolean(receipt && receipt.currency && receipt.currency !== "ZAR" && receipt.fx?.source !== "table"));
   const fileRef = useRef<HTMLInputElement>(null);
   const firstRef = useRef<HTMLInputElement>(null);
   const editing = Boolean(receipt);
   const idp = editing ? `receipt-edit-${receipt!.id}` : "receipt-new";
   useEffect(() => { firstRef.current?.focus(); }, []);
 
+  const rateAmount = money(form.amount);
+  const rateKey = form.currency !== "ZAR" && /^\d{4}-\d{2}-\d{2}$/.test(form.date) && form.date <= today
+    ? `${form.currency}|${form.date}|${typeof rateAmount === "number" && rateAmount > 0 && rateAmount < 1e7 ? zar2(rateAmount) : ""}` : "";
+  useEffect(() => {
+    if (!rateKey) { setRate(null); return; }
+    const [currency, date, amount] = rateKey.split("|");
+    let dead = false;
+    const timer = window.setTimeout(() => {
+      const q = new URLSearchParams({ currency, date, ...(amount ? { amount } : {}), ...(trip.id ? { tripId: trip.id } : {}) });
+      fetch(`/api/expenses/fx-rate?${q}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((answer: RateAnswer | null) => { if (!dead) setRate(answer && answer.currency === currency && answer.date === date ? answer : null); })
+        .catch(() => { if (!dead) setRate(null); });
+    }, 250);
+    return () => { dead = true; window.clearTimeout(timer); };
+  }, [rateKey, trip.id]);
+  useEffect(() => {
+    if (zarTyped || !rate?.rate || rate.amountZar == null) return;
+    const value = zar2(rate.amountZar);
+    setForm((f) => (f.currency === rate.currency && f.amountZar !== value ? { ...f, amountZar: value } : f));
+    setErrors((e) => { if (!e.amountZar) return e; const { amountZar: _gone, ...rest } = e; return rest; });
+  }, [rate, zarTyped]);
+
   const set = (key: keyof Form, value: string) => {
+    if (key === "amountZar") setZarTyped(value.trim() !== "");
+    if (key === "currency" && value !== form.currency) { setZarTyped(false); setForm((f) => ({ ...f, amountZar: "" })); }
     setForm((f) => ({ ...f, [key]: value }));
     const apiKey = key === "kind" || key.endsWith("Number") || key === "recipientName" ? "invoice" : key;
     if (errors[apiKey]) setErrors((e) => { const { [apiKey]: _gone, ...rest } = e; return rest; });
@@ -277,7 +328,8 @@ export function ReceiptForm({ trip, receipt, onSaved, onCancel, onClosed }: {
           <div className="entry-field">
             <label htmlFor={fieldId("amountZar")}>Rand amount charged (R)</label>
             <input id={fieldId("amountZar")} className="input mono tnum" inputMode="decimal" value={form.amountZar} onChange={(e) => set("amountZar", e.target.value)} {...invalid("amountZar")}/>
-            <span className="entry-help">From your card statement. Safiri does not convert currencies.</span>
+            <RateHelp rate={rate} currency={form.currency} typed={zarTyped} amountZar={form.amountZar}
+              onUseRate={() => { setZarTyped(false); if (rate?.amountZar != null) set("amountZar", zar2(rate.amountZar)); setZarTyped(false); }}/>
             {err("amountZar")}
           </div>
         )}

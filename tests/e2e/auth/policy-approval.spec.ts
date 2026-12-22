@@ -18,7 +18,7 @@ test("a held request says 'Needs a policy reason' in the owner's My Trips until 
   await expect(row).toContainText("Needs a policy reason");
   await row.click();
   await pane.getByLabel("Reason for going outside travel policy").fill(REASON);
-  await pane.getByRole("button", { name: "Confirm and submit for approval" }).click();
+  await pane.getByRole("button", { name: "Submit for approval" }).click();
   await expect(currentStep(traveller)).toContainText("Manager");
   await traveller.getByRole("button", { name: "My Trips", exact: true }).click();
   await expect(traveller.getByRole("button", { name: `Open Cape Town ${id}` })).not.toContainText("Needs a policy reason");
@@ -38,7 +38,7 @@ test("an over-policy request needs a proper reason, which the manager then sees 
   await expect(manager.getByRole("button", { name: `Review Cape Town ${id}` })).toHaveCount(0);
 
   const pane = humanPane(traveller);
-  const submit = pane.getByRole("button", { name: "Confirm and submit for approval" });
+  const submit = pane.getByRole("button", { name: "Submit for approval" });
   await submit.click();
   const reason = pane.getByLabel("Reason for going outside travel policy");
   await reason.fill("Too short");

@@ -23,6 +23,7 @@ import { SimulatedBadge } from "./simulated";
 import { currentReviewer } from "@/lib/travel/workflow-display";
 import { TIER_CAP_ZAR } from "@/lib/policy/rules";
 import { useAuth } from "./auth-context";
+import { FlightFacts } from "./flight-facts";
 import { fmtDay } from "./format";
 import { PlanOffers } from "./plan-offers";
 import { CATEGORY_LABELS, ReceiptEntryPanel, ReceiptRowExtras } from "./receipt-entry";
@@ -94,10 +95,37 @@ const Field = ({ label, value, mono, hint }: { label: string; value: any; mono?:
 
 const LEG_KIND: Record<string, string> = { flight: "Flight", hotel: "Hotel", ground: "Transfer", car: "Car", other: "Other" };
 const humanStatus = (status?: string) => status ? status.charAt(0).toUpperCase() + status.slice(1).replace(/-/g, " ") : "—";
-const ownerName = (trip: any) => {
-  const owner = trip.travellers?.find((u: any) => u.id === trip.ownerId);
-  return owner ? `${owner.firstName} ${owner.lastName}` : trip.ownerId;
+/**
+ * V4: the requester's name, never a raw user id. Looks in every place a trip
+ * may carry it (travellers, an owner object or name, the audit trail), then
+ * the signed-in person when they are the owner; else a neutral word.
+ */
+const personName = (p: any): string | null => {
+  if (!p || typeof p !== "object") return null;
+  const full = [p.firstName, p.lastName].filter((v) => typeof v === "string" && v.trim()).join(" ");
+  return full || (typeof p.name === "string" && p.name.trim() ? p.name : null) || (typeof p.displayName === "string" && p.displayName.trim() ? p.displayName : null);
 };
+const RAW_ID = /^(USR|USER|EMP)-/i;
+export const ownerName = (trip: any, me?: { id?: string; firstName?: string; lastName?: string } | null): string => {
+  const id = trip?.ownerId;
+  const candidates = [
+    trip?.travellers?.find((u: any) => u?.id === id),
+    trip?.owner,
+    typeof trip?.ownerName === "string" ? { name: trip.ownerName } : null,
+    typeof trip?.requestedByName === "string" ? { name: trip.requestedByName } : null,
+    Array.isArray(trip?.audit) ? { name: trip.audit.find((e: any) => e?.actorId === id && typeof e?.actorName === "string")?.actorName } : null,
+    me && me.id === id ? me : null,
+  ];
+  for (const c of candidates) { const n = personName(c); if (n && !RAW_ID.test(n)) return n; }
+  return typeof id === "string" && id && !RAW_ID.test(id) ? id : "The requester";
+};
+
+/** When the approval is due, wherever the pipeline puts it (round 10, R4). */
+const approvalDueAt = (trip: any): string | null => {
+  const v = trip?.approvalDue?.dueAt ?? trip?.approvalDueAt ?? trip?.approval?.dueAt ?? trip?.approvalWorkflow?.dueAt ?? trip?.sla?.dueAt ?? null;
+  return typeof v === "string" && v ? v : null;
+};
+const WITHDRAW_OP = /^withdraw/;
 
 /* ============================================================ */
 /* PLAN — Trip Brief form                                        */
@@ -113,10 +141,82 @@ const RequoteBar = ({ trip, onAdvance, pending, now }: { trip: any; onAdvance: V
     <div className="requote-bar" data-testid="requote-bar">
       <Icon name="clock" size={14} color="var(--rose)"/>
       <span><strong>Some prices have expired.</strong> Refresh them to get the same suppliers&apos; current prices; you see what changed before anything is submitted or approved.</span>
-      <button type="button" className="btn btn--primary" disabled={pending} onClick={() => onAdvance("requote")}><Icon name="refresh" size={12}/> Refresh prices</button>
+      <button type="button" className="btn btn--secondary" disabled={pending} onClick={() => onAdvance("requote")}><Icon name="refresh" size={12}/> Refresh prices</button>
     </div>
   );
 };
+
+/** V5: the total against the limit that applies (self-service allowance, tier cap or the owner's tier limit). */
+function limitFor(trip: any) {
+  const self = trip.approvalWorkflow?.kind === "self" || trip.stage === "self-confirm";
+  const owner = (trip.travellers ?? []).find((u: any) => u.id === trip.ownerId);
+  const cap = trip.policyAtSubmission?.cap ?? trip.policy?.cap ?? null;
+  const limit: number | null = self && trip.approvalWorkflow?.selfCapZar != null ? trip.approvalWorkflow.selfCapZar
+    : cap ? (cap.capZar ?? null)
+    : owner && Number.isFinite(TIER_CAP_ZAR[owner.tier]) ? TIER_CAP_ZAR[owner.tier] : null;
+  const label = self && trip.approvalWorkflow?.selfCapZar != null ? "Self-service allowance" : cap?.tier != null ? `Tier ${cap.tier} trip limit` : owner ? `Tier ${owner.tier} trip limit` : "Trip limit";
+  const diff = !self && cap && cap.differenceZar != null ? -cap.differenceZar : limit !== null ? (trip.totalZar ?? 0) - limit : null;
+  return { limit, label, diff, budgetLeft: !self && cap ? (cap.budgetRemainingZar ?? null) as number | null : null };
+}
+
+const LimitLine = ({ trip, compact }: { trip: any; compact?: boolean }) => {
+  const { limit, label, diff, budgetLeft } = limitFor(trip);
+  if (diff === null) return <span className="plan-limit" data-testid="plan-limit">No trip limit applies</span>;
+  return (
+    <span className={`plan-limit${diff > 0 ? " is-over" : ""}`} data-testid="plan-limit">
+      {diff > 0 ? <><Rand amount={diff}/> over</> : diff === 0 ? "At the limit" : <><Rand amount={-diff}/> under</>}
+      {" "}{compact ? "the" : "your"} {label.charAt(0).toLowerCase() + label.slice(1)}{limit != null && <> of <Rand amount={limit}/></>}
+      {!compact && budgetLeft != null && <> · cost-centre budget left <Rand amount={budgetLeft}/></>}
+    </span>
+  );
+};
+
+/** V5: the cart as a review list; each flight or hotel can be swapped for another option. */
+const PlanCart = ({ trip, legPolicies, now, editable, swapping, onSwap }: {
+  trip: any; legPolicies: Array<PolicyEvaluation | undefined>; now: number; editable: boolean; swapping: number | null; onSwap: (index: number) => void;
+}) => (
+  <section className="plan-cart" aria-labelledby="plan-cart-title" data-testid="plan-cart">
+    <h3 id="plan-cart-title" className="section-label">Your cart</h3>
+    <ul className="plan-cart-list">
+      {trip.bookings.map((b: any, i: number) => {
+        const m = b.metadata ?? {};
+        const name = legName(b);
+        const detail = b.kind === "flight"
+          ? [m.from && m.to ? `${m.from} → ${m.to}` : null, m.date ? fmtDay(m.date, { weekday: true }) : null, m.depTime && m.arrTime ? `${m.depTime} – ${m.arrTime}` : null].filter(Boolean).join(" · ")
+          : b.kind === "hotel"
+            ? [m.area, m.nights ? `${m.nights} night${m.nights === 1 ? "" : "s"}` : null, m.rooms ? `${m.rooms} room${m.rooms === 1 ? "" : "s"}` : null].filter(Boolean).join(" · ")
+            : "";
+        const swappable = editable && (b.kind === "flight" || b.kind === "hotel");
+        return (
+          <li key={i} className={`plan-cart-item${swapping === i ? " is-swapping" : ""}`}>
+            <Chip>{LEG_KIND[b.kind] ?? b.kind}</Chip>
+            <div className="plan-cart-what">
+              <strong>{name}</strong>
+              {detail && <span className="plan-cart-detail">{detail}</span>}
+              {b.kind === "flight" && <FlightFacts source={m} testId="cart-fare-facts"/>}
+            </div>
+            <div className="plan-cart-policy">
+              <PolicyChip policy={legPolicies[i]}/>
+              <QuoteNote expiresAt={b.quoteExpiresAt} now={now}/>
+            </div>
+            <span className="plan-cart-amount mono tnum"><Rand amount={b.amountZar}/></span>
+            <span className="plan-cart-swap">
+              {swappable && (
+                <button type="button" className="btn btn--ghost" aria-expanded={swapping === i} aria-label={`Swap ${name}`} onClick={() => onSwap(i)}>
+                  <Icon name="refresh" size={12}/> {swapping === i ? "Swapping" : "Swap"}
+                </button>
+              )}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+    <div className="plan-cart-total" data-testid="plan-total">
+      <span className="section-label">All-in total</span>
+      <span className="plan-cart-total-figure"><strong className="mono tnum"><Rand amount={trip.totalZar}/></strong><LimitLine trip={trip}/></span>
+    </div>
+  </section>
+);
 
 const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRequote }: ViewProps) => {
   const [reply, setReply] = useState("");
@@ -130,6 +230,25 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
   const [error, setError] = useState<string | null>(null);
   const needsClarification = trip.brief?.status === "needs-clarification";
   const conversation = trip.brief?.conversation ?? [];
+  // V5: the plan is the traveller's review screen. One primary action, in a sticky footer.
+  const submitOp = operations.find((op) => op.key === "confirm-plan");
+  const editable = Boolean(submitOp);
+  const selfService = trip.approvalWorkflow?.kind === "self";
+  const [swapping, setSwapping] = useState<number | null>(null);
+  const editBrief = async () => {
+    setError(null);
+    setSending(true);
+    try {
+      const r = await fetch(`/api/trips/${trip.id}/edit-brief`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) });
+      const j = await r.json();
+      if (!r.ok) setError(j.error || `HTTP ${r.status}`);
+      else if (j.trip) window.dispatchEvent(new CustomEvent("safiri:trip-updated", { detail: j.trip }));
+    } catch (e: any) {
+      setError(e?.message ?? String(e));
+    } finally {
+      setSending(false);
+    }
+  };
 
   const searched = offerPolicies(trip);
   const legPolicy = (leg: any): PolicyEvaluation | undefined =>
@@ -312,41 +431,8 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
         )}
 
         {trip.bookings?.length > 0 && (
-          <>
-            <div className="section-label" style={{marginBottom: 8}}>Estimated cart</div>
-            <div style={{
-              border: "1px solid var(--border)",
-              borderRadius: 10,
-              overflow: "hidden",
-              marginBottom: 12,
-            }}>
-              {trip.bookings.map((b: any, i: number) => (
-                <div key={i} style={{
-                  padding: "10px 14px",
-                  borderBottom: i < trip.bookings.length - 1 ? "1px solid var(--divider)" : "none",
-                  display: "grid", gridTemplateColumns: "80px minmax(0, 1fr) minmax(0, 1.2fr) 120px", gap: 12, fontSize: 12,
-                  alignItems: "center",
-                }}>
-                  <Chip>{LEG_KIND[b.kind] ?? b.kind}</Chip>
-                  <span style={{color: "var(--text-strong)"}}>{b.vendor}{b.kind === "flight" && b.metadata?.from ? <span style={{color: "var(--text-3)", marginLeft: 6}}>{b.metadata.from} → {b.metadata.to}</span> : null}</span>
-                  <span style={{display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap"}}>
-                    <PolicyChip policy={legPolicies[i]}/>
-                    <QuoteNote expiresAt={b.quoteExpiresAt} now={now}/>
-                  </span>
-                  <span className="mono tnum" style={{textAlign: "right"}}><Rand amount={b.amountZar}/></span>
-                </div>
-              ))}
-            </div>
-            <div style={{
-              display: "flex", justifyContent: "space-between", alignItems: "center",
-              padding: "12px 14px", background: "var(--surface-2)", borderRadius: 8,
-            }}>
-              <span className="section-label">All-in total</span>
-              <span className="mono tnum" style={{fontSize: 20, color: "var(--text-strong)"}}>
-                <Rand amount={trip.totalZar}/>
-              </span>
-            </div>
-          </>
+          <PlanCart trip={trip} legPolicies={legPolicies} now={now} editable={editable && !needsClarification}
+            swapping={swapping} onSwap={(index) => setSwapping((current) => (current === index ? null : index))}/>
         )}
 
         {!blocked && <div style={{
@@ -367,7 +453,9 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
         <PlanOffers
           trip={trip}
           now={now}
-          editable={operations.some((op) => op.key === "confirm-plan")}
+          editable={editable}
+          focus={swapping}
+          onFocus={setSwapping}
           onCurrent={(found) => setChosen((current) => {
             const next = new Map(current);
             for (const { leg, policy } of found) next.set(legKey(leg), policy);
@@ -418,40 +506,32 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
         </div>
       )}
       {!needsClarification && (
-        <div style={{display: "flex", alignItems: "center", gap: 10, marginTop: 14, flexWrap: "wrap"}}>
+        <div className="plan-footer" data-testid="plan-footer">
+          <div className="plan-footer-total">
+            {trip.bookings?.length > 0 && <>
+              <span className="plan-footer-label">Total</span>
+              <strong className="mono tnum"><Rand amount={trip.totalZar}/></strong>
+              <LimitLine trip={trip} compact/>
+            </>}
+          </div>
           <button
             className="btn btn--secondary"
             disabled={sending || pending}
-            onClick={async () => {
-              setError(null);
-              setSending(true);
-              try {
-                const r = await fetch(`/api/trips/${trip.id}/edit-brief`, {
-                  method: "POST",
-                  headers: { "content-type": "application/json" },
-                  body: JSON.stringify({}),
-                });
-                const j = await r.json();
-                if (!r.ok) setError(j.error || `HTTP ${r.status}`);
-                else if (j.trip) {
-                  window.dispatchEvent(new CustomEvent("safiri:trip-updated", { detail: j.trip }));
-                }
-              } catch (e: any) {
-                setError(e?.message ?? String(e));
-              } finally {
-                setSending(false);
-              }
-            }}
-            style={{fontSize: 12}}
+            title="Re-opens the chat so you can change destination, dates, or who is travelling."
+            onClick={editBrief}
           >
             <Icon name="sparkle" size={12}/> Edit brief
           </button>
-          <span style={{fontSize: 11, color: "var(--text-3)"}}>
-            Re-opens the chat so you can change destination, dates, or who&apos;s travelling.
-          </span>
-          <div style={{flex: 1}}/>
-          <OperationsFooter trip={trip} operations={blocked ? operations.filter((op) => op.key !== "confirm-plan") : operations} onAdvance={submit} pending={pending}
-            hint={blocked ? "Submitting is not possible for a blocked destination." : undefined}/>
+          {operations.filter((op) => op.key !== "confirm-plan" && op.key !== "edit-plan").map((op) => (
+            <OpButton key={op.key} op={{ ...op, tone: op.tone === "primary" ? "secondary" : op.tone }} onAdvance={submit} pending={pending}/>
+          ))}
+          {submitOp && !blocked && (
+            <button type="button" data-testid="op-confirm-plan" className="btn btn--primary plan-footer-submit" disabled={pending} onClick={() => submit(submitOp.key)}>
+              {pending ? <Icon name="refresh" size={12}/> : <Icon name="check" size={12}/>}
+              {selfService ? "Confirm and book" : "Submit for approval"}
+            </button>
+          )}
+          {blocked && <span className="plan-footer-hint">Submitting is not possible for a blocked destination.</span>}
         </div>
       )}
     </div>
@@ -466,7 +546,9 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
   const [note, setNote] = useState("");
   const [noteError, setNoteError] = useState<string | null>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
-  const { isCurrentUser, sessionRequired } = useAuth();
+  const { isCurrentUser, sessionRequired, user: me } = useAuth();
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [withdrawNote, setWithdrawNote] = useState("");
   const now = useBusinessNow();
   const self = trip.stage === "self-confirm";
   const finance = trip.stage === "finance-approve";
@@ -474,6 +556,10 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
   const reviewer = currentReviewer(trip);
   // U4: the owner of a request waiting on someone else gets their own view, not the approver's sheet.
   const ownerWaiting = sessionRequired && !canAct && !self && isCurrentUser(trip.ownerId);
+  // V4: the owner's own operations (withdraw), once the pipeline offers one; never on the approver's sheet.
+  const withdrawOp = operations.find((op) => WITHDRAW_OP.test(op.key));
+  const decisionOps = operations.filter((op) => !WITHDRAW_OP.test(op.key));
+  const dueAt = approvalDueAt(trip);
   const title = ownerWaiting ? (finance ? "Your request · with finance (2 of 2)" : dual ? "Your request · with the department head (1 of 2)" : "Your request · waiting for approval")
     : self ? "Confirm your trip" : finance ? "Finance review · 2 of 2" : dual ? "Department review · 1 of 2" : "Manager approval";
   const overCap = trip.dynamicReapprovalDeltaZar && trip.dynamicReapprovalDeltaZar > 0;
@@ -565,7 +651,8 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
               {quote.kind === "none" ? "Fixed example prices" : quote.kind === "valid" ? <>{durationText(quote.leftMs)} left<span className="approval-facts-sub">until {quoteClock(quote.expiresAt)}</span></> : <>Expired<span className="approval-facts-sub">{quoteClock(quote.expiresAt)}</span></>}
             </dd>
           </div>
-          <div><dt>Requested by</dt><dd>{ownerName(trip)}</dd></div>
+          <div><dt>Requested by</dt><dd data-testid="requested-by">{ownerWaiting ? `${ownerName(trip, me)} (you)` : ownerName(trip, me)}</dd></div>
+          {dueAt && <div><dt>Decision due</dt><dd data-testid="approval-due">{fmtDate(dueAt)}<span className="approval-facts-sub">{quoteClock(dueAt)}</span></dd></div>}
         </dl>
 
         {(trip.bookings ?? []).length > 0 && (
@@ -637,7 +724,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
             <Icon name="clock" size={14} color="var(--rose)"/>
             <span><strong>The quoted prices have expired.</strong> A decision needs current prices. {canRequote
               ? "Refresh the prices; your approver then sees the new amounts."
-              : `${ownerName(trip)} is asked on their trip page to refresh the prices. The decision buttons return once the prices are current.`}</span>
+              : `${ownerName(trip, me)} is asked on their trip page to refresh the prices. The decision buttons return once the prices are current.`}</span>
             {canRequote && <button type="button" className="btn btn--primary" disabled={pending} onClick={() => onAdvance("requote")}><Icon name="refresh" size={12}/> Refresh prices</button>}
           </div>
         )}
@@ -648,13 +735,33 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
             <span>
               Only they can make this decision.{" "}
               {atSubmission?.at ? `Sent ${fmtDate(eventDay(atSubmission.at))}. ` : ""}
-              {(trip as any).approvalDue?.dueAt ? `Due ${fmtDate((trip as any).approvalDue.dueAt)}. ` : ""}
+              {dueAt ? `Decision due ${fmtDate(dueAt)}, ${quoteClock(dueAt)}. ` : ""}
               {dual && !finance ? "After this decision it goes to finance; booking starts once both approve." : "Once approved, Safiri books and pays (simulated) and your itinerary appears on this page."}
               {" "}You are told here and by e-mail either way.
             </span>
-            <span className="owner-waiting-actions">
-              To change the request before it is decided, ask {reviewer.actorName.split(" ")[0]} to decline it with a note, then plan it again from the AI Hub. Withdrawing a request yourself is not available yet.
-            </span>
+            {withdrawOp ? (
+              <div className="owner-waiting-actions" data-testid="owner-withdraw">
+                {!withdrawing ? (
+                  <>
+                    <span>Changed your plans? Withdraw the request: {reviewer.actorName.split(" ")[0]} no longer needs to decide, and nothing is booked. You can plan it again from the AI Hub.</span>
+                    <button type="button" className="btn btn--secondary" disabled={pending} onClick={() => setWithdrawing(true)} data-testid={`op-${withdrawOp.key}`}>{withdrawOp.label || "Withdraw request"}</button>
+                  </>
+                ) : (
+                  <>
+                    <label htmlFor="withdraw-note" className="approval-block-label">Reason (optional; {reviewer.actorName.split(" ")[0]} sees it)</label>
+                    <textarea id="withdraw-note" className="input" rows={2} maxLength={500} value={withdrawNote} onChange={(e) => setWithdrawNote(e.target.value)}/>
+                    <span className="owner-withdraw-buttons">
+                      <button type="button" className="btn btn--secondary" style={{ color: "var(--rose)" }} disabled={pending} onClick={() => onAdvance(withdrawOp.key, withdrawNote.trim() || undefined)}>Withdraw request</button>
+                      <button type="button" className="btn btn--ghost" disabled={pending} onClick={() => { setWithdrawing(false); setWithdrawNote(""); }}>Keep it</button>
+                    </span>
+                  </>
+                )}
+              </div>
+            ) : (
+              <span className="owner-waiting-actions">
+                To change the request before it is decided, ask {reviewer.actorName.split(" ")[0]} to decline it with a note, then plan it again from the AI Hub. Withdrawing a request yourself is not available yet.
+              </span>
+            )}
           </div>
         )}
         {!canAct && reviewer && !ownerWaiting && (
@@ -685,7 +792,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
               </div>
             )}
             <div className="approval-buttons">
-              {operations.map((op) => (
+              {decisionOps.map((op) => (
                 <button
                   key={op.key}
                   data-testid={`op-${op.key}`}
