@@ -272,9 +272,10 @@ test.describe("round 8 defects", () => {
 });
 
 /*
- * Defects found in round 9 (the first-hour spec, first-hour.spec.ts).
+ * Defects found in round 9 (the first-hour spec), fixed in round 10 (V2 and
+ * the itinerary's owner-only finish); kept as regression tests.
  */
-test.describe("round 9 defects", () => {
+test.describe("fixed round 9 defects", () => {
   test("a foreign-currency receipt's rand amount is prefilled from the reference rate", async ({ signInAs }) => {
     // Medium (missing feature the server supports). Repro: an administrator
     // enters a KES reference rate for today (PATCH /api/admin/fx-rates); the
@@ -283,7 +284,6 @@ test.describe("round 9 defects", () => {
     // answers the amount (and the server would convert a receipt sent without
     // one). Likely: components/safiri/receipt-entry.tsx (never calls
     // /api/expenses/fx-rate; validate() requires amountZar for foreign receipts).
-    test.fail();
     const admin = await signInAs("admin");
     const rates = await (await admin.request.get("/api/admin/fx-rates")).json() as { updatedAt: string | null; rates: Array<{ currency: string; date: string }> };
     const added = !rates.rates.some((rate) => rate.currency === "KES" && rate.date === "2026-09-15");
@@ -312,7 +312,6 @@ test.describe("round 9 defects", () => {
     // "Mark as complete … so you can claim expenses", an owner's step the server
     // refuses her (advanceDenied → canOperateTrip, 403). Likely:
     // components/safiri/trip-itinerary.tsx:51 (shows `finish` to any viewer).
-    test.fail();
     allowResourceError(/^\/api\/trips\/TRIP-\d+\/advance$/, 403);
     const employee = await signInAs("employee");
     const id = await planTrip(employee, DURBAN_PROMPT);
@@ -322,5 +321,65 @@ test.describe("round 9 defects", () => {
     await approvalSheet(manager).getByRole("button", { name: "Approve", exact: true }).click();
     await expect(manager.getByTestId("decision-done")).toContainText("Request approved", { timeout: 30_000 });
     await expect(manager.getByRole("button", { name: "Mark as complete" })).toHaveCount(0, { timeout: 3_000 });
+  });
+});
+
+/*
+ * Defects found in round 10.
+ */
+test.describe("round 10 defects", () => {
+  test("the owner of a waiting request can withdraw it from the trip page", async ({ signInAs }) => {
+    // Medium (feature unreachable). Repro: Sipho submits a Durban request; his
+    // waiting view says "Withdrawing a request yourself is not available yet."
+    // and has no "Withdraw request" button, although the approve stage offers
+    // the withdraw operation and the server accepts it from him
+    // (withdraw.spec.ts). Likely: components/safiri/live-trip-stage.tsx:594
+    // drops every OWNER_OPS key (withdraw included) from the operations it
+    // passes to the approval sheet, so stage-views.tsx:580 never finds one.
+    const owner = await signInAs("employee");
+    const id = await planTrip(owner, DURBAN_PROMPT);
+    const main = owner.getByRole("main");
+    await expect(main.getByRole("heading", { name: "Your request · waiting for approval" })).toBeVisible();
+    await main.getByRole("button", { name: "Withdraw request" }).click({ timeout: 3_000 });
+    await main.getByRole("button", { name: "Withdraw request" }).click();
+    await expect.poll(async () => (await getTrip(owner, id)).stage, { timeout: 30_000 }).toBe("cancelled");
+  });
+
+  test("the audit trail's oldest entry does not ask for a person named by the organisation id", async ({ signInAs }) => {
+    // Low (console error, 404). Repro: an administrator opens Audit trail; the
+    // seed's "seed:tenant" entry is stored with subjectKind "user" and
+    // subjectId ORG-stdbank, so the page requests /api/admin/users/ORG-stdbank
+    // (404) to show a person's name. Likely: lib/seed/seed.ts:327 (subjectKind
+    // should not be "user" for the organisation); the page could also skip ids
+    // that are not USR- (components/safiri/admin-org.tsx:542).
+    test.fail();
+    const admin = await signInAs("admin");
+    const failed: string[] = [];
+    admin.on("response", (response) => { if (/\/api\/admin\/users\/ORG-/.test(response.url()) && response.status() === 404) failed.push(response.url()); });
+    await admin.getByRole("button", { name: "Audit trail", exact: true }).click();
+    await expect(admin.getByTestId("audit-entries")).toBeVisible();
+    await admin.getByRole("form", { name: "Filter the audit trail" }).getByRole("textbox", { name: "Search" }).fill("seed");
+    await expect(admin.getByTestId("audit-entries").locator("tbody tr").first()).toBeVisible();
+    await admin.waitForLoadState("networkidle");
+    expect(failed).toEqual([]);
+  });
+
+  test("the organisation's short name shows where space is short, as the Organisation page says", async ({ signInAs }) => {
+    // Low (setting with no visible effect). Repro: on Organisation, save a
+    // short name ("used where space is short, such as the sidebar"): the
+    // sidebar still shows the full name and no page shows the short one; the
+    // client reads shortName (auth-context orgIdentityOf) but never renders it.
+    // Likely: components/safiri/shell.tsx:103.
+    test.fail();
+    const admin = await signInAs("admin");
+    const current = await (await admin.request.get("/api/admin/organisation")).json() as { organization: { shortName: string | null; updatedAt: string | null } };
+    expect((await admin.request.patch("/api/admin/organisation", { data: { updatedAt: current.organization.updatedAt, shortName: "SB pin" } })).status()).toBe(200);
+    try {
+      await admin.reload();
+      await expect(admin.getByTestId("workspace-org")).toContainText("SB pin", { timeout: 3_000 });
+    } finally {
+      const now = await (await admin.request.get("/api/admin/organisation")).json() as { organization: { updatedAt: string | null } };
+      await admin.request.patch("/api/admin/organisation", { data: { updatedAt: now.organization.updatedAt, shortName: current.organization.shortName } });
+    }
   });
 });

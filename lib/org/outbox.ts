@@ -49,6 +49,19 @@ export function queueGateEmail(mail: GateEmail): boolean {
   return true;
 }
 
+/**
+ * Address of a page of the single-page application, from SAFIRI_PUBLIC_URL;
+ * null when it is not configured (then no links are written). Pages are hash
+ * routes, as components/safiri/App.tsx reads them and lib/notify/render.ts
+ * writes them: "/#trip/<id>", "/#approvals", "/#travel-desk".
+ */
+export function appLink(page: string): string | null {
+  let publicUrl: string | null = null;
+  try { publicUrl = getPublicUrl(); } catch { publicUrl = null; }
+  return publicUrl ? `${publicUrl}/#${page.replace(/^[/#]+/, "")}` : null;
+}
+export const tripPage = (tripId: string) => `trip/${encodeURIComponent(tripId)}`;
+
 export interface PersonEmail {
   orgId: string;
   /** The audit entry the e-mail belongs to; the row id is `<audit id>:<recipient>`, so it is sent once. */
@@ -61,7 +74,7 @@ export interface PersonEmail {
   subject: string;
   /** Paragraphs of plain text; no amounts for travellers who are not the owner. */
   paragraphs: string[];
-  /** Path in the app ("/trips/TRIP-1"); made absolute when the site address is configured. */
+  /** Page of the app ("trip/TRIP-1", "approvals"; see appLink); made absolute when the site address is configured. */
   link?: string;
   at: Date;
 }
@@ -72,16 +85,15 @@ export function queuePersonEmail(mail: PersonEmail): boolean {
   if (!recipient || recipient.orgId !== mail.orgId || recipient.deactivatedAt || !recipient.email) return false;
   const id = `${mail.entry.id}:${recipient.id}`;
   if ((db.state.notificationOutbox ?? []).some((row) => row.id === id)) return false;
-  let publicUrl: string | null = null;
-  try { publicUrl = getPublicUrl(); } catch { publicUrl = null; }
-  const url = mail.link && publicUrl ? `${publicUrl}${mail.link}` : null;
-  const paragraphs = [`Hello ${recipient.firstName},`, ...mail.paragraphs, ...(url ? [`Open in Safiri: ${url}`] : [])];
+  const url = mail.link ? appLink(mail.link) : null;
+  const greeting = `Hello ${recipient.firstName},`;
+  const paragraphs = [greeting, ...mail.paragraphs, url ? `Open in Safiri: ${url}` : "Open Safiri to see the details."];
   const at = mail.at.toISOString();
   const row = {
     id, orgId: mail.orgId, kind: mail.kind as OutboxNotification["kind"], auditId: mail.entry.id, tripId: mail.tripId,
     recipientId: recipient.id, to: recipient.email, subject: mail.subject,
     text: paragraphs.join("\n\n"),
-    html: `<!doctype html><html><body>${paragraphs.map((line) => `<p>${escapeHtml(line).replace(/\n/g, "<br>")}</p>`).join("")}</body></html>`,
+    html: `<!doctype html><html><body>${[greeting, ...mail.paragraphs].map((line) => `<p>${escapeHtml(line).replace(/\n/g, "<br>")}</p>`).join("")}${url ? `<p><a href="${escapeHtml(url)}">Open in Safiri</a></p>` : "<p>Open Safiri to see the details.</p>"}</body></html>`,
     status: "pending", attempts: 0, nextAttemptAt: at, createdAt: at, updatedAt: at,
   } satisfies OutboxNotification;
   (db.state.notificationOutbox ??= []).push(row);

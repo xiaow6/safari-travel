@@ -125,6 +125,10 @@ const ROUTE_FILES = {
   deskFile: "../app/api/travel-desk/trips/[id]/items/[key]/file/route",
   priceReviews: "../app/api/travel-desk/price-reviews/route",
   tolerance: "../app/api/admin/fulfilment-tolerance/route",
+  signIn: "../app/api/admin/sign-in/route",
+  oidc: "../app/api/auth/oidc/route",
+  oidcStart: "../app/api/auth/oidc/start/route",
+  oidcCallback: "../app/api/auth/oidc/callback/route",
   travelling: "../app/api/travelling/route",
   feedback: "../app/api/feedback/route",
   adminFeedback: "../app/api/admin/feedback/route",
@@ -375,6 +379,10 @@ const CASES: Case[] = [
   { name: "GET /api/demo", call: () => routes.demo.GET(get("/api/demo")), expect: PUBLIC() },
   { name: "GET /api/auth/me", call: (c) => routes.me.GET(get("/api/auth/me", c)), expect: PUBLIC() },
   { name: "POST /api/auth/logout", call: (c) => routes.logout.POST(post("/api/auth/logout", {}, c)), expect: PUBLIC() },
+  // Single sign-on is not configured here: the status says so, start and callback send everyone back with sso_off.
+  { name: "GET /api/auth/oidc", call: (c) => routes.oidc.GET(get("/api/auth/oidc", c)), expect: PUBLIC() },
+  { name: "GET /api/auth/oidc/start", call: (c) => routes.oidcStart.GET(get("/api/auth/oidc/start", c)), expect: PUBLIC(303) },
+  { name: "GET /api/auth/oidc/callback", call: (c) => routes.oidcCallback.GET(get("/api/auth/oidc/callback?code=x&state=y", c)), expect: PUBLIC(303) },
   // Ends only the caller's own sessions (ended: 0 without one); never anybody else's.
   { name: "POST /api/auth/logout everywhere", call: (c) => routes.logout.POST(post("/api/auth/logout", { everywhere: true }, c)), expect: PUBLIC() },
   { name: "POST /api/auth/login (wrong password)", call: (c) => routes.login.POST(post("/api/auth/login", { email: "nobody@safiri.test", password: "not-the-password" }, c)), expect: PUBLIC(401) },
@@ -569,6 +577,8 @@ const CASES: Case[] = [
   { name: "GET /api/travel-desk/price-reviews", call: (c) => routes.priceReviews.GET(get("/api/travel-desk/price-reviews", c)), expect: SIGNED_IN },
   { name: "GET /api/admin/fulfilment-tolerance", call: (c) => routes.tolerance.GET(get("/api/admin/fulfilment-tolerance", c)), expect: ADMIN_OWN_ORG() },
   { name: "PATCH /api/admin/fulfilment-tolerance", call: (c) => routes.tolerance.PATCH(post("/api/admin/fulfilment-tolerance", { percent: 4 }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
+  { name: "GET /api/admin/sign-in", call: (c) => routes.signIn.GET(get("/api/admin/sign-in", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PATCH /api/admin/sign-in", call: (c) => routes.signIn.PATCH(post("/api/admin/sign-in", { passwordSignIn: "allowed" }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
   // Who is travelling: organisation-wide for admin and finance, the reporting line for managers.
   { name: "GET /api/travelling", call: (c) => routes.travelling.GET(get("/api/travelling?from=2026-01-01&to=2026-03-31", c)), expect: TRAVELLING },
   { name: "POST /api/feedback", call: (c) => routes.feedback.POST(post("/api/feedback", { page: "hub", text: "A matrix note." }, c)), expect: row(201) },

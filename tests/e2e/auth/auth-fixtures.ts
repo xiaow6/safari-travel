@@ -84,14 +84,36 @@ export async function approvalsRow(page: Page, destination: string, id: string) 
   return page.getByRole("button", { name: new RegExp(`^(Review|Open) ${destination} ${id}$`) });
 }
 
-/** Start a trip from the Hub's free-text box; returns its id. */
-export async function planTrip(page: Page, prompt: string): Promise<string> {
+/**
+ * Start a trip from the Hub's free-text box; returns its id.
+ *
+ * Since round 10 (R1) a typed request stops at plan for the person to review
+ * it. With `submit` (the default) the helper then does what the person does:
+ * it clicks "Submit for approval" in the plan footer, unless the trip still
+ * needs something first (an answer to Safiri's question, or a policy reason),
+ * in which case it is left at plan for the test to handle.
+ */
+export async function planTrip(page: Page, prompt: string, { submit = true } = {}): Promise<string> {
   await page.getByRole("button", { name: "AI Hub", exact: true }).click();
   await page.getByRole("textbox", { name: "Describe your business trip" }).fill(prompt);
   await page.getByRole("button", { name: "Plan my trip" }).click();
   await expect(page).toHaveURL(/#trip\/TRIP-\d+/);
   await expect(page.getByRole("navigation", { name: "Trip progress" })).toBeVisible();
-  return tripIdFromUrl(page);
+  const id = tripIdFromUrl(page);
+  if (!submit) return id;
+  const pane = page.getByTestId("human-pane");
+  const button = page.getByRole("main").getByRole("button", { name: "Submit for approval", exact: true });
+  const blocked = page.getByTestId("destination-blocked");
+  const reason = pane.getByLabel("Reason for going outside travel policy");
+  const question = pane.getByRole("textbox", { name: "Your answer…" });
+  const settled = page.getByRole("heading", { name: /^Your request · / });
+  await expect(button.or(question).or(settled).or(reason).or(blocked).first()).toBeVisible({ timeout: 30_000 });
+  if (await button.isVisible() && await button.isEnabled() && !(await reason.isVisible()) && !(await question.isVisible())) {
+    await button.click();
+    await expect.poll(async () => (await getTrip(page, id)).stage, { timeout: 30_000 }).not.toBe("plan");
+    await expect(settled).toBeVisible({ timeout: 30_000 });
+  }
+  return id;
 }
 
 const TILE_SCENARIO = { "Start guided demo": "03", "Start self-service demo": "01", "Start two-step approval": "02" } as const;

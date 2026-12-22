@@ -23,7 +23,17 @@
  *     /api/expenses/receipts, submitted by the owner with
  *     /api/trips/{id}/advance (review-flags), then /review, /respond, signed
  *     in as the owner and as finance. The last claim stays an unsubmitted
- *     draft, which finance does not see.
+ *     draft, which finance does not see. Claims on trips abroad carry one
+ *     receipt in the local currency, converted at the reference rate;
+ *   - cost centre names and the reference exchange rates (weekly, for the
+ *     currencies of those receipts, and USD): PATCH /api/admin/cost-centres/{id},
+ *     PATCH /api/admin/fx-rates;
+ *   - the travel desk: PATCH /api/admin/users/{id} { travelDesk } for Pieter
+ *     van Wyk, then signed in as him the travel-desk routes on two trips of
+ *     the last month: one fully issued with supplier references, one with a
+ *     price above the tolerance waiting for the approver's decision;
+ *   - feedback: POST /api/feedback as three people, one note marked handled
+ *     with PATCH /api/admin/feedback/{id}.
  * Two exceptions write records directly, because no route exists for them:
  * the extra cost centres (createOrg makes one) and the organisation's
  * `sampleData` marker. Both are written in a transaction with an audit entry.
@@ -211,20 +221,29 @@ async function loadRoutes() {
     receipts: await import("../app/api/expenses/receipts/route"),
     review: await import("../app/api/expenses/review/route"),
     respond: await import("../app/api/expenses/respond/route"),
+    costCentres: await import("../app/api/admin/cost-centres/route"),
+    costCentre: await import("../app/api/admin/cost-centres/[id]/route"),
+    fxRates: await import("../app/api/admin/fx-rates/route"),
+    user: await import("../app/api/admin/users/[id]/route"),
+    deskTrips: await import("../app/api/travel-desk/trips/route"),
+    deskItem: await import("../app/api/travel-desk/trips/[id]/items/[key]/route"),
+    deskIssue: await import("../app/api/travel-desk/trips/[id]/items/[key]/issue/route"),
+    feedback: await import("../app/api/feedback/route"),
+    feedbackNote: await import("../app/api/admin/feedback/[id]/route"),
     session: await import("../lib/auth/session"),
   };
 }
 
 const BASE = "http://sample.local";
 
-async function call(handler: (req: Request, ctx?: any) => Promise<Response>, init: { method?: string; path?: string; body?: unknown; form?: FormData; cookie?: string; id?: string }): Promise<{ status: number; body: Json }> {
+async function call(handler: (req: Request, ctx?: any) => Promise<Response>, init: { method?: string; path?: string; body?: unknown; form?: FormData; cookie?: string; id?: string; key?: string }): Promise<{ status: number; body: Json }> {
   const headers: Record<string, string> = {};
   if (init.cookie) headers.cookie = init.cookie;
   let body: BodyInit | undefined;
   if (init.form) body = init.form;
   else if (init.body !== undefined) { headers["content-type"] = "application/json"; body = JSON.stringify(init.body); }
   const req = new Request(`${BASE}${init.path ?? "/api"}`, { method: init.method ?? "POST", headers, body });
-  const res = init.id !== undefined ? await handler(req, { params: Promise.resolve({ id: init.id }) }) : await handler(req);
+  const res = init.id !== undefined ? await handler(req, { params: Promise.resolve(init.key !== undefined ? { id: init.id, key: init.key } : { id: init.id }) }) : await handler(req);
   const text = await res.text();
   let parsed: Json = {};
   try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { raw: text }; }
@@ -270,6 +289,22 @@ const DEPARTMENTS = [
   { key: "eng", name: "Engineering", code: "ENG-PLAT", budget: 1_200_000 },
   { key: "fin", name: "Finance", code: "FIN-HQ", budget: 600_000 },
 ] as const;
+
+/** Cost centre names (codes as above; EXEC-HQ comes from createOrg). */
+const CENTRE_NAMES: Record<string, string> = {
+  "EXEC-HQ": "Executive office", "OPS-JHB": "Operations, Johannesburg", "SAL-CPT": "Sales, Cape Town",
+  "ENG-PLAT": "Engineering platform", "FIN-HQ": "Finance, head office",
+};
+
+/** Rand per unit, roughly; the sample varies them a little week by week. */
+const SAMPLE_RATES: Record<string, number> = { KES: 0.1405, NGN: 0.0118, GBP: 23.42, USD: 18.06 };
+
+/** The local-currency receipt on a claim for a trip abroad. */
+const FOREIGN_RECEIPT: Record<string, { vendor: string; amount: number; currency: string; description: string }> = {
+  Nairobi: { vendor: "Uber · JKIA → Westlands", amount: 2600, currency: "KES", description: "Airport transfer in Nairobi." },
+  Lagos: { vendor: "Hotel shuttle · Murtala Muhammed", amount: 38000, currency: "NGN", description: "Airport shuttle in Lagos." },
+  London: { vendor: "Heathrow Express", amount: 25, currency: "GBP", description: "Airport train in London." },
+};
 
 interface PersonSpec { key: string; first: string; last: string; role: User["role"]; tier: User["tier"]; dept: string; manager?: string; baseCity?: string }
 
@@ -436,6 +471,9 @@ export interface SeedSampleResult {
   allowanceLines: number;
   changes: { requested: number; completed: number; declined: number; pending: number; cancellations: number };
   overdueReminders: number;
+  /** Trips the travel desk worked on: one issued in full, one waiting on a price decision. */
+  desk: { issued: number; waiting: number; tripIds: string[] };
+  feedback: number;
   months: string[];
 }
 
@@ -542,6 +580,24 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
           mileage: [{ effectiveFrom, ratePerKmZar: 4.84, note: "Sample rate" }],
         },
       }), "allowance rates");
+      // Names for the cost centres, as the administrator would type them.
+      const listed = expectOk(await call(routes.costCentres.GET, { cookie, method: "GET", path: "/api/admin/cost-centres" }), "cost centres").costCentres as Json[];
+      for (const row of listed) {
+        const name = CENTRE_NAMES[row.code as string];
+        if (!name) continue;
+        expectOk(await call(routes.costCentre.PATCH, { cookie, method: "PATCH", id: row.id, path: `/api/admin/cost-centres/${row.id}`, body: { updatedAt: row.updatedAt, name } }), `name ${row.code}`);
+      }
+      // Reference rates, entered weekly from two weeks before the first month to the end of the next month.
+      const set: Array<{ currency: string; date: string; zarPerUnit: number; note: string }> = [];
+      const mondays: string[] = [];
+      for (let day = weekday(addDays(dayOf(firstMonth, 1), -14)); day <= dayOf(shiftMonth(options.endMonth, 1), 28); day = addDays(day, 7)) mondays.push(day);
+      mondays.forEach((date, week) => {
+        for (const [currency, base] of Object.entries(SAMPLE_RATES)) {
+          set.push({ currency, date, zarPerUnit: Math.round(base * (1 + 0.012 * Math.sin(week + currency.length)) * 10_000) / 10_000, note: "Sample rate" });
+        }
+      });
+      const rates = expectOk(await call(routes.fxRates.GET, { cookie, method: "GET", path: "/api/admin/fx-rates" }), "rates");
+      expectOk(await call(routes.fxRates.PATCH, { cookie, method: "PATCH", path: "/api/admin/fx-rates", body: { updatedAt: rates.updatedAt, set } }), "reference rates");
     });
     await db.tx(() => {
       for (const dept of DEPARTMENTS) {
@@ -652,6 +708,9 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
         // No document: flagged when above the receipt threshold.
         { body: { vendor: "Hotel parking", date: addDays(tripDay, 1), amount: r.vary(650, 0.1), currency: "ZAR", category: "other", description: "Parking for the hire car." } },
       ];
+      // Abroad: one receipt in the local currency, without a rand amount, so the reference rate converts it.
+      const abroad = FOREIGN_RECEIPT[trip.destination ?? ""];
+      if (abroad) lines.push({ body: { vendor: abroad.vendor, date: tripDay, amount: abroad.amount, currency: abroad.currency, category: "ground", vatZar: 0, description: abroad.description }, file: true });
       if (kind === "full") {
         lines.push({ body: { vendor: "Hotel minibar", date: addDays(tripDay, 1), amount: r.vary(320, 0.2), currency: "ZAR", category: "meals", description: "Minibar and personal snacks." }, file: true });
       }
@@ -663,7 +722,7 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
           if (line.file) {
             const form = new FormData();
             form.set("data", JSON.stringify(body));
-            const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...r.bytes(512)]);
+            const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...(line.body.currency === "ZAR" ? r.bytes(512) : Array.from({ length: 512 }, (_, i) => (i * 37 + receiptCount) % 256))]);
             form.set("file", new File([png], `sample-receipt-${receiptCount + 1}.png`, { type: "image/png" }));
             result = await call(routes.receipts.POST, { cookie, path: "/api/expenses/receipts", form });
           } else {
@@ -715,9 +774,14 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
     const changes = await seedChanges(routes, options.endMonth, new Set(forExpenses.map((f) => f.trip.id)));
     log(`${changes.requested} change or cancellation requests: ${changes.completed} carried out (${changes.cancellations} cancellation), ${changes.declined} declined, ${changes.pending} pending; ${overdueReminders} overdue approval reminder(s).`);
 
+    const desk = await seedTravelDesk(routes, admin.id, ids.fin1, options.endMonth);
+    log(`Travel desk: ${desk.issued ? `${desk.issued} fully issued` : "none issued"}, ${desk.waiting ? `${desk.waiting} waiting on a price decision` : "none waiting"}.`);
+    const feedback = await seedFeedback(routes, admin.id, ids, options.endMonth);
+    log(`${feedback} feedback notes (1 handled).`);
+
     return {
       orgId: SAMPLE_ORG_ID, adminEmail, trips: counts, expenseClaims: forExpenses.length, receipts: receiptCount,
-      allowanceLines, changes, overdueReminders,
+      allowanceLines, changes, overdueReminders, desk, feedback,
       months: Array.from({ length: 6 }, (_, i) => shiftMonth(options.endMonth, i - 5)),
     };
   } finally {
@@ -797,6 +861,79 @@ async function seedChanges(routes: Routes, endMonth: string, withClaims: Set<str
     else if (request?.status === "declined") out.declined += 1;
   }
   return out;
+}
+
+/**
+ * The travel desk, signed in as the person given the permission: two booked
+ * trips of the last month with no change request, one recorded and issued
+ * in full (supplier references, an e-ticket for the flight), the other with
+ * one price above the tolerance, waiting for the approver.
+ */
+async function seedTravelDesk(routes: Routes, adminId: string, deskId: string, endMonth: string) {
+  const out = { issued: 0, waiting: 0, tripIds: [] as string[] };
+  await asSignedIn(routes, adminId, async (cookie) => {
+    expectOk(await call(routes.user.PATCH, { cookie, method: "PATCH", id: deskId, path: `/api/admin/users/${deskId}`, body: { travelDesk: true } }), "travel desk permission");
+  });
+  const trips = db.state.trips
+    .filter((t) => t.orgId === SAMPLE_ORG_ID && t.status === "booked" && t.stage === "done" && t.paymentRecord && !(t.changeRequests ?? []).length
+      && t.travellerIds.length === 1 && t.ownerId !== deskId && saMonthOf(t.paymentRecord.settledAt) === endMonth)
+    .sort((a, b) => RealDate.parse(a.paymentRecord!.settledAt) - RealDate.parse(b.paymentRecord!.settledAt));
+  const withFlight = trips.filter((t) => t.bookings.some((leg) => leg.kind === "flight" && leg.status !== "cancelled"));
+  const [full, waiting] = withFlight.length >= 2 ? withFlight.slice(-2) : trips.slice(-2);
+  for (const [index, trip] of [full, waiting].entries()) {
+    if (!trip) continue;
+    atMs(officeHoursAfter(morningAfter(RealDate.parse(trip.paymentRecord!.settledAt), 1), 60 * index));
+    await asSignedIn(routes, deskId, async (cookie) => {
+      const queue = expectOk(await call(routes.deskTrips.GET, { cookie, method: "GET", path: "/api/travel-desk/trips" }), "desk queue");
+      const row = (queue.trips as Json[]).find((candidate) => candidate.tripId === trip.id);
+      if (!row) throw new Error(`${trip.id} is not in the travel desk's queue`);
+      for (const [n, item] of (row.items as Json[]).entries()) {
+        const leg = trip.bookings.find((b) => b.vendor === item.vendor) ?? trip.bookings[n];
+        const reference = `${item.kind === "flight" ? "PNR" : item.kind === "hotel" ? "HTL" : "GT"}-${trip.id.slice(-4)}${n}`;
+        const overPrice = index === 1 && n === 0;
+        const body = {
+          supplier: item.vendor ?? leg?.vendor, supplierReference: reference, paidCurrency: "ZAR",
+          paidAmount: overPrice ? Math.round(item.approvedZar * 1.12 + 600) : item.approvedZar,
+          ...(overPrice ? { note: "The fare class booked had sold out; the next fare up (sample)." } : {}),
+        };
+        let recorded;
+        if (item.kind === "flight" && !overPrice) {
+          const form = new FormData();
+          form.set("data", JSON.stringify(body));
+          form.set("file", new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, ...Array.from({ length: 256 }, (_, i) => (i * 11 + n) % 256)])], `e-ticket-${reference}.pdf`, { type: "application/pdf" }));
+          recorded = await call(routes.deskItem.PATCH, { cookie, method: "PATCH", id: trip.id, key: item.legKey, path: `/api/travel-desk/trips/${trip.id}/items/${item.legKey}`, form });
+        } else {
+          recorded = await call(routes.deskItem.PATCH, { cookie, method: "PATCH", id: trip.id, key: item.legKey, path: `/api/travel-desk/trips/${trip.id}/items/${item.legKey}`, body });
+        }
+        expectOk(recorded, `desk record ${trip.id} ${item.legKey}`);
+        if (index === 0) expectOk(await call(routes.deskIssue.POST, { cookie, id: trip.id, key: item.legKey, path: `/api/travel-desk/trips/${trip.id}/items/${item.legKey}/issue`, body: {} }), `issue ${trip.id} ${item.legKey}`);
+      }
+    });
+    out.tripIds.push(trip.id);
+    if (index === 0) out.issued += 1; else out.waiting += 1;
+  }
+  return out;
+}
+
+/** A few notes from pilot users about the app; the administrator marks one handled. */
+async function seedFeedback(routes: Routes, adminId: string, ids: Record<string, string>, endMonth: string) {
+  const notes: Array<{ who: string; page: string; text: string; day: number }> = [
+    { who: "sales1", page: "My trips", text: "It would help to see the hotel address on the trip page, not only the hotel name (sample).", day: 6 },
+    { who: "ops-mgr", page: "Approvals", text: "When three trips wait at once I would like to approve the ones within policy together (sample).", day: 13 },
+    { who: "fin1", page: "Expense review", text: "The VAT column could show which receipts are full tax invoices (sample).", day: 20 },
+  ];
+  const sent: string[] = [];
+  for (const note of notes) {
+    at(weekday(dayOf(endMonth, note.day)), "14:10");
+    await asSignedIn(routes, ids[note.who], async (cookie) => {
+      sent.push(expectOk(await call(routes.feedback.POST, { cookie, path: "/api/feedback", body: { page: note.page, text: note.text } }), "feedback").note.id);
+    });
+  }
+  at(weekday(dayOf(endMonth, 22)), "10:00");
+  await asSignedIn(routes, adminId, async (cookie) => {
+    expectOk(await call(routes.feedbackNote.PATCH, { cookie, method: "PATCH", id: sent[0], path: `/api/admin/feedback/${sent[0]}`, body: { handled: true, note: "Passed to the product team for the next release (sample)." } }), "feedback handled");
+  });
+  return sent.length;
 }
 
 async function main() {

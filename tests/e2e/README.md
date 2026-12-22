@@ -56,6 +56,11 @@ trip in it (`auth/known-defects.spec.ts`).
   D4): helpers that hand a claim to finance call `submitClaim`
   (`auth/receipt-helpers.ts`) or `guidedClaim(page, { submit: true })`
   (`demo-helpers.ts`) first.
+- Round 10: a delivered booking closes by itself (R3), so helpers wait for
+  `done` with `expectBookingDone` (`fixtures.ts`) instead of clicking "Mark as
+  complete". A typed request waits for review (R1): `planTrip` clicks "Submit
+  for approval" unless the trip still needs an answer, a policy reason, or is
+  blocked; pass `{ submit: false }` to stop at plan.
 - `auth/first-hour.spec.ts` is the pilot user's first hour by clicks (plain-words
   request, approval from the queue, My Trips, a KES receipt, finance after
   submission).
@@ -75,8 +80,11 @@ the test to the spec for its area, as was done for the over-policy reason box
   `lib/providers/index.ts`) is test-only and the e2e servers expose no way to
   move it past the 24 h validity; `auth/requote.spec.ts` covers the
   current-quote state only.
-- Base cities and reference exchange rates have no administrator screen yet:
-  `auth/first-hour.spec.ts` sets them through their API and restores them.
+- The travel desk has no page yet: `auth/travel-desk.spec.ts` books by clicks
+  and runs the desk's steps through `/api/travel-desk/*`.
+- Withdrawing a request: the trip page shows no working button yet (pinned in
+  `auth/known-defects.spec.ts`); `auth/withdraw.spec.ts` sends the withdraw
+  operation through the API and checks the approver's side by clicks.
 - Real e-mail delivery, real suppliers, payments and model calls (none exist in
   this build).
 - Visual regressions (no screenshot comparison) and browsers other than Chromium.

@@ -1,5 +1,5 @@
 import {
-  approvalRoute, classifyAllBusiness, clickOp, currentStep, expect, fetchTrip, humanPane, openHub, rand, reviewerRow, startDemo, test, tripProgress,
+  approvalRoute, classifyAllBusiness, clickOp, currentStep, expect, expectBookingDone, fetchTrip, humanPane, openHub, rand, reviewerRow, startDemo, test, tripProgress,
 } from "./fixtures";
 
 /**
@@ -40,7 +40,7 @@ test.describe("guided demo · 5 travellers to Cape Town", () => {
     }
     await expect(pane.getByRole("link", { name: "Download itinerary" })).toBeVisible();
 
-    await clickOp(page, "Mark as complete");
+    await expectBookingDone(page);
     await expect(pane.getByText("Booking complete")).toBeVisible();
     await expect(currentStep(page)).toHaveCount(0); // every progress step is ticked
 
@@ -65,7 +65,7 @@ test.describe("self-service · Durban", () => {
     await expect(reviewerRow(page, "Traveller")).toContainText("Confirmed");
     await expect(humanPane(page).getByText(/Payment reference CHG-/)).toBeVisible();
 
-    await clickOp(page, "Mark as complete");
+    await expectBookingDone(page);
     await expect(humanPane(page).getByText("Booking complete")).toBeVisible();
 
     const trip = await fetchTrip(page, id);
@@ -131,7 +131,7 @@ test.describe("expenses", () => {
     const bookingId = await startDemo(page, "Start guided demo");
     await clickOp(page, "Approve");
     await expect(page.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
-    await clickOp(page, "Mark as complete");
+    await expectBookingDone(page);
 
     await clickOp(page, "Reconcile expenses");
     await expect(page).not.toHaveURL(new RegExp(`#trip/${bookingId}$`));
@@ -203,7 +203,7 @@ test.describe("expense reuse", () => {
     const bookingId = await startDemo(page, "Start guided demo");
     await clickOp(page, "Approve");
     await expect(page.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
-    await clickOp(page, "Mark as complete");
+    await expectBookingDone(page);
     await clickOp(page, "Reconcile expenses");
     await expect(page).not.toHaveURL(new RegExp(`#trip/${bookingId}$`));
     const firstExpense = page.url();

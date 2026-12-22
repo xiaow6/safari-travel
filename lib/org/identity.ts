@@ -9,6 +9,7 @@
  */
 import type { Organization, User } from "../db/schema";
 import { db } from "../db/store";
+import { financialYearLabel, financialYearOf, financialYearStartMonth } from "./financial-year";
 import { CITIES } from "../agents/inventory-gen";
 import { adminUserView, auditAdmin } from "../auth/admin";
 import { checkSettingsVersion, nextUpdatedAt } from "./settings-version";
@@ -69,7 +70,15 @@ export const organizationOf = (orgId: string) => db.state.organizations.find((or
 
 /** Admin view, with the lost-update version. */
 export function organizationSettingsView(org: Organization) {
-  return { ...organizationView(org), updatedAt: org.identityUpdatedAt ?? null, updatedBy: org.identityUpdatedBy ?? null };
+  const year = financialYearOf(org.id);
+  return {
+    ...organizationView(org),
+    /** First month (1–12) of the financial year; cost centre budgets run over it. */
+    financialYearStartMonth: financialYearStartMonth(org.id),
+    /** The financial year now, named by the year it ends, and its months in words. */
+    currentFinancialYear: { year, label: financialYearLabel(org.id, year) },
+    updatedAt: org.identityUpdatedAt ?? null, updatedBy: org.identityUpdatedBy ?? null,
+  };
 }
 
 /** adminUserView plus the person's base city (adminUserView lives in lib/auth). */
@@ -90,7 +99,7 @@ export type OrganisationUpdate =
   | { ok: false; status: 400 | 404; body: { error: string; field?: string } }
   | { ok: false; response: Response };
 
-const FIELDS = ["name", "shortName", "country", "defaultBaseCity"] as const;
+const FIELDS = ["name", "shortName", "country", "defaultBaseCity", "financialYearStartMonth"] as const;
 
 /**
  * PATCH body: any of name, shortName (null clears), country, defaultBaseCity
@@ -105,9 +114,9 @@ export function updateOrganisation(admin: User, raw: Record<string, unknown>): O
   const body = version.body;
   const extra = Object.keys(body).find((key) => !(FIELDS as readonly string[]).includes(key));
   if (extra) return { ok: false, status: 400, body: { error: `Unknown field: ${extra}.`, field: extra } };
-  if (!FIELDS.some((key) => key in body)) return { ok: false, status: 400, body: { error: "Send at least one of name, shortName, country or defaultBaseCity." } };
+  if (!FIELDS.some((key) => key in body)) return { ok: false, status: 400, body: { error: "Send at least one of name, shortName, country, defaultBaseCity or financialYearStartMonth." } };
 
-  const next: Partial<Pick<Organization, "name" | "shortName" | "country" | "defaultBaseCity">> = {};
+  const next: Partial<Pick<Organization, "name" | "shortName" | "country" | "defaultBaseCity" | "financialYearStartMonth">> = {};
   if ("name" in body) {
     const name = checkName(body.name, "The organisation's name", MAX_NAME);
     if ("error" in name) return { ok: false, status: 400, body: { error: name.error, field: "name" } };
@@ -126,6 +135,11 @@ export function updateOrganisation(admin: User, raw: Record<string, unknown>): O
       return { ok: false, status: 400, body: { error: `Home country must be one of ${Object.values(COUNTRIES).join(", ")} (${Object.keys(COUNTRIES).join(", ")}).`, field: "country" } };
     }
     next.country = body.country as Organization["country"];
+  }
+  if ("financialYearStartMonth" in body) {
+    const month = body.financialYearStartMonth;
+    if (typeof month !== "number" || !Number.isInteger(month) || month < 1 || month > 12) return { ok: false, status: 400, body: { error: "The financial year must start in a month from 1 (January) to 12 (December).", field: "financialYearStartMonth" } };
+    next.financialYearStartMonth = month === 1 ? undefined : month;
   }
   if ("defaultBaseCity" in body) {
     const city = checkBaseCity(body.defaultBaseCity);
