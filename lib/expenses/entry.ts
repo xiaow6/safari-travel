@@ -264,7 +264,7 @@ export function rescreen(trip: Trip, receipt: Receipt, actorId: string) {
   trip.updatedAt = nowIso();
 }
 
-export function addReceipt(trip: Trip, fields: ReceiptFields, file: Omit<ReceiptFileMeta, "uploadedAt" | "uploadedBy"> | null, actorId: string): Receipt {
+export function addReceipt(trip: Trip, fields: ReceiptFields, file: Omit<ReceiptFileMeta, "uploadedAt" | "uploadedBy"> | null, actorId: string, entry?: Receipt["entry"]): Receipt {
   assertClaimOpenForAdd(trip);
   const at = nowIso();
   const receipt: Receipt = {
@@ -272,13 +272,17 @@ export function addReceipt(trip: Trip, fields: ReceiptFields, file: Omit<Receipt
     vendor: fields.vendor, date: fields.date, amountZar: fields.amountZar, vatZar: fields.vatZar, category: fields.category,
     createdBy: actorId, createdAt: at, updatedBy: actorId, updatedAt: at,
     ...(file ? { file: { ...file, uploadedAt: at, uploadedBy: actorId } } : {}),
+    ...(entry ? { entry } : {}),
   };
   apply(receipt, fields);
   db.state.receipts.push(receipt);
   rescreen(trip, receipt, actorId);
   appendAudit({
     orgId: trip.orgId, actorId, actorKind: "human", action: "expense:receipt:add", subjectKind: "receipt", subjectId: receipt.id,
-    payload: { ...auditSummary(receipt), entry: "manual", queued: receipt.review?.state ?? null },
+    payload: {
+      ...auditSummary(receipt), entry: entry ? "reader-assisted" : "manual", queued: receipt.review?.state ?? null,
+      ...(entry ? { reader: entry.reader, sources: entry.sources } : {}),
+    },
   });
   return receipt;
 }

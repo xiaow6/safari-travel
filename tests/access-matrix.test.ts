@@ -81,6 +81,7 @@ const ROUTE_FILES = {
   receipts: "../app/api/expenses/receipts/route",
   receipt: "../app/api/expenses/receipts/[id]/route",
   receiptFile: "../app/api/expenses/receipts/[id]/file/route",
+  receiptRead: "../app/api/expenses/receipts/read/route",
   reports: "../app/api/reports/summary/route",
   hotelCaps: "../app/api/admin/hotel-caps/route",
   destinations: "../app/api/admin/destinations/route",
@@ -315,6 +316,13 @@ function post(path: string, body: unknown, cookie?: string, method = "POST"): Re
   });
 }
 
+function multipart(path: string, data: unknown, file: File, cookie?: string): Request {
+  const form = new FormData();
+  form.set("data", JSON.stringify(data));
+  form.set("file", file);
+  return new Request(`http://safiri.test${path}`, { method: "POST", headers: cookie ? { cookie } : {}, body: form });
+}
+
 function get(path: string, cookie?: string): Request {
   return new Request(`http://safiri.test${path}`, { headers: cookie ? { cookie } : {} });
 }
@@ -469,6 +477,12 @@ const CASES: Case[] = [
       amount: 86, currency: "ZAR", category: "meals", vatZar: 11.22,
     }, c)),
     expect: RECEIPT_READ(201),
+  },
+  {
+    name: "POST /api/expenses/receipts/read",
+    call: (c) => routes.receiptRead.POST(multipart("/api/expenses/receipts/read", { tripId: ids.claim },
+      new File([new Uint8Array([...Buffer.from("%PDF-1.7\n"), 1, 2, 3, 4])], "receipt.pdf", { type: "application/pdf" }), c)),
+    expect: RECEIPT_READ(200),
   },
   { name: "GET /api/expenses/receipts/{id}", call: (c) => routes.receipt.GET(get(`/api/expenses/receipts/${ids.receipt}`, c), params(ids.receipt)), expect: RECEIPT_READ() },
   // The claim is submitted: its receipts can no longer be changed (409) by anyone who may see them.

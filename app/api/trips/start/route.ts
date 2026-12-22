@@ -32,6 +32,7 @@ import { SCENARIOS } from "@/lib/pipeline/scenarios";
 import type { Trip } from "@/lib/db/schema";
 import { ContractViolationError } from "@/lib/pipeline/contract-check";
 import { ApprovalRoutingError } from "@/lib/org/approval-policy";
+import { routingErrorBody } from "@/lib/pipeline/approval";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -85,7 +86,7 @@ export async function POST(req: Request) {
     if (e instanceof ContractViolationError) {
       return json({ error: e.message, stage: e.stage, check: e.check }, 422);
     }
-    if (e instanceof ApprovalRoutingError) return json({ error: e.message, code: e.code }, 409);
+    if (e instanceof ApprovalRoutingError) return json(routingErrorBody(e), 409);
     const message = (e as Error).message;
     if (actor.required && /no valid on-behalf grant/.test(message)) return json({ error: message }, 403);
     return json({ error: message }, 500);

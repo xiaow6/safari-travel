@@ -8,8 +8,11 @@
  * the receipt then records fx { source: "table" | "typed", rate, rateDate,
  * tableRate, tableRateDate }. GET /api/expenses/fx-rate gives the prefill.
  * Adds a manually entered receipt to an open expense claim (match or resolve
- * stage). The receipt is screened by the audit rules at once. No OCR: the
- * response says entry is manual.
+ * stage). The receipt is screened by the audit rules at once. The details
+ * are always the person's: a receipt reader only suggests them first
+ * (POST /api/expenses/receipts/read). With `readFromFile: true` and the same
+ * file, the receipt records per field whether the saved value was read,
+ * corrected or typed (receipt.entry).
  * Who: the claim's owner or delegate, finance or an administrator of the
  * same organisation.
  */
@@ -22,6 +25,7 @@ import { addReceipt, assertClaimOpenForAdd, checkFile, ENTRY_MODE, EntryError, p
 import { entryErrorResponse, json, readEntryRequest } from "@/lib/expenses/http";
 import { queueItem } from "@/lib/expenses/queue";
 import { receiptFileStore } from "@/lib/expenses/storage";
+import { entrySources, readingForEntry } from "@/lib/providers/receipt-reading";
 
 export const runtime = "nodejs";
 
@@ -32,15 +36,24 @@ export async function POST(req: Request) {
   let key: string | null = null;
   try {
     const { body, file } = await readEntryRequest(req);
-    const extra = unknownField(body, ["tripId", "actorId"]);
+    const extra = unknownField(body, ["tripId", "actorId", "readFromFile"]);
     if (extra) throw new EntryError(`Unknown field: ${extra}.`, 400, extra);
     if (typeof body.tripId !== "string" || !body.tripId || body.tripId.length > 100) throw new EntryError("tripId required.", 400, "tripId");
     const trip = ctx.required ? orgTrip(ctx.user, body.tripId) : db.state.trips.find((candidate) => candidate.id === body.tripId);
     if (!trip || (ctx.required && !canViewTrip(ctx.user, trip))) return json({ error: "claim not found" }, 404);
     if (ctx.required && !canEnterReceipts(ctx.user, trip)) return forbidden("Only the claim's owner, finance or an administrator can add receipts.");
     assertClaimOpenForAdd(trip);
-    const fields = validateFields(body, trip.orgId);
+    if (body.readFromFile !== undefined && typeof body.readFromFile !== "boolean") throw new EntryError("readFromFile must be true or false.", 400, "readFromFile");
+    const { readFromFile, ...entered } = body;
+    const fields = validateFields(entered, trip.orgId);
     const checked = file ? await checkFile(file) : null;
+    if (readFromFile && !checked) throw new EntryError('readFromFile needs the document as "file".', 400, "file");
+    const reading = readFromFile && checked
+      ? await readingForEntry({ bytes: checked.bytes, contentType: checked.contentType, sha256: checked.sha256, name: checked.name, orgId: trip.orgId })
+      : null;
+    const entry = reading
+      ? { ...entrySources(reading, { vendor: fields.vendor, date: fields.date, amount: fields.amount, currency: fields.currency, vatZar: fields.vatZar, invoiceKind: fields.invoice?.kind }), readAt: new Date().toISOString() }
+      : undefined;
     const actorId = actorIdFor(ctx, body.actorId) ?? trip.ownerId;
     if (checked) key = await receiptFileStore().put(checked.bytes);
     const tripId = trip.id;
@@ -49,7 +62,7 @@ export async function POST(req: Request) {
       if (!current) throw new EntryError("claim not found", 404);
       const added = addReceipt(current, fields, checked && key
         ? { key, name: checked.name, contentType: checked.contentType, size: checked.size, sha256: checked.sha256 }
-        : null, actorId);
+        : null, actorId, entry);
       await refreshExpenseNarrative(current, actorId);
       return added;
     });

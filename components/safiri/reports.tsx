@@ -236,7 +236,8 @@ export const ReportsPage = () => {
     : null;
   const query = useMemo(() => {
     const q = new URLSearchParams();
-    const chosen = period ?? defaultPeriod;
+    // Signed in: the server's default, the financial year to date (round 11 Y5).
+    const chosen = period ?? (sessionRequired ? null : defaultPeriod);
     if (chosen) { q.set("from", chosen.from); q.set("to", chosen.to); }
     if (!sessionRequired) q.set("actorId", DEMO_FINANCE_ID);
     return q;
@@ -301,7 +302,7 @@ export const ReportsPage = () => {
             <label htmlFor="report-to">Last month</label>
             <input id="report-to" type="month" className="input mono" value={draft.to} onChange={(e) => setDraft((d) => ({ ...d, to: e.target.value }))} aria-invalid={Boolean(periodError)}/>
             <button type="submit" className="btn btn--secondary">Show period</button>
-            <button type="button" className="btn btn--ghost" onClick={() => { setPeriod(null); setPeriodError(null); }} disabled={!period}>Last 12 months</button>
+            <button type="button" className="btn btn--ghost" onClick={() => { setPeriod(null); setPeriodError(null); }} disabled={!period}>{sessionRequired ? "Financial year to date" : "Last 12 months"}</button>
             <div style={{flex: 1}}/>
             {r && <a className="btn btn--secondary" href={`/api/reports/summary?${csvQuery}`} download><Icon name="download" size={12}/> Download CSV</a>}
             {periodError && <div className="field-error report-period-error" role="alert">{periodError}</div>}

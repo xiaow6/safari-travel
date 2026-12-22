@@ -18,6 +18,7 @@ import { demoReference } from "./demo-reference";
 import { assertCartEditable } from "../pipeline/approval";
 import { approverForRole, type ApproverRole } from "../pipeline/approver-roles";
 import { ApprovalRoutingError } from "../org/approval-policy";
+import { budgetPosition } from "../policy/budget";
 import { getInventoryProvider, providerNowMs, type CabinClass, type FlightOffer, type HotelOffer } from "../providers";
 import { checkOutAfter } from "../providers/demo/inventory";
 import { reserveBookings, settleTripPayment } from "../providers/fulfilment";
@@ -167,15 +168,18 @@ const lookupCostCentre: ToolDef = {
       },
     },
   },
-  handler: (args) => {
+  handler: (args, ctx) => {
     const cc = db.state.costCentres.find((c) => c.id === String(args.id));
     if (!cc) return { error: "not_found" };
+    // Computed spend and committed trips (lib/policy/budget.ts), not the stored spentZarFy.
+    const position = budgetPosition(cc, { excludeTripId: ctx?.tripId });
     return {
       id: cc.id,
       code: cc.code,
       budgetZarFy: cc.budgetZarFy,
-      spentZarFy: cc.spentZarFy,
-      remainingZarFy: cc.budgetZarFy - cc.spentZarFy,
+      spentZarFy: position.spentZar,
+      committedZarFy: position.committedZar,
+      remainingZarFy: position.remainingZar,
       ownerId: cc.ownerId,
     };
   },

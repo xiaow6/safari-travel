@@ -338,11 +338,23 @@ describe("reports summary: seeded reconciliation (required sign-in)", () => {
     assert.equal(r.vat.claimableZar, 0);
   });
 
-  it("defaults to the twelve months ending this month", async () => {
-    const r = await report("", FIN_A);
-    assert.equal(r.period.to, CUR);
-    assert.equal(r.period.months.length, 12);
-    assert.equal(r.spend.totalZar, 45000 + 1000); // R3 (M3) is inside twelve months.
+  it("defaults to the financial year to date on the business clock", async () => {
+    const { businessNowMs } = await import("../lib/pipeline/clock");
+    const fy = await import("../lib/org/financial-year");
+    const now = businessNowMs();
+    const month = reports.saMonth(new Date(now).toISOString())!;
+    let r = await report("", FIN_A);
+    assert.equal(r.period.from, `${month.slice(0, 4)}-01`, "a January financial year starts in January");
+    assert.equal(r.period.to, month);
+    const same = reports.buildSummary(store.db.state, A, reports.makePeriod(r.period.from, r.period.to) as never);
+    assert.equal(r.spend.totalZar, same.spend.totalZar);
+    // A March financial year.
+    const org = store.db.state.organizations.find((o) => o.id === A)!;
+    org.financialYearStartMonth = 3;
+    r = await report("", FIN_A);
+    assert.deepEqual({ from: r.period.from, to: r.period.to }, { from: fy.financialYearMonths(A, fy.financialYearOf(A, now))[0], to: month });
+    assert.equal(r.period.from.slice(5), "03");
+    assert.ok(r.period.months.length >= 1 && r.period.months.length <= 12);
   });
 
   it("refuses other roles, missing sessions and bad parameters", async () => {
@@ -574,7 +586,9 @@ describe("reports summary: a real scenario run, reconciled item by item against 
     assert.equal(r.bbee.unknownLevelSpendZar, sum(unrated.map((x) => x.leg.amountZar)));
 
     // Compliance: trips with a stage:plan:confirm audit entry in the period.
-    const submittedIds = new Set(s.auditLog.filter((e) => e.orgId === org && e.action === "stage:plan:confirm" && months.has(saMonth(e.at))).map((e) => e.subjectId));
+    // Submissions count in the month of their business time (payload.businessAt), as Reports does.
+    const businessAt = (e: { at: string; payload?: unknown }) => ((e.payload as Record<string, unknown> | undefined)?.businessAt as string | undefined) ?? e.at;
+    const submittedIds = new Set(s.auditLog.filter((e) => e.orgId === org && e.action === "stage:plan:confirm" && months.has(saMonth(businessAt(e)))).map((e) => e.subjectId));
     const submitted = s.trips.filter((t) => submittedIds.has(t.id) && (t.pipeline ?? "booking") === "booking");
     assert.equal(r.compliance.submittedTrips, submitted.length);
     assert.ok(r.compliance.submittedTrips >= 1);

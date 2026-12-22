@@ -504,3 +504,58 @@ describe("local document store", () => {
     assert.ok(storage.receiptFileStore() instanceof storage.LocalDiskReceiptFileStore);
   });
 });
+
+describe("round 11 Y4: reading a receipt to prefill the entry", () => {
+  it("the stand-in reads nothing; a reader's values prefill; nothing is saved until submit, which records read, corrected and typed", async () => {
+    const readRoute = await import("../app/api/expenses/receipts/read/route");
+    const providers = await import("../lib/providers");
+    const reading = await import("../lib/providers/receipt-reading");
+    const trip = await openClaim();
+    const receiptsBefore = store.db.state.receipts.length;
+    const readAs = async (userId: string, file: File | null, data: Record<string, unknown> = { tripId: trip.id }) =>
+      read(await readRoute.POST(formRequest(data, file, { cookie: await as(userId) })));
+    const doc = () => new File([PDF], "taxi.pdf", { type: "application/pdf" });
+
+    // Default: nothing read, nothing saved, no document stored.
+    let r = await readAs("USR-sipho", doc());
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(r.body.prefill, {});
+    assert.equal(r.body.reader, "local-none");
+    assert.equal(r.body.saved, false);
+    assert.equal(store.db.state.receipts.length, receiptsBefore);
+    assert.deepEqual(await storedFiles(), []);
+    assert.equal((await readAs("USR-sipho", null)).status, 400, "the document is required");
+    assert.equal((await readAs(OTHER_USER, doc())).status, 404, "another organisation's claim is not found");
+
+    // A reader that knows this document.
+    providers.setReceiptReader({ name: "test", read: async () => ({ reader: "test", note: "Check every value.", fields: {
+      vendor: { value: "Bolt · hotel → airport", confidence: 0.95 }, amount: { value: 160, confidence: 0.8 },
+      currency: { value: "ZAR", confidence: 0.99 }, invoiceKind: { value: "abridged", confidence: 0.75 },
+    } }) });
+    try {
+      reading.clearReadingCache();
+      r = await readAs("USR-sipho", doc());
+      assert.deepEqual(r.body.prefill, { vendor: "Bolt · hotel → airport", amount: 160, currency: "ZAR", invoiceKind: "abridged" });
+      assert.equal(store.db.state.receipts.length, receiptsBefore, "reading saved nothing");
+
+      // Submitted with a corrected amount and a typed date and VAT.
+      const added = await api.addWithFile("USR-sipho", { ...taxi(trip.id), readFromFile: true }, doc());
+      assert.equal(added.status, 201, JSON.stringify(added.body));
+      const saved = receiptById(added.body.receipt.id)!;
+      assert.equal(saved.entry?.reader, "test");
+      assert.deepEqual(saved.entry?.sources, { vendor: "read", date: "typed", amount: "corrected", currency: "read", vatZar: "typed", invoiceKind: "read" });
+      assert.equal(saved.amountZar, 150, "the person's value is saved, not the reader's");
+      const audit = store.db.state.auditLog.find((e) => e.subjectId === saved.id && e.action === "expense:receipt:add")!;
+      assert.equal((audit.payload as Record<string, unknown>).entry, "reader-assisted");
+
+      // Without readFromFile the entry is manual and records nothing.
+      const manual = await api.addWithFile("USR-sipho", taxi(trip.id, { invoice: { kind: "abridged", supplierVatNumber: "4123456789", invoiceNumber: "BOLT-77813" } }), doc());
+      assert.equal(manual.status, 201, JSON.stringify(manual.body));
+      assert.equal(receiptById(manual.body.receipt.id)!.entry, undefined);
+      assert.equal((await api.add("USR-sipho", { ...taxi(trip.id), readFromFile: true })).status, 400, "readFromFile needs the document");
+    } finally {
+      providers.setReceiptReader();
+      reading.clearReadingCache();
+    }
+  });
+});

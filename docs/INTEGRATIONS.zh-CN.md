@@ -29,10 +29,24 @@ lib/pipeline/runner.ts + stages.ts
 | 预订与出票 | 本地预订状态、稳定生成的模拟参考号（`lib/providers/demo/reservation.ts`） | 新增 `ReservationProvider` 实现的 `reserve` / `cancel`，在 `getReservationProvider()` 中选用。工具 `reserve_*` 与 `runner.ts` 进入 Book 阶段都只调用 `lib/providers/fulfilment.ts` 的 `reserveBookings`，无需再改两处；核价、订单和出票回执仍需独立状态 |
 | 支付 | 本地模拟付款记录（`lib/providers/demo/payment.ts`） | 新增 `PaymentProvider` 实现的 `charge` / `getPayment`，在 `getPaymentProvider()` 中选用。工具 `charge_card` 与 `set-payment` 效果都只调用 `fulfilment.ts` 的 `settleTripPayment`；交易回调仍需补充 |
 | 证件识别 | 固定、明确标记的 DEMO 字段 | `lib/collect/sessions.ts` 的显式 live OCR 路径 |
+| 收据识别（费用录入预填） | 本地替身 `lib/providers/demo/receipt-reader.ts`：默认什么也不读，所有字段由人手填 | 新增 `ReceiptReader`（`lib/providers/types.ts`）实现，在 `getReceiptReader()` 中选用；见下文“收据识别接入” |
 | 通知和行程交付 | 本地状态和文件下载 | 消息/邮件适配器、投递回执及重试 |
 | 费用、VAT、总账 | 固定收据、本地核对、演示凭证 | 真实票据接入、企业会计规则和财务系统适配 |
 
 搜索、预订和支付已收拢在 `lib/providers/` 的类型化接口之后，目前只有演示实现；`assertBookingAuthorised` 在 `fulfilment.ts` 中对预订和付款统一执行。尚未实现真实供应商适配器。实际集成可能需要补充供应商订单号、报价有效期、时区、币种、退款/改签和异步回调等字段。
+
+## 收据识别接入
+
+入口：`POST /api/expenses/receipts/read`（multipart：`data` = `{ tripId }`，`file` = PDF/JPEG/PNG，≤ 5 MB）。它只返回建议值，不保存收据，也不保存文件。用户核对、修改后提交 `POST /api/expenses/receipts`，带上同一文件和 `readFromFile: true`；保存的收据在 `receipt.entry` 中按字段记录来源：`read`（按识别值提交）、`corrected`（识别后被修改）或 `typed`（没有识别值，由人填写）。审计 `expense:receipt:add` 的 `entry` 为 `reader-assisted` 或 `manual`。
+
+真实实现必须做到：
+
+- 实现 `ReceiptReader.read(input)`：输入为文件字节、`contentType`、`sha256`、文件名和 `orgId`；返回 `{ reader, fields, note }`。
+- 只能返回这些字段，每个都带 0–1 的 `confidence`：`vendor`（供应商名）、`date`（`YYYY-MM-DD`）、`amount`（单据币种的总额）、`currency`（ISO 4217）、`vatZar`（单据上的南非增值税，兰特）、`invoiceKind`（`full` / `abridged` / `none`）。不要猜测其他字段；读不出就不返回。
+- 置信度低于 `PREFILL_MIN_CONFIDENCE`（0.5）的值只作为提示，不预填；格式不对的值被丢弃（`rejected`）；外币单据不预填增值税。这些检查在 `lib/providers/receipt-reading.ts`，实现不必重复。
+- 不得保存文件或识别结果，不得把文件用于训练；按组织隔离（缓存键含 `orgId`）。服务的数据处理地、保留期和合同需由组织确认（POPIA）。
+- 处理超时与失败：抛出错误时录入表单仍可手填；不要让识别失败阻止保存。识别结果在本进程缓存一小时（按 `orgId` + `sha256`），提交时不再重复识别；多实例部署时缓存不共享，会再识别一次，结果应稳定。
+- 凭据只从服务端环境变量读取，演示与测试不使用凭据、不联网（`test:demo` 用替身或测试读者）。
 
 ## 模式与保障
 

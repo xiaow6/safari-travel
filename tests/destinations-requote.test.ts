@@ -501,6 +501,15 @@ describe("round 11 Y3: a route nobody can decide says why", () => {
         },
       );
       assert.equal(tripOf(trip.id).stage, "plan", "nothing was submitted");
+
+      // Through the route: the 409 body carries the reason the Hub and trip page show.
+      const cookie = await login("USR-tshabalala");
+      const refused = await advance(trip.id, { opKey: "confirm-plan", expectedStage: "plan", justification: "Client meeting in Lagos, needed." }, cookie);
+      assert.equal(refused.status, 409);
+      assert.equal(refused.body.code, "approval_routing_unresolved");
+      assert.equal(refused.body.reason, "conflict_no_approver");
+      assert.match(refused.body.userMessage, /^You are the department head for Risk & Compliance/);
+      assert.match(refused.body.adminAction, /^Approval settings: /);
     } finally {
       delete process.env.SAFIRI_AUTH_MODE;
     }

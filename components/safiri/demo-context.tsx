@@ -54,7 +54,8 @@ export async function apiJson<T = any>(url: string, init?: RequestInit): Promise
   const data = await response.json().catch(() => null);
   if (response.status === 403) throw new ApiError(data?.error && data.error !== "You do not have access to this resource." ? data.error : NO_ACCESS_MESSAGE, 403);
   if (!response.ok) {
-    const message = (response.status === 409 && friendlyConflict(data?.code)) || data?.error || `Request failed (${response.status}). Please try again.`;
+    // A routing refusal the server can explain (round 11 Y3) shows its own reason.
+    const message = (response.status === 409 && (typeof data?.userMessage === "string" ? data.userMessage : friendlyConflict(data?.code))) || data?.error || `Request failed (${response.status}). Please try again.`;
     throw new ApiError(message, response.status, typeof data?.code === "string" ? data.code : undefined, typeof data?.field === "string" ? data.field : undefined);
   }
   if (!data) throw new Error("The server returned an empty response. Please try again.");

@@ -1,8 +1,9 @@
 /**
  * GET /api/reports/summary?from=YYYY-MM&to=YYYY-MM[&format=csv]
  *     Travel spend summary of the caller's organisation (lib/reports/summary.ts).
- *     Default period: the twelve months ending with the current month
- *     (Africa/Johannesburg). At most 36 months.
+ *     Default period: the organisation's current financial year to date
+ *     (lib/org/financial-year.ts financialYearToDate, on the business
+ *     clock, Africa/Johannesburg months). At most 36 months.
  *
  * Finance and administrator roles only, own organisation only.
  * Required sign-in: the session decides who asks. Demonstration sign-in: the
@@ -12,7 +13,9 @@
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { forbidden, requireActor } from "@/lib/auth/access";
 import { db } from "@/lib/db/store";
-import { buildSummary, defaultPeriod, makePeriod, summaryCsv } from "@/lib/reports/summary";
+import { buildSummary, makePeriod, summaryCsv } from "@/lib/reports/summary";
+import { financialYearToDate } from "@/lib/org/financial-year";
+import { businessNowMs } from "@/lib/pipeline/clock";
 
 export const runtime = "nodejs";
 
@@ -47,8 +50,8 @@ export async function GET(req: Request) {
   const from = params.get("from");
   const to = params.get("to");
   let period;
-  if (from === null && to === null) period = defaultPeriod();
-  else if (from === null || to === null) return badRequest("Give both from and to (YYYY-MM), or neither for the last twelve months.", from === null ? "from" : "to");
+  if (from === null && to === null) period = financialYearToDate(user.orgId, businessNowMs());
+  else if (from === null || to === null) return badRequest("Give both from and to (YYYY-MM), or neither for the financial year to date.", from === null ? "from" : "to");
   else {
     const made = makePeriod(from, to);
     if (typeof made === "string") return badRequest(made, /^to\b/.test(made) ? "to" : "from");

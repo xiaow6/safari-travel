@@ -376,7 +376,7 @@ function DigestSection() {
 type CostCentre = {
   id: string; code: string; name: string | null; ownerId: string | null; ownerName: string | null; fiscalYear: number;
   financialYear?: { from: string; to: string; startMonth: number; label: string }; spentTripCount?: number;
-  budgetZarFy: number; spentZarFy: number; remainingZarFy: number; utilisation: number | null; people: number;
+  budgetZarFy: number; spentZarFy: number; committedZarFy?: number; remainingZarFy: number; utilisation: number | null; people: number;
   inUse: { people: number; trips: number }; updatedAt: string | null; updatedBy: string | null;
 };
 type CcDraft = { code: string; name: string; ownerId: string | null; budget: string; fiscalYear: string };
@@ -458,7 +458,7 @@ export function AdminCostCentresPage() {
                         <td>{c.ownerName ?? <span className="admin-muted">No owner</span>}</td>
                         <td className="tnum"><span>FY {c.fiscalYear}</span>{c.financialYear && <small className="admin-cell-sub">{c.financialYear.label}</small>}</td>
                         <td className="num"><Rand amount={c.budgetZarFy}/></td>
-                        <td className="num"><Rand amount={c.spentZarFy}/>{c.spentTripCount != null && <small className="admin-cell-sub">{c.spentTripCount} trip{c.spentTripCount === 1 ? "" : "s"}</small>}</td>
+                        <td className="num"><Rand amount={c.spentZarFy}/>{c.spentTripCount != null && <small className="admin-cell-sub">{c.spentTripCount} trip{c.spentTripCount === 1 ? "" : "s"}</small>}{c.committedZarFy ? <div className="admin-muted">+ <Rand amount={c.committedZarFy}/> approved, not paid</div> : null}</td>
                         <td className={`num${c.remainingZarFy < 0 ? " is-over" : ""}`}><Rand amount={c.remainingZarFy}/></td>
                         <td><BudgetBar share={c.utilisation}/></td>
                         <td className="num tnum">{c.people}</td>

@@ -262,7 +262,7 @@ export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }
       } else if (!r.ok && CHANGE_ERRORS[j.code]) {
         if (moved) setTrip(moved);
         setError(CHANGE_ERRORS[j.code]);
-      } else if (!r.ok) setError((r.status === 409 && friendlyConflict(j.code)) || j.error || `HTTP ${r.status}`);
+      } else if (!r.ok) setError((r.status === 409 && (typeof j.userMessage === "string" ? j.userMessage : friendlyConflict(j.code))) || j.error || `HTTP ${r.status}`);
       else if (j.trip) {
         ok = true;
         setPolicyGate(null);

@@ -887,6 +887,17 @@ export interface Receipt {
   fx?: ReceiptFx;
   /** Attached receipt document (lib/expenses/storage.ts). */
   file?: ReceiptFileMeta;
+  /**
+   * Entered with a receipt reader (round 11 Y4, lib/providers/receipt-reading.ts):
+   * per readable field, whether the saved value was read, corrected after
+   * reading, or typed. Absent: entered by hand without reading.
+   */
+  entry?: {
+    reader: string;
+    readAt: string;
+    sources: Record<"vendor" | "date" | "amount" | "currency" | "vatZar" | "invoiceKind", "read" | "corrected" | "typed">;
+    confidence: Partial<Record<"vendor" | "date" | "amount" | "currency" | "vatZar" | "invoiceKind", number>>;
+  };
   createdBy?: string;
   createdAt?: string;
   updatedBy?: string;

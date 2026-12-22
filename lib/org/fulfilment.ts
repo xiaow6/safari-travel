@@ -149,9 +149,12 @@ const deskVisible = (trip: Trip) => deskOpen(trip) || ((trip.pipeline ?? "bookin
 
 /** Who decides a price above tolerance. */
 export function priceApproverFor(trip: Trip): string | null {
+  // Nobody decides a price on a trip they asked for or travel on (a
+  // self-service trip's own confirmation included): it goes up the line.
+  const onTrip = new Set<string>([trip.ownerId, ...(trip.travellerIds ?? [])]);
   const active = (id: string | undefined) => {
     const user = userOf(id);
-    return user && user.orgId === trip.orgId && !user.deactivatedAt ? user.id : null;
+    return user && user.orgId === trip.orgId && !user.deactivatedAt && !onTrip.has(user.id) ? user.id : null;
   };
   const steps = (trip.approvalWorkflow?.steps ?? []).filter((step) => step.key === "approve" || step.key === "finance-approve");
   for (const step of [...steps].reverse()) { const id = active(step.actorId); if (id) return id; }
@@ -159,7 +162,7 @@ export function priceApproverFor(trip: Trip): string | null {
   if (decided && active(decided.approverId)) return decided.approverId;
   const manager = active(userOf(trip.ownerId)?.managerId);
   if (manager) return manager;
-  return db.state.users.find((user) => user.orgId === trip.orgId && user.role === "admin" && !user.deactivatedAt)?.id ?? null;
+  return db.state.users.find((user) => user.orgId === trip.orgId && user.role === "admin" && !user.deactivatedAt && !onTrip.has(user.id))?.id ?? null;
 }
 
 function missingFor(item: FulfilmentItem | undefined, kind: BookingLeg["kind"]): string[] {

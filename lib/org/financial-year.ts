@@ -21,7 +21,7 @@
  */
 import type { CostCentre } from "../db/schema";
 import { db } from "../db/store";
-import { addMonths, movementsIn, saMonth } from "../reports/summary";
+import { addMonths, makePeriod, movementsIn, saMonth, type ReportPeriod } from "../reports/summary";
 
 export const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -64,4 +64,14 @@ export function costCentreSpend(centre: CostCentre) {
     from: months[0],
     to: months[11],
   };
+}
+
+/**
+ * The current financial year up to and including the current month (South
+ * African time): the default Reports period (round 11 Y5).
+ */
+export function financialYearToDate(orgId: string, nowMs = Date.now()): ReportPeriod {
+  const months = financialYearMonths(orgId, financialYearOf(orgId, nowMs));
+  const to = saMonth(new Date(nowMs).toISOString())!;
+  return makePeriod(months[0], to) as ReportPeriod;
 }

@@ -323,7 +323,9 @@ describe("cost centre spend agrees with Reports (X1)", () => {
     assert.equal(centre.spentZarFy, row.amountZar, "the same figure as the Reports row for the same months");
     assert.equal(centre.spentZarFy, paid.paymentRecord!.chargedZar);
     assert.ok(centre.spentTripCount >= 1);
-    assert.equal(centre.remainingZarFy, Math.round((centre.budgetZarFy - centre.spentZarFy) * 100) / 100);
+    // Remaining also leaves out approved trips not yet paid (round 11 Y1, lib/policy/budget.ts).
+    assert.equal(typeof centre.committedZarFy, "number");
+    assert.equal(centre.remainingZarFy, Math.round((centre.budgetZarFy - centre.spentZarFy - centre.committedZarFy) * 100) / 100);
     const total = listed.body.costCentres.reduce((sum: number, row: any) => sum + (row.fiscalYear === year ? row.spentZarFy : 0), 0);
     const inYear = summary.spend.byCostCentre.filter((split) => listed.body.costCentres.some((c: any) => c.id === split.key && c.fiscalYear === year)).reduce((sum, split) => sum + split.amountZar, 0);
     assert.equal(Math.round(total * 100), Math.round(inYear * 100));

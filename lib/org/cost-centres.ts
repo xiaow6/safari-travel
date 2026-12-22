@@ -13,6 +13,7 @@ import { db, newId } from "../db/store";
 import { auditAdmin } from "../auth/admin";
 import { checkSettingsVersion, nextUpdatedAt } from "./settings-version";
 import { costCentreSpend, financialYearLabel, financialYearStartMonth } from "./financial-year";
+import { budgetPosition } from "../policy/budget";
 
 export const MAX_BUDGET = 10_000_000_000;
 const CODE = /^[A-Z0-9][A-Z0-9-]{1,31}$/;
@@ -25,7 +26,9 @@ export function costCentreView(centre: CostCentre) {
   const owner = centre.ownerId ? db.state.users.find((user) => user.id === centre.ownerId && user.orgId === centre.orgId) : undefined;
   const people = db.state.users.filter((user) => user.orgId === centre.orgId && user.costCentreId === centre.id && !user.deactivatedAt).length;
   const spend = costCentreSpend(centre);
-  const remaining = Math.round((centre.budgetZarFy - spend.spentZar) * 100) / 100;
+  // One budget figure everywhere (lib/policy/budget.ts): spent, approved-but-unpaid, remaining.
+  const position = budgetPosition(centre);
+  const remaining = position.remainingZar;
   return {
     id: centre.id,
     code: centre.code,
@@ -40,6 +43,10 @@ export function costCentreView(centre: CostCentre) {
     spentZarFy: spend.spentZar,
     /** Trips with a payment or refund in that financial year. */
     spentTripCount: spend.tripCount,
+    /** Approved trips charged to it that are not paid yet, at their current total. */
+    committedZarFy: position.committedZar,
+    committedTripCount: position.committedTripIds.length,
+    /** Budget less spent less committed: the figure budget checks use. */
     remainingZarFy: remaining,
     /** Share of the budget spent (0.25 = 25 %); null without a budget. */
     utilisation: centre.budgetZarFy > 0 ? Math.round((spend.spentZar / centre.budgetZarFy) * 10_000) / 10_000 : null,

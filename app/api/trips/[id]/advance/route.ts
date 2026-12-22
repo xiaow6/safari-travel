@@ -45,6 +45,7 @@ import { advanceTrip } from "@/lib/pipeline/runner";
 import { ChangeRequestError } from "@/lib/pipeline/changes";
 import { ContractViolationError } from "@/lib/pipeline/contract-check";
 import { ApprovalRoutingError } from "@/lib/org/approval-policy";
+import { routingErrorBody } from "@/lib/pipeline/approval";
 import { DestinationBlockedError, JustificationRequiredError } from "@/lib/policy";
 import { RequoteError } from "@/lib/providers/requote";
 
@@ -111,7 +112,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     if (e instanceof ContractViolationError) {
       return json({ error: e.message, stage: e.stage, check: e.check }, 422);
     }
-    if (e instanceof ApprovalRoutingError) return json({ error: e.message, code: e.code }, 409);
+    if (e instanceof ApprovalRoutingError) return json(routingErrorBody(e), 409);
     const message = (e as Error).message;
     if (/trip not found/i.test(message)) return json({ error: message }, 404);
     if (/actor not allowed/i.test(message)) return json({ error: message }, 403);

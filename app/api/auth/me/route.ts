@@ -47,6 +47,8 @@ export async function GET(req: Request) {
         ...publicUser(user),
         baseCity: user.baseCity ?? null, baseCityName: user.baseCity ? cityName(user.baseCity) : null,
         effectiveBaseCity: base.code, effectiveBaseCityName: base.name, effectiveBaseCitySource: base.source,
+        // Round 11 (UI W1): shows the "Travel desk" entry to people with the permission.
+        travelDesk: Boolean(user.travelDesk),
       };
     })(),
     organization: org ? organizationView(org) : null,
