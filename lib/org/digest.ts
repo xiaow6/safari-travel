@@ -18,7 +18,7 @@ import type { ApprovalDigestSettings, User } from "../db/schema";
 import { appendAudit, db } from "../db/store";
 import { inboxItem, pendingApprovals } from "./approval-sla";
 import { priceReviewsFor } from "./fulfilment";
-import { queuePersonEmail } from "./outbox";
+import { appLink, queuePersonEmail, tripPage } from "./outbox";
 import { FulfilmentError } from "./fulfilment";
 import { dayText, randText } from "../expenses/types";
 
@@ -50,6 +50,8 @@ export function updateDigestSettings(admin: User, body: Record<string, unknown>)
   return { settings: digestSettings(admin.orgId), changed };
 }
 
+const KIND_WORDS: Record<string, string> = { flight: "Flight", hotel: "Hotel", ground: "Ground transport", visa: "Visa", meal: "Meal" };
+
 const waitingWords = (hours: number) => (hours < 1 ? "under an hour" : hours < 18 ? `${Math.round(hours)} working hour${Math.round(hours) === 1 ? "" : "s"}` : `${Math.round(hours / 9)} working days`);
 
 /** What the approver's digest says today; null when nothing waits for them. */
@@ -63,9 +65,9 @@ export function digestFor(approver: User, now: Date) {
     .map((item) => ({
       tripId: item.tripId, ownerName: item.ownerName ?? nameOf(item.ownerId), destination: item.destination, startDate: item.startDate, endDate: item.endDate,
       amountZar: item.amountZar, workingHoursWaited: item.workingHoursWaited, overdue: item.overdue, overdueWorkingHours: item.overdueWorkingHours,
-      roleLabel: item.roleLabel, link: `/trips/${encodeURIComponent(item.tripId)}`,
+      roleLabel: item.roleLabel, link: appLink(tripPage(item.tripId)),
     }));
-  const prices = priceReviewsFor(approver).map((review) => ({ ...review, link: `/trips/${encodeURIComponent(review.tripId)}` }));
+  const prices = priceReviewsFor(approver).map((review) => ({ ...review, link: appLink(tripPage(review.tripId)) }));
   if (!approvals.length && !prices.length) return null;
   const overdue = approvals.filter((item) => item.overdue).length;
   const count = approvals.length + prices.length;
@@ -74,15 +76,15 @@ export function digestFor(approver: User, now: Date) {
     `This is your daily summary from Safiri for ${dayText(saDay(now), { weekday: true })}.`,
     ...(approvals.length ? [
       `Trips waiting for your approval (${approvals.length}):`,
-      approvals.map((item) => `• ${item.ownerName} to ${item.destination}, ${dayText(item.startDate)}: ${randText(item.amountZar)}; waiting ${waitingWords(item.workingHoursWaited)}${item.overdue ? ", OVERDUE" : ""}.`).join("\n"),
+      approvals.map((item) => `• ${item.ownerName} to ${item.destination}, ${dayText(item.startDate)}: ${randText(item.amountZar)}; waiting ${waitingWords(item.workingHoursWaited)}${item.overdue ? ", overdue" : ""}.${item.link ? `\n  ${item.link}` : ""}`).join("\n"),
     ] : []),
     ...(prices.length ? [
       `Ticket prices above the approved amount (${prices.length}):`,
-      prices.map((review) => `• ${review.ownerName ?? "A colleague"}'s ${review.kind} to ${review.destination}: ${randText(review.paidZar)} paid, ${randText(review.approvedZar)} approved.`).join("\n"),
+      prices.map((review) => `• ${KIND_WORDS[review.kind]} for ${review.ownerName ?? "a colleague"}'s trip to ${review.destination}, ${dayText(review.startDate)}: ${randText(review.paidZar)} paid, ${randText(review.approvedZar)} approved.${review.link ? `\n  ${review.link}` : ""}`).join("\n"),
     ] : []),
     "Sign in to Safiri to decide. Decisions are never made from this e-mail.",
   ];
-  return { recipientId: approver.id, subject, paragraphs, approvals, prices, overdue, link: "/approvals" };
+  return { recipientId: approver.id, subject, paragraphs, approvals, prices, overdue, link: "approvals" };
 }
 
 const sentToday = (orgId: string, day: string) => db.state.auditLog.some((entry) => entry.orgId === orgId && entry.action === DIGEST_ACTION && (entry.payload as { day?: string }).day === day);

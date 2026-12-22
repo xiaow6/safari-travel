@@ -1,6 +1,7 @@
 /**
  * Cost centres and their budgets, maintained by an administrator (round 9,
- * O4). Spend (spentZarFy) is kept by booking and is read-only here.
+ * O4). Spend (spentZarFy) is computed from settled payments less refunds in
+ * the budget's financial year, as Reports counts it (lib/org/financial-year.ts).
  *
  * A cost centre may be removed only while nothing uses it: no person, trip
  * or policy refers to it. Each record carries updatedAt for the lost-update
@@ -11,6 +12,7 @@ import type { CostCentre, User } from "../db/schema";
 import { db, newId } from "../db/store";
 import { auditAdmin } from "../auth/admin";
 import { checkSettingsVersion, nextUpdatedAt } from "./settings-version";
+import { costCentreSpend, financialYearLabel, financialYearStartMonth } from "./financial-year";
 
 export const MAX_BUDGET = 10_000_000_000;
 const CODE = /^[A-Z0-9][A-Z0-9-]{1,31}$/;
@@ -22,7 +24,8 @@ const fullName = (user: User | undefined) => (user ? `${user.firstName} ${user.l
 export function costCentreView(centre: CostCentre) {
   const owner = centre.ownerId ? db.state.users.find((user) => user.id === centre.ownerId && user.orgId === centre.orgId) : undefined;
   const people = db.state.users.filter((user) => user.orgId === centre.orgId && user.costCentreId === centre.id && !user.deactivatedAt).length;
-  const remaining = Math.round((centre.budgetZarFy - centre.spentZarFy) * 100) / 100;
+  const spend = costCentreSpend(centre);
+  const remaining = Math.round((centre.budgetZarFy - spend.spentZar) * 100) / 100;
   return {
     id: centre.id,
     code: centre.code,
@@ -30,11 +33,16 @@ export function costCentreView(centre: CostCentre) {
     ownerId: owner ? owner.id : null,
     ownerName: fullName(owner),
     fiscalYear: centre.fiscalYear,
+    /** The months of that financial year: { from, to } (YYYY-MM), its start month (1–12) and words for it. */
+    financialYear: { from: spend.from, to: spend.to, startMonth: financialYearStartMonth(centre.orgId), label: financialYearLabel(centre.orgId, centre.fiscalYear) },
     budgetZarFy: centre.budgetZarFy,
-    spentZarFy: centre.spentZarFy,
+    /** Settled payments less refunds of the trips charged to it in that financial year (as Reports counts spend). */
+    spentZarFy: spend.spentZar,
+    /** Trips with a payment or refund in that financial year. */
+    spentTripCount: spend.tripCount,
     remainingZarFy: remaining,
     /** Share of the budget spent (0.25 = 25 %); null without a budget. */
-    utilisation: centre.budgetZarFy > 0 ? Math.round((centre.spentZarFy / centre.budgetZarFy) * 10_000) / 10_000 : null,
+    utilisation: centre.budgetZarFy > 0 ? Math.round((spend.spentZar / centre.budgetZarFy) * 10_000) / 10_000 : null,
     people,
     inUse: inUse(centre),
     updatedAt: centre.updatedAt ?? null,
