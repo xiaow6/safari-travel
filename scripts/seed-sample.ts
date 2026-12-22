@@ -52,6 +52,17 @@
  * before each step (and that ticks 1 ms per reading). Nothing outside this
  * process is affected; the application itself never runs with it.
  *
+ * Relative to today (round 12). Under the real business calendar (a pilot:
+ * SAFIRI_AUTH_MODE=required, or SAFIRI_CALENDAR=real) the six months of
+ * history stay as above, ending last month, and a "today" phase is added at
+ * the end, dated from the day the script runs: one trip under way now, four
+ * departing in the next two weeks, two next month (all booked), the three
+ * trips awaiting approval submitted in the last two days for later travel,
+ * and the travel desk working on the upcoming trips instead of last month's.
+ * Nothing in that phase is later than the moment the script runs. Under the
+ * demonstration calendar the organisation is exactly as before (the test
+ * suites lock it), so every total holds.
+ *
  * Removing the data: the audit log is append-only (in Postgres a trigger
  * refuses deletes), so sample data is not deleted in place. Seed a store of
  * its own (a fresh SAFIRI_DATA_FILE or database), or take a backup first
@@ -64,6 +75,7 @@ import { createOrg } from "./create-org";
 import { createAdmin } from "./create-admin";
 import { setBusinessClock } from "../lib/pipeline/clock";
 import { sendOverdueReminders } from "../lib/org/approval-sla";
+import { businessCalendar } from "../lib/pipeline/calendar";
 
 /* ------------------------------------------------------------------ */
 /* Virtual clock (this process only)                                    */
@@ -71,6 +83,8 @@ import { sendOverdueReminders } from "../lib/org/approval-sla";
 
 const RealDate = Date;
 let virtualMs: number | null = null;
+/** Relative mode: no step may be later than when the script runs (set in seedSample). */
+let clockCeiling: number | null = null;
 
 function installVirtualClock() {
   class VirtualDate extends RealDate {
@@ -103,6 +117,7 @@ function uninstallVirtualClock() {
  * times, receipt review history, notification outbox rows).
  */
 function setClock(ms: number) {
+  if (clockCeiling !== null && ms > clockCeiling) ms = clockCeiling;
   virtualMs = ms;
   process.env.SAFIRI_DEMO_DATE = new RealDate(ms + 2 * 3600_000).toISOString().slice(0, 10);
 }
@@ -166,6 +181,12 @@ export interface SeedSampleOptions {
   /** Last full month of history (YYYY-MM); trips in flight are added in the month after. */
   endMonth: string;
   force?: boolean;
+  /**
+   * Add trips dated from today (see the header). Default: when the real
+   * business calendar applies. `now` is the moment taken as today (tests).
+   */
+  relativeToday?: boolean;
+  now?: number;
   log?: (line: string) => void;
 }
 
@@ -406,7 +427,37 @@ const TEMPLATES: Record<string, Template> = {
 type Route = "self" | "single" | "dual";
 type Ending = "booked" | "declined" | "cancelled" | "pending";
 
-interface PlannedTrip { month: string; day: number; owner: string; template: string; pax: number; route: Route; ending: Ending; expense?: "full" | "light" }
+interface PlannedTrip {
+  month: string; day: number; owner: string; template: string; pax: number; route: Route; ending: Ending; expense?: "full" | "light";
+  /** Today phase only: exact submission day and first travel day (YYYY-MM-DD). */
+  submitted?: string; startDate?: string;
+}
+
+/** A weekday on or before `date` (the today phase never submits in the future). */
+const weekdayBack = (date: string) => {
+  const dow = new RealDate(`${date}T00:00:00Z`).getUTCDay();
+  return dow === 6 ? addDays(date, -1) : dow === 0 ? addDays(date, -2) : date;
+};
+
+/** The today phase: trips around `today` (YYYY-MM-DD, South African date). */
+function planToday(today: string): PlannedTrip[] {
+  const month = today.slice(0, 7);
+  const trip = (owner: string, template: string, route: Route, ending: Ending, submittedDaysAgo: number, departsInDays: number, pax = 1): PlannedTrip =>
+    ({ month, day: 1, owner, template, pax, route, ending, submitted: weekdayBack(addDays(today, -submittedDaysAgo)), startDate: addDays(today, departsInDays) });
+  return [
+    trip("eng2", "capeTown", "single", "booked", 12, -1),          // travelling now
+    trip("ops1", "capeTown", "single", "booked", 9, 2),
+    trip("sales1", "nairobi", "single", "booked", 10, 5),
+    trip("eng1", "pe", "single", "booked", 8, 8),
+    trip("sales-mgr", "capeTown", "single", "booked", 7, 12, 3),
+    trip("ops-mgr", "durbanDay", "self", "booked", 6, 24),
+    trip("sales2", "capeTown", "single", "booked", 5, 33),
+    // Waiting for a decision, travelling later.
+    trip("sales3", "capeTown", "single", "pending", 2, 10),
+    trip("eng-head", "lagosBiz", "dual", "pending", 1, 18),
+    trip("ops2", "nairobi", "single", "pending", 1, 40),
+  ];
+}
 
 /** About eight trips a month over six months, plus a few still awaiting approval. */
 function planTrips(r: ReturnType<typeof rng>, endMonth: string): PlannedTrip[] {
@@ -473,6 +524,8 @@ export interface SeedSampleResult {
   overdueReminders: number;
   /** Trips the travel desk worked on: one issued in full, one waiting on a price decision. */
   desk: { issued: number; waiting: number; tripIds: string[] };
+  /** Relative mode: the day taken as today and the trips dated from it; null under the demo calendar. */
+  today: { date: string; trips: number; upcoming: number; travellingNow: number } | null;
   feedback: number;
   months: string[];
 }
@@ -493,9 +546,13 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
   const previousDemoDate = process.env.SAFIRI_DEMO_DATE;
   process.env.SAFIRI_AI_MODE = "demo"; // no model calls, scripted stage output
   const r = rng(options.seed);
+  const relative = options.relativeToday ?? businessCalendar() === "real";
+  const realNow = options.now ?? RealDate.now();
+  const today = new RealDate(realNow + 2 * 3600_000).toISOString().slice(0, 10);
   const routes = await loadRoutes();
   const firstMonth = shiftMonth(options.endMonth, -5);
   installVirtualClock();
+  clockCeiling = relative ? realNow - 60_000 : null;
   // Business times (decisions, settlement, submission) follow the virtual clock too.
   setBusinessClock(() => Date.now());
   try {
@@ -614,12 +671,13 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
     const overdueMonth = shiftMonth(options.endMonth, -2);
     let overdueReminders = 0;
     let overdueDone = false;
-    for (const item of plan) {
+    const runTrip = async (item: PlannedTrip, r: ReturnType<typeof rng>) => {
       const template = TEMPLATES[item.template];
       const ownerId = ids[item.owner];
       const owner = db.state.users.find((u) => u.id === ownerId)!;
-      const submitted = weekday(dayOf(item.month, item.day));
-      const startDate = addDays(submitted, r.int(7, 16));
+      const submitted = item.submitted ?? weekday(dayOf(item.month, item.day));
+      const drawn = addDays(submitted, r.int(7, 16));
+      const startDate = item.startDate ?? drawn;
       const endDate = addDays(startDate, template.nights);
       const travellerIds = [ownerId];
       if (item.pax > 1) {
@@ -654,7 +712,7 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
         })), "submit").trip;
       }
 
-      if (item.ending === "pending") { counts.pending += 1; continue; }
+      if (item.ending === "pending") { counts.pending += 1; return; }
       // Each decision comes 45 minutes to 5 hours after the previous step, in office hours.
       let cursor = virtualMs!;
       for (let guard = 0; guard < 6 && trip.stage && !["done", "cancelled"].includes(trip.stage); guard += 1) {
@@ -685,7 +743,9 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
       else if (item.ending === "declined") counts.declined += 1;
       else if (item.ending === "cancelled") counts.cancelled += 1;
       if (item.expense && trip.stage === "done" && trip.paymentRecord) forExpenses.push({ trip, kind: item.expense });
-    }
+    };
+    // Relative mode: the trips awaiting approval move to the today phase.
+    for (const item of plan) if (!(relative && item.ending === "pending")) await runTrip(item, r);
     log(`${counts.total} trips: ${counts.booked} booked, ${counts.declined} declined, ${counts.cancelled} cancelled, ${counts.pending} awaiting approval.`);
 
     /* Expense claims with manual receipts, signed in as the owner and as finance */
@@ -774,18 +834,33 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
     const changes = await seedChanges(routes, options.endMonth, new Set(forExpenses.map((f) => f.trip.id)));
     log(`${changes.requested} change or cancellation requests: ${changes.completed} carried out (${changes.cancellations} cancellation), ${changes.declined} declined, ${changes.pending} pending; ${overdueReminders} overdue approval reminder(s).`);
 
-    const desk = await seedTravelDesk(routes, admin.id, ids.fin1, options.endMonth);
+    let today_ = { trips: 0, upcoming: 0, travellingNow: 0 };
+    if (relative) {
+      const before = counts.total;
+      const rToday = rng(options.seed + 1_000_003);
+      for (const item of planToday(today)) await runTrip(item, rToday);
+      const mine = db.state.trips.filter((t) => t.orgId === SAMPLE_ORG_ID && t.status === "booked");
+      today_ = {
+        trips: counts.total - before,
+        upcoming: mine.filter((t) => t.startDate.slice(0, 10) > today).length,
+        travellingNow: mine.filter((t) => t.startDate.slice(0, 10) <= today && t.endDate.slice(0, 10) >= today).length,
+      };
+      log(`Today (${today}): ${today_.trips} trips dated from today: ${today_.travellingNow} under way, ${today_.upcoming} booked and still to depart.`);
+    }
+
+    const desk = await seedTravelDesk(routes, admin.id, ids.fin1, options.endMonth, relative ? today : null);
     log(`Travel desk: ${desk.issued ? `${desk.issued} fully issued` : "none issued"}, ${desk.waiting ? `${desk.waiting} waiting on a price decision` : "none waiting"}.`);
-    const feedback = await seedFeedback(routes, admin.id, ids, options.endMonth);
+    const feedback = await seedFeedback(routes, admin.id, ids, options.endMonth, relative ? today : null);
     log(`${feedback} feedback notes (1 handled).`);
 
     return {
       orgId: SAMPLE_ORG_ID, adminEmail, trips: counts, expenseClaims: forExpenses.length, receipts: receiptCount,
-      allowanceLines, changes, overdueReminders, desk, feedback,
+      allowanceLines, changes, overdueReminders, desk, feedback, today: relative ? { date: today, ...today_ } : null,
       months: Array.from({ length: 6 }, (_, i) => shiftMonth(options.endMonth, i - 5)),
     };
   } finally {
     uninstallVirtualClock();
+    clockCeiling = null;
     setBusinessClock();
     if (previousAiMode === undefined) delete process.env.SAFIRI_AI_MODE; else process.env.SAFIRI_AI_MODE = previousAiMode;
     if (previousDemoDate === undefined) delete process.env.SAFIRI_DEMO_DATE; else process.env.SAFIRI_DEMO_DATE = previousDemoDate;
@@ -869,17 +944,19 @@ async function seedChanges(routes: Routes, endMonth: string, withClaims: Set<str
  * in full (supplier references, an e-ticket for the flight), the other with
  * one price above the tolerance, waiting for the approver.
  */
-async function seedTravelDesk(routes: Routes, adminId: string, deskId: string, endMonth: string) {
+async function seedTravelDesk(routes: Routes, adminId: string, deskId: string, endMonth: string, today: string | null) {
   const out = { issued: 0, waiting: 0, tripIds: [] as string[] };
   await asSignedIn(routes, adminId, async (cookie) => {
     expectOk(await call(routes.user.PATCH, { cookie, method: "PATCH", id: deskId, path: `/api/admin/users/${deskId}`, body: { travelDesk: true } }), "travel desk permission");
   });
   const trips = db.state.trips
     .filter((t) => t.orgId === SAMPLE_ORG_ID && t.status === "booked" && t.stage === "done" && t.paymentRecord && !(t.changeRequests ?? []).length
-      && t.travellerIds.length === 1 && t.ownerId !== deskId && saMonthOf(t.paymentRecord.settledAt) === endMonth)
-    .sort((a, b) => RealDate.parse(a.paymentRecord!.settledAt) - RealDate.parse(b.paymentRecord!.settledAt));
+      && t.travellerIds.length === 1 && t.ownerId !== deskId
+      // Relative mode: trips still to depart, soonest first; otherwise last month's.
+      && (today ? t.startDate.slice(0, 10) > today : saMonthOf(t.paymentRecord.settledAt) === endMonth))
+    .sort((a, b) => today ? a.startDate.localeCompare(b.startDate) : RealDate.parse(a.paymentRecord!.settledAt) - RealDate.parse(b.paymentRecord!.settledAt));
   const withFlight = trips.filter((t) => t.bookings.some((leg) => leg.kind === "flight" && leg.status !== "cancelled"));
-  const [full, waiting] = withFlight.length >= 2 ? withFlight.slice(-2) : trips.slice(-2);
+  const [full, waiting] = today ? (withFlight.length >= 2 ? withFlight.slice(0, 2) : trips.slice(0, 2)) : withFlight.length >= 2 ? withFlight.slice(-2) : trips.slice(-2);
   for (const [index, trip] of [full, waiting].entries()) {
     if (!trip) continue;
     atMs(officeHoursAfter(morningAfter(RealDate.parse(trip.paymentRecord!.settledAt), 1), 60 * index));
@@ -916,7 +993,7 @@ async function seedTravelDesk(routes: Routes, adminId: string, deskId: string, e
 }
 
 /** A few notes from pilot users about the app; the administrator marks one handled. */
-async function seedFeedback(routes: Routes, adminId: string, ids: Record<string, string>, endMonth: string) {
+async function seedFeedback(routes: Routes, adminId: string, ids: Record<string, string>, endMonth: string, today: string | null) {
   const notes: Array<{ who: string; page: string; text: string; day: number }> = [
     { who: "sales1", page: "My trips", text: "It would help to see the hotel address on the trip page, not only the hotel name (sample).", day: 6 },
     { who: "ops-mgr", page: "Approvals", text: "When three trips wait at once I would like to approve the ones within policy together (sample).", day: 13 },
@@ -924,12 +1001,12 @@ async function seedFeedback(routes: Routes, adminId: string, ids: Record<string,
   ];
   const sent: string[] = [];
   for (const note of notes) {
-    at(weekday(dayOf(endMonth, note.day)), "14:10");
+    at(today ? weekdayBack(addDays(today, -Math.ceil((22 - note.day) / 5))) : weekday(dayOf(endMonth, note.day)), "14:10");
     await asSignedIn(routes, ids[note.who], async (cookie) => {
       sent.push(expectOk(await call(routes.feedback.POST, { cookie, path: "/api/feedback", body: { page: note.page, text: note.text } }), "feedback").note.id);
     });
   }
-  at(weekday(dayOf(endMonth, 22)), "10:00");
+  at(today ? weekdayBack(addDays(today, -1)) : weekday(dayOf(endMonth, 22)), "10:00");
   await asSignedIn(routes, adminId, async (cookie) => {
     expectOk(await call(routes.feedbackNote.PATCH, { cookie, method: "PATCH", id: sent[0], path: `/api/admin/feedback/${sent[0]}`, body: { handled: true, note: "Passed to the product team for the next release (sample)." } }), "feedback handled");
   });

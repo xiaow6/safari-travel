@@ -304,6 +304,24 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
     }
   };
 
+  // "Edit brief" is open (round 12): the current trip stays shown until the answer is applied.
+  const editingBrief = Boolean(trip.brief?.editing);
+  const unnamed = trip.unnamedTravellers ?? 0;
+  const party = (trip.travellerIds?.length ?? 1) + unnamed;
+  const keepBrief = async () => {
+    setError(null);
+    setSending(true);
+    try {
+      const r = await fetch(`/api/trips/${trip.id}/advance`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ opKey: "keep-brief", expectedStage: "plan" }) });
+      const j = await r.json();
+      if (!r.ok) setError(j.error || `HTTP ${r.status}`);
+      else if (j.trip) { setReply(""); window.dispatchEvent(new CustomEvent("safiri:trip-updated", { detail: j.trip })); }
+    } catch (e: any) {
+      setError(e?.message ?? String(e));
+    } finally {
+      setSending(false);
+    }
+  };
   const searched = offerPolicies(trip);
   const legPolicy = (leg: any): PolicyEvaluation | undefined =>
     (leg.offerId && (chosen.get(leg.offerId) ?? searched.get(leg.offerId))) || chosen.get(legKey(leg));
@@ -372,7 +390,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
         <div className="card card-shadow" style={{padding: 20, marginBottom: 14, borderLeft: "3px solid var(--brand)"}}>
           <div style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 14}}>
             <Icon name="sparkle" size={16} color="var(--brand)"/>
-            <div className="section-label">Safiri needs more info</div>
+            <div className="section-label">{editingBrief ? "Change the trip" : "Safiri needs more info"}</div>
             {(trip.brief?.missingLabels ?? []).length > 0 && (
               <Chip tone="rose">Still needed: {(trip.brief?.missingLabels ?? []).join(", ")}</Chip>
             )}
@@ -438,6 +456,11 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
               {sending ? <Icon name="refresh" size={12}/> : <Icon name="arrow" size={12}/>}
               {sending ? "Sending…" : "Send"}
             </button>
+            {editingBrief && (
+              <button className="btn btn--ghost" onClick={keepBrief} disabled={sending} style={{padding: "0 14px"}}>
+                Keep it as it is
+              </button>
+            )}
           </div>
           <div style={{marginTop: 8, fontSize: 11, color: "var(--text-3)"}}>
             Press <span className="mono">Enter</span> to send · <span className="mono">Shift+Enter</span> for newline
@@ -465,6 +488,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
           {/* While Safiri is still asking, trip dates are placeholders: show only what it understood. */}
           <Field label="From" value={(placeholderBrief ? trip.brief?.understood?.origin : trip.origin) || "—"}/>
           <Field label="Destination" value={(placeholderBrief ? trip.brief?.understood?.destination : trip.destination) || "—"}/>
+          {unnamed > 0 && <Field label="Travellers" value={`${party} ${party === 1 ? "person" : "people"} · ${unnamed} to be named`}/>}
           <Field label="Start" value={fmtDay(placeholderBrief ? trip.brief?.understood?.startDate : trip.startDate, { weekday: true }) || "—"}/>
           <Field label="End" value={fmtDay(placeholderBrief ? trip.brief?.understood?.endDate : trip.endDate, { weekday: true }) || "—"}/>
           <Field label="Cost centre" value={trip.costCentreId} mono/>
@@ -486,6 +510,16 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
           </div>
         )}
 
+        {unnamed > 0 && !needsClarification && (
+          <div data-testid="travellers-unnamed" style={{
+            padding: "10px 14px", marginBottom: 14,
+            background: "var(--rose-tint)", border: "1px solid var(--rose)",
+            borderRadius: 8, fontSize: 12, color: "var(--text-strong)",
+          }}>
+            {unnamed === 1 ? "One traveller is" : `${unnamed} travellers are`} still to be named. Use Edit brief to add them before you submit; the cart is already priced for {party}.
+          </div>
+        )}
+
         {trip.bookings?.length > 0 && (
           <PlanCart trip={trip} legPolicies={legPolicies} now={now} editable={editable && !needsClarification}
             swapping={swapping} onSwap={(index) => setSwapping((current) => (current === index ? null : index))}/>
@@ -500,7 +534,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
           <Icon name="info" size={14} color="var(--brand)" style={{marginTop: 2}}/>
           <div>
             {needsClarification
-              ? "Once you've answered Safiri's question above, the brief and the cart estimate will fill in."
+              ? (editingBrief ? "This is the trip as it is now. Nothing changes until your answer is applied." : "Once you've answered Safiri's question above, the brief and the cart estimate will fill in.")
               : whoDecides(trip) ?? "The prepared request follows its selected approval route. Review the next decision before any simulated booking is made."}
           </div>
         </div>}
@@ -578,11 +612,11 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
           >
             <Icon name="sparkle" size={12}/> Edit brief
           </button>
-          {operations.filter((op) => op.key !== "confirm-plan" && op.key !== "edit-plan").map((op) => (
+          {operations.filter((op) => !["confirm-plan", "edit-plan", "update-brief", "keep-brief"].includes(op.key)).map((op) => (
             <OpButton key={op.key} op={{ ...op, tone: op.tone === "primary" ? "secondary" : op.tone }} onAdvance={submit} pending={pending}/>
           ))}
           {submitOp && !blocked && (
-            <button type="button" data-testid="op-confirm-plan" className="btn btn--primary plan-footer-submit" disabled={pending} onClick={() => submit(submitOp.key)}>
+            <button type="button" data-testid="op-confirm-plan" className="btn btn--primary plan-footer-submit" disabled={pending || unnamed > 0} title={unnamed > 0 ? "Name everyone travelling first (Edit brief)." : undefined} onClick={() => submit(submitOp.key)}>
               {pending ? <Icon name="refresh" size={12}/> : <Icon name="check" size={12}/>}
               {selfService ? "Confirm and book" : "Submit for approval"}
             </button>

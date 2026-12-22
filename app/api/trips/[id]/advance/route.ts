@@ -108,7 +108,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     }
     if (e instanceof DestinationBlockedError) return json({ error: e.message, code: e.code, destination: e.notice }, 409);
     if (e instanceof RequoteError) return json({ error: e.message, code: e.code }, 409);
-    if (e instanceof ChangeRequestError) return json({ error: e.message, code: e.code }, e.status);
+    // BriefEditError (update-brief, round 12) is one, and names the field: { error, code: "invalid_brief", field }.
+    if (e instanceof ChangeRequestError) return json({ error: e.message, code: e.code, ...("field" in e ? { field: (e as { field: string }).field } : {}) }, e.status);
     if (e instanceof ContractViolationError) {
       return json({ error: e.message, stage: e.stage, check: e.check }, 422);
     }
