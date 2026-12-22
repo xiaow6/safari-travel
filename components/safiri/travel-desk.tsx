@@ -20,6 +20,8 @@ import { formatDateTime } from "./admin-shared";
 import { fmtDay, fmtDayRange, fmtZar } from "./format";
 import { CURRENCIES } from "./receipt-entry";
 import { useLiveTick } from "./live-refresh";
+import { FactLine } from "./flight-facts";
+import { COUNTRIES } from "./countries";
 
 /* ---------- shapes ---------- */
 
@@ -27,12 +29,13 @@ type PriceReview = {
   state: "pending" | "approved" | "declined" | string; approverId: string | null; approverName: string | null; requestedAt: string | null;
   amountZar: number | null; decidedAt: string | null; decidedBy: string | null; decidedByName: string | null; note: string | null;
 };
-/** Round 12 (V1): what identifies the booking with the supplier (server: lib/org/fulfilment.ts legDetails). */
-type Segment = { flightNumber: string | null; from: string | null; to: string | null; date: string | null; departs: string | null; arrives: string | null; arrivalDayOffset?: number };
-type ItemDetails = Segment & {
-  cabin?: string | null; roundTrip?: boolean; segments?: Segment[];
-  checkIn?: string | null; checkOut?: string | null; nights?: number | null; rooms?: number | null; transfers?: number | null; order?: string;
+/** Round 12 (V1, org-admin.md "Round 12" O1): what identifies the booking with the supplier. Unknown parts are null. */
+type Segment = { flightNumber: string | null; from: string | null; to: string | null; date: string | null; departs: string | null; arrives: string | null; arrivalDayOffset?: number | null; cabin?: string | null };
+type ItemDetails = {
+  kind?: string; route: string | null; date: string | null; departs: string | null; arrives: string | null; flightNumber: string | null;
+  segments?: Segment[]; passengers?: number | null; checkIn?: string | null; checkOut?: string | null; nights?: number | null; rooms?: number | null; transfers?: number | null;
 };
+type Identity = { complete: boolean; incompleteCount: number; travellers: Array<{ travellerId: string; name: string; missing: string[]; complete: boolean }>; url: string | null };
 export type DeskItem = {
   details?: ItemDetails;
   legKey: string; kind: string; vendor: string; simulatedReference: string | null; supplier: string | null; supplierReference: string | null;
@@ -46,17 +49,17 @@ export type Fulfilment = {
   tripId: string; state: "to-issue" | "waiting-on-approver" | "change-pending" | "issued" | "not-open";
   ownerId: string; ownerName: string; travellers: Array<{ id: string; name: string; isOwner: boolean }>;
   origin: string; destination: string; startDate: string; endDate: string; stage: string; status: string;
-  daysToDeparture?: number; departed?: boolean;
+  departureDate?: string; departed?: boolean; identity?: Identity | null;
   approvedTotalZar: number | null; paidTotalZar: number | null; issuedCount: number; itemCount: number;
   items: DeskItem[]; superseded: Array<{ legKey: string; kind: string; supplierReference: string | null; status: string }>;
   completedAt: string | null; updatedAt: string | null;
 };
-type DeskList = { trips: Fulfilment[]; today?: string; counts: { toIssue: number; waitingOnApprover: number; changePending: number; issued: number; departed?: number }; tolerance: { percent: number; zar: number } | null };
+type DeskList = { trips: Fulfilment[]; counts: { toIssue: number; waitingOnApprover: number; changePending: number; issued: number; departed?: number; departedNotIssued?: number }; tolerance: { percent: number; zar: number } | null };
 type DeskFilter = "" | "to-issue" | "waiting-on-approver" | "issued" | "departed" | "all";
 
 const dayDiff = (from: string, to: string) => Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86_400_000);
-/** V2: days to departure, from the server's business day (falls back to this computer's date). */
-const daysTo = (t: Fulfilment, today: string) => t.daysToDeparture ?? dayDiff(today, t.startDate);
+/** V2: days to departure (the desk works on the real calendar: a pilot). */
+const daysTo = (t: Fulfilment, today: string) => dayDiff(today, (t.departureDate ?? t.startDate).slice(0, 10));
 function departureText(days: number): string {
   if (days < 0) return days === -1 ? "Departed yesterday" : "Departed";
   if (days === 0) return "Departs today";
@@ -64,23 +67,23 @@ function departureText(days: number): string {
   return `Departs in ${days} days`;
 }
 const shortDay = (iso: string | null | undefined) => (iso ? new Date(`${iso.slice(0, 10)}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }) : null);
-const times = (s: Segment) => (s.departs ? `${s.departs}${s.arrives ? `–${s.arrives}${s.arrivalDayOffset ? ` (+${s.arrivalDayOffset})` : ""}` : ""}` : null);
-const segmentText = (s: Segment) => [s.from && s.to ? `${s.from} → ${s.to}` : null, shortDay(s.date), times(s), s.flightNumber].filter(Boolean).join("\u00a0· ");
-/** One line per flight segment, or the hotel's stay, for the desk sheet. */
-export function itemDetailLines(i: Pick<DeskItem, "kind" | "details">): string[] {
+const times = (s: { departs: string | null; arrives: string | null; arrivalDayOffset?: number | null }) => (s.departs ? `${s.departs}${s.arrives ? `–${s.arrives}${s.arrivalDayOffset ? ` (+${s.arrivalDayOffset})` : ""}` : ""}` : null);
+/** One list of facts per flight segment, or the hotel's stay; rendered as a FactLine (no stray separators). */
+export function itemDetailLines(i: Pick<DeskItem, "kind" | "details">): string[][] {
   const d = i.details;
   if (!d) return [];
+  const pax = d.passengers && d.passengers > 1 ? `${d.passengers} passengers` : null;
   if (i.kind === "flight") {
-    const segs = d.segments?.length ? d.segments : [d];
-    return segs.map(segmentText).filter(Boolean);
+    if (d.segments?.length) return d.segments.map((g, k) => [g.from && g.to ? `${g.from} → ${g.to}` : null, shortDay(g.date), times(g), g.flightNumber, g.cabin, k === 0 ? pax : null].filter((x): x is string => Boolean(x)));
+    return [[d.route, shortDay(d.date), times(d), d.flightNumber, pax].filter((x): x is string => Boolean(x))];
   }
   if (i.kind === "hotel") {
     const stay = d.checkIn && d.checkOut ? fmtDayRange(d.checkIn, d.checkOut) : shortDay(d.checkIn ?? d.date);
-    return [[stay, d.nights ? `${d.nights} night${d.nights === 1 ? "" : "s"}` : null, d.rooms ? `${d.rooms} room${d.rooms === 1 ? "" : "s"}` : null].filter(Boolean).join("\u00a0· ")].filter(Boolean);
+    return [[stay, d.nights ? `${d.nights} night${d.nights === 1 ? "" : "s"}` : null, d.rooms ? `${d.rooms} room${d.rooms === 1 ? "" : "s"}` : null, pax].filter((x): x is string => Boolean(x))];
   }
-  return [[shortDay(d.date), d.from && d.to ? `${d.from} → ${d.to}` : null, d.transfers ? `${d.transfers} transfer${d.transfers === 1 ? "" : "s"}` : null].filter(Boolean).join("\u00a0· ")].filter(Boolean);
+  return [[shortDay(d.date), d.route, d.transfers ? `${d.transfers} transfer${d.transfers === 1 ? "" : "s"}` : null, pax].filter((x): x is string => Boolean(x))];
 }
-const travelOrder = (items: DeskItem[]) => (items.some((i) => i.details?.order) ? [...items].sort((a, b) => (a.details?.order ?? "~").localeCompare(b.details?.order ?? "~")) : items);
+const travelOrder = (items: DeskItem[]) => items; // the server lists items in travel order
 
 const STATE_TEXT: Record<Fulfilment["state"], { label: string; tone: "amber" | "rose" | "savanna" | "brand" | undefined }> = {
   "to-issue": { label: "To issue", tone: "amber" },
@@ -115,7 +118,11 @@ export function TravelDeskPage({ onOpenTrip }: { onOpenTrip: (id: string) => voi
   useEffect(() => {
     let dead = false;
     setError(null);
-    const params = new URLSearchParams({ ...(filter ? { state: filter } : {}), ...(query ? { q: query } : {}) });
+    // V2: departed trips have their own tab; every other tab shows trips not yet departed.
+    const params = new URLSearchParams({
+      ...(filter === "departed" ? { when: "departed" } : filter === "all" ? { state: "all", when: "all" } : { when: "upcoming", ...(filter ? { state: filter } : {}) }),
+      ...(query ? { q: query } : {}),
+    });
     apiJson<DeskList>(`/api/travel-desk/trips${params.size ? `?${params}` : ""}`)
       .then((j) => { if (!dead) setData(j); })
       .catch((e) => { if (!dead) setError(e); });
@@ -128,10 +135,10 @@ export function TravelDeskPage({ onOpenTrip }: { onOpenTrip: (id: string) => voi
     ["waiting-on-approver", "Price decision pending", data?.counts.waitingOnApprover ?? null],
     ["issued", "Issued", data?.counts.issued ?? null],
     // V2: trips that already left, kept out of the default view and the header count.
-    ...(data?.counts.departed != null ? [["departed", "Departed", data.counts.departed] as [DeskFilter, string, number]] : []),
+    ["departed", "Departed, not issued", data?.counts.departedNotIssued ?? null],
     ["all", "All", null],
   ];
-  const today = data?.today ?? new Date().toISOString().slice(0, 10);
+  const today = new Date().toISOString().slice(0, 10);
   // Soonest departure first, already-left trips last.
   const rows = data ? [...data.trips].sort((a, b) => {
     const da = daysTo(a, today); const db = daysTo(b, today);
@@ -240,8 +247,7 @@ function DeskSheet({ tripId, onClose, onChanged, onOpenTrip }: { tripId: string;
             <span className="admin-muted">{departureText(daysTo(f, new Date().toISOString().slice(0, 10)))}</span>
             <button type="button" className="link-button" onClick={() => onOpenTrip(f.tripId)}>Open the trip</button>
           </div>
-          {/* V1 identity per traveller: wired once org-admin.md "Round 12" publishes the shape. */}
-          <p className="admin-muted desk-sheet-names">Travellers: {f.travellers.map((p) => p.name).join(", ")}</p>
+          <WhoToTicket tripId={f.tripId} travellers={f.travellers} identity={f.identity ?? null}/>
           {f.state === "change-pending" && <div className="approval-alert" role="note"><Icon name="clock" size={14} color="var(--amber)"/><span>A change or cancellation is waiting for its decision. Nothing can be recorded until it is decided.</span></div>}
           {done && <div role="status" className="admin-saved" data-testid="desk-result"><Icon name="check" size={14}/><div><strong>{done}</strong></div></div>}
           {travelOrder(f.items).map((item) => <DeskItemForm key={item.legKey} tripId={f.tripId} item={item} startDate={f.startDate} locked={f.state === "change-pending"} onUpdated={updated}/>)}
@@ -255,6 +261,88 @@ function DeskSheet({ tripId, onClose, onChanged, onOpenTrip }: { tripId: string;
     </aside>
   );
 }
+
+/* ---------- V1: who to ticket (GET /api/travel-desk/trips/{id}/travellers) ---------- */
+
+type DeskTraveller = {
+  travellerId: string; name: string; nameOnDocument: { givenNames: string; surname: string } | null; dateOfBirth: string | null;
+  document: { type: string; number: string | null; numberMasked: string | null; country: string | null; expiresOn: string | null; validForTrip: boolean | null } | null;
+  nationality: string | null; loyalty: Array<{ airline: string; number: string }>; seatPreference: string | null; mealPreference: string | null;
+  incomplete: boolean; missing: string[]; missingWords: string[]; unreadable: string[];
+};
+const DOC_TYPE: Record<string, string> = { passport: "Passport", "national-id": "National ID" };
+const countryName = (code: string | null | undefined) => (code ? COUNTRIES.find(([c]) => c === code)?.[1] ?? code : null);
+const PREF: Record<string, string> = { window: "Window seat", aisle: "Aisle seat", none: "" };
+
+function WhoToTicket({ tripId, travellers, identity }: { tripId: string; travellers: Fulfilment["travellers"]; identity: Identity | null }) {
+  const { user } = useAuth();
+  // Only the travel desk permission opens document details (administrators too need it, audited).
+  const mayRead = Boolean((user as { travelDesk?: unknown } | null)?.travelDesk === true);
+  const [rows, setRows] = useState<DeskTraveller[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    if (!mayRead) return;
+    let dead = false;
+    apiJson<{ travellers: DeskTraveller[] }>(`/api/travel-desk/trips/${encodeURIComponent(tripId)}/travellers`)
+      .then((j) => { if (!dead) setRows(j.travellers); })
+      .catch((e) => { if (!dead) setProblem(e instanceof ApiError && e.code === "data_key_missing" ? "Document details cannot be read: the server's data key is not set. Tell your Safiri administrator." : errText(e, "The travellers' details could not be loaded.")); });
+    return () => { dead = true; };
+  }, [tripId, mayRead]);
+
+  const summary = identity?.travellers ?? travellers.map((t) => ({ travellerId: t.id, name: t.name, missing: [] as string[], complete: true }));
+  return (
+    <section className="desk-travellers" aria-label="Who to ticket" data-testid="desk-travellers">
+      <div className="section-label">Who to ticket{identity && !identity.complete ? ` · ${identity.incompleteCount} profile${identity.incompleteCount === 1 ? "" : "s"} incomplete` : ""}</div>
+      {problem && <div role="alert" className="login-alert"><Icon name="alert" size={14}/><div>{problem}</div></div>}
+      {mayRead && !rows && !problem && <PageLoading label="Loading the travellers' documents…"/>}
+      {mayRead && rows && (
+        <ul>
+          {rows.map((t) => {
+            const expired = t.missing.includes("document-expired") || t.document?.validForTrip === false;
+            return (
+              <li key={t.travellerId} className={t.incomplete ? "is-incomplete" : undefined} data-testid="desk-traveller">
+                <div className="desk-traveller-head">
+                  <strong>{t.nameOnDocument ? `${t.nameOnDocument.givenNames} ${t.nameOnDocument.surname.toUpperCase()}` : t.name}</strong>
+                  {t.nameOnDocument && <span className="admin-muted">{t.name} in Safiri</span>}
+                  {t.incomplete && <Chip tone="amber" dot>Profile incomplete</Chip>}
+                  {expired && <Chip tone="rose" dot>Document not valid for this trip</Chip>}
+                </div>
+                <dl className="desk-traveller-facts">
+                  <div><dt>Name as on the document</dt><dd>{t.nameOnDocument ? <>{t.nameOnDocument.givenNames} <strong>{t.nameOnDocument.surname}</strong></> : <span className="is-missing">Missing</span>}</dd></div>
+                  <div><dt>Date of birth</dt><dd>{t.dateOfBirth ? fmtDay(t.dateOfBirth) : <span className="is-missing">{t.unreadable.includes("dateOfBirth") ? "Unreadable" : "Missing"}</span>}</dd></div>
+                  <div><dt>Document</dt><dd>{t.document ? <>{DOC_TYPE[t.document.type] ?? t.document.type} <span className="mono">{t.document.number ?? t.document.numberMasked ?? "—"}</span>{t.document.country ? <span className="admin-muted"> · {countryName(t.document.country)}</span> : null}</> : <span className="is-missing">Missing</span>}</dd></div>
+                  <div><dt>Expires</dt><dd className={expired ? "is-missing" : undefined}>{t.document?.expiresOn ? fmtDay(t.document.expiresOn) : <span className="is-missing">Missing</span>}{expired && t.document?.expiresOn ? " (before the trip ends)" : ""}</dd></div>
+                  <div><dt>Nationality</dt><dd>{countryName(t.nationality) ?? <span className="is-missing">Missing</span>}</dd></div>
+                  {(t.loyalty.length > 0 || t.seatPreference || t.mealPreference) && (
+                    <div><dt>Preferences</dt><dd>{[...t.loyalty.map((l) => `${l.airline} ${l.number}`), t.seatPreference ? PREF[t.seatPreference] ?? t.seatPreference : null, t.mealPreference ? `${t.mealPreference} meal` : null].filter(Boolean).join(" · ") || "—"}</dd></div>
+                  )}
+                </dl>
+                {t.incomplete && <p className="admin-muted">Still needed: {t.missingWords.join(", ") || t.missing.join(", ")}. Ask {t.name} to complete their traveller profile; the ticket cannot be issued in the right name until then.</p>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {!mayRead && (
+        <>
+          <ul>
+            {summary.map((t) => (
+              <li key={t.travellerId} className={t.complete ? undefined : "is-incomplete"} data-testid="desk-traveller">
+                <div className="desk-traveller-head">
+                  <strong>{t.name}</strong>
+                  {t.complete ? <span className="admin-muted">Profile complete</span> : <Chip tone="amber" dot>Profile incomplete</Chip>}
+                </div>
+                {!t.complete && t.missing.length > 0 && <p className="admin-muted">Still needed: {t.missing.map((m) => MISSING_WORDS[m] ?? m).join(", ")}.</p>}
+              </li>
+            ))}
+          </ul>
+          <p className="admin-muted">Document details show only to people with the travel desk permission. An administrator can give it on the Users page (it is recorded in the audit trail).</p>
+        </>
+      )}
+    </section>
+  );
+}
+const MISSING_WORDS: Record<string, string> = { "legal-name": "the name as on the travel document", "travel-document": "the travel document", "document-expired": "a travel document valid for the trip", "date-of-birth": "the date of birth", nationality: "the nationality" };
 
 type ItemDraft = { supplier: string; supplierReference: string; paidAmount: string; paidCurrency: string; paidAmountZar: string; paidOn: string; note: string };
 const draftOf = (i: DeskItem, today: string): ItemDraft => ({
@@ -358,7 +446,7 @@ function DeskItemForm({ tripId, item, startDate, locked, onUpdated }: { tripId: 
     <form className={`desk-item${issued ? " is-issued" : ""}`} onSubmit={save} aria-label={itemName(item)} data-testid="desk-item" noValidate>
       <div className="desk-item-head">
         <strong>{itemName(item)}</strong>
-        {itemDetailLines(item).length > 0 && <span className="desk-item-details" data-testid="desk-item-details">{itemDetailLines(item).map((line) => <span key={line}>{line}</span>)}</span>}
+        {itemDetailLines(item).length > 0 && <span className="desk-item-details" data-testid="desk-item-details">{itemDetailLines(item).map((parts, k) => <FactLine key={k} parts={parts}/>)}</span>}
         {issued ? <Chip tone="savanna" dot>Issued</Chip> : <Chip tone="amber" dot>Not issued</Chip>}
         {item.approvedZar != null && <span className="admin-muted">Approved <Rand amount={item.approvedZar}/></span>}
         {item.simulatedReference && <span className="admin-muted">Safiri reference <span className="mono">{item.simulatedReference}</span></span>}

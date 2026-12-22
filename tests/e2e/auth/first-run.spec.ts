@@ -63,7 +63,7 @@ const CHECKLISTS: Array<{ key: AccountKey; title: string | RegExp; steps: number
   { key: "manager", title: "Getting started as an approver", steps: 3 },
   { key: "cfo", title: "Getting started as an approver", steps: 3 },
   { key: "finance", title: "Your first week in finance", steps: 3 },
-  { key: "freshAdmin", title: "Set up Safiri for your organisation", steps: 4 },
+  { key: "freshAdmin", title: "Set up Safiri for your organisation", steps: 5 },
 ];
 
 test.describe("first-run checklist", () => {

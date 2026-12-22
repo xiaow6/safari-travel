@@ -67,6 +67,7 @@ export const Shell = ({
         { id: "admin-fx-rates", icon: "trending", label: "Exchange rates" },
         { id: "reports", icon: "chart", label: "Reports" },
         { heading: "System" },
+        { id: "admin-readiness", icon: "check", label: "Pilot readiness" },
         { id: "admin-notifications", icon: "mail", label: "Notifications" },
         { id: "admin-audit", icon: "list", label: "Audit trail" },
         { id: "admin-feedback", icon: "mail", label: "Feedback" },

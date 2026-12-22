@@ -45,6 +45,7 @@ export function stepsFor(user: SessionUser, trips: Trip[]): { title: string; ste
       { id: "policy", title: "Save the approval policy", detail: "Who approves which trips, and up to what amount.", action: "Open Approval policy", target: "admin-policy" },
       { id: "limits", title: "Set hotel caps and restricted destinations", detail: "Nightly limits by city and season; places that are blocked or need an extra approval.", action: "Open Hotel caps", target: "admin-hotel-caps" },
       { id: "notify", title: "Check that notifications go out", detail: "See queued, sent and failed e-mails.", action: "Open Notifications", target: "admin-notifications" },
+      { id: "readiness", title: "Check the organisation is ready for a pilot", detail: "Sign-in, mail, backups, approvers and the travel desk, with what to fix.", action: "Open Pilot readiness", target: "admin-readiness" },
     ] };
   }
   if (user.role === "finance") {

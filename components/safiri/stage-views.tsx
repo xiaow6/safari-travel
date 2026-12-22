@@ -14,6 +14,7 @@
 
 import { TravellerReadiness } from "./trip-changes";
 import { FactLine } from "./flight-facts";
+import { BriefForm } from "./brief-form";
 import { useEffect, useRef, useState } from "react";
 import { humanDate, plural } from "@/lib/parser/intake";
 import { TripItinerary } from "./trip-itinerary";
@@ -306,6 +307,9 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
 
   // "Edit brief" is open (round 12): the current trip stays shown until the answer is applied.
   const editingBrief = Boolean(trip.brief?.editing);
+  // V4: the brief as form controls (update-brief); "Edit brief" stays as the free-text way.
+  const [changing, setChanging] = useState(false);
+  const mayChange = editable && !placeholderBrief && (trip.stage ?? "plan") === "plan";
   const unnamed = trip.unnamedTravellers ?? 0;
   const party = (trip.travellerIds?.length ?? 1) + unnamed;
   const keepBrief = async () => {
@@ -482,13 +486,20 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
         <DestinationNotice notice={destination} routeNote={destination.level === "extra-approval" ? "Because of this destination the request goes to a two-step approval (department, then finance), whatever the amount." : null}/>
       )}
       <div className="card card-shadow" style={{padding: 20, opacity: placeholderBrief ? 0.6 : 1}}>
-        <div className="section-label" style={{marginBottom: 14}}>Your trip</div>
+        <div className="brief-card-head">
+          <div className="section-label">Your trip</div>
+          {mayChange && !changing && (
+            <button type="button" className="btn btn--secondary btn--sm" onClick={() => setChanging(true)} disabled={pending || sending} data-testid="brief-change">
+              <Icon name="edit" size={12}/> Change details
+            </button>
+          )}
+        </div>
 
+        {changing && mayChange ? <BriefForm trip={trip} onClose={() => setChanging(false)}/> : <>
         <div style={{display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 18, marginBottom: 18}}>
           {/* While Safiri is still asking, trip dates are placeholders: show only what it understood. */}
           <Field label="From" value={(placeholderBrief ? trip.brief?.understood?.origin : trip.origin) || "—"}/>
           <Field label="Destination" value={(placeholderBrief ? trip.brief?.understood?.destination : trip.destination) || "—"}/>
-          {unnamed > 0 && <Field label="Travellers" value={`${party} ${party === 1 ? "person" : "people"} · ${unnamed} to be named`}/>}
           <Field label="Start" value={fmtDay(placeholderBrief ? trip.brief?.understood?.startDate : trip.startDate, { weekday: true }) || "—"}/>
           <Field label="End" value={fmtDay(placeholderBrief ? trip.brief?.understood?.endDate : trip.endDate, { weekday: true }) || "—"}/>
           <Field label="Cost centre" value={trip.costCentreId} mono/>
@@ -496,6 +507,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
         </div>
 
         <TravellerNames trip={trip}/>
+        </>}
 
         {trip.brief?.arriveByLocal && (
           <div style={{
@@ -516,7 +528,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
             background: "var(--rose-tint)", border: "1px solid var(--rose)",
             borderRadius: 8, fontSize: 12, color: "var(--text-strong)",
           }}>
-            {unnamed === 1 ? "One traveller is" : `${unnamed} travellers are`} still to be named. Use Edit brief to add them before you submit; the cart is already priced for {party}.
+            {unnamed === 1 ? "One traveller is" : `${unnamed} travellers are`} still to be named. Choose who with Change details before you submit; the cart is already priced for {party}.
           </div>
         )}
 
@@ -616,7 +628,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
             <OpButton key={op.key} op={{ ...op, tone: op.tone === "primary" ? "secondary" : op.tone }} onAdvance={submit} pending={pending}/>
           ))}
           {submitOp && !blocked && (
-            <button type="button" data-testid="op-confirm-plan" className="btn btn--primary plan-footer-submit" disabled={pending || unnamed > 0} title={unnamed > 0 ? "Name everyone travelling first (Edit brief)." : undefined} onClick={() => submit(submitOp.key)}>
+            <button type="button" data-testid="op-confirm-plan" className="btn btn--primary plan-footer-submit" disabled={pending || unnamed > 0} title={unnamed > 0 ? "Name everyone travelling first (Change details)." : undefined} onClick={() => submit(submitOp.key)}>
               {pending ? <Icon name="refresh" size={12}/> : <Icon name="check" size={12}/>}
               {selfService ? "Confirm and book" : "Submit for approval"}
             </button>
@@ -632,11 +644,12 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
 /** V4: who is travelling, by name (the trip response's enriched travellers). */
 function TravellerNames({ trip }: { trip: any }) {
   const people: Array<{ id: string; firstName?: string; lastName?: string; department?: string }> = Array.isArray(trip.travellers) ? trip.travellers : [];
-  const count = trip.travellerIds?.length ?? people.length ?? 1;
-  if (!people.length) return <div style={{marginBottom: 18}}><Field label="Travellers" value={`${count} ${count === 1 ? "person" : "people"}`}/></div>;
+  const unnamed: number = trip.unnamedTravellers ?? 0;
+  const count = (trip.travellerIds?.length ?? people.length ?? 1) + unnamed;
+  if (!people.length) return <div style={{marginBottom: 18}}><Field label="Travellers" value={`${count} ${count === 1 ? "person" : "people"}${unnamed ? ` · ${unnamed} to be named` : ""}`}/></div>;
   return (
     <div className="brief-travellers" data-testid="brief-travellers">
-      <div className="brief-travellers-label">Travellers · {count}</div>
+      <div className="brief-travellers-label">Travellers · {count}{unnamed > 0 ? ` · ${unnamed} to be named` : ""}</div>
       <ul>
         {people.map((p) => (
           <li key={p.id}>
@@ -644,6 +657,9 @@ function TravellerNames({ trip }: { trip: any }) {
             {p.id === trip.ownerId && <span className="brief-traveller-tag">Requester</span>}
             {p.department && <span className="brief-traveller-sub">{p.department}</span>}
           </li>
+        ))}
+        {Array.from({ length: unnamed }, (_, k) => (
+          <li key={`seat-${k}`} className="is-unnamed"><span className="brief-traveller-name">To be named</span></li>
         ))}
       </ul>
     </div>

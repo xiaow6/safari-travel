@@ -13,7 +13,7 @@ const WORK = ["Home", "AI Hub", "My Trips", "Approvals", "Expenses"];
 // Round 11: "Travel desk" (administrators and the travel desk permission) and
 // "Who is travelling" (administrators, finance, managers and above) sit after Approvals.
 const work = (...after: string[]) => ["Home", "AI Hub", "My Trips", "Approvals", ...after, "Expenses"];
-const ADMIN = [...work("Travel desk", "Who is travelling"), "Expense review", "Users", "Organisation", "Approval policy", "Hotel caps", "Destinations", "Expense rules", "Cost centres", "Exchange rates", "Reports", "Notifications", "Audit trail", "Feedback", "Product reference"];
+const ADMIN = [...work("Travel desk", "Who is travelling"), "Expense review", "Users", "Organisation", "Approval policy", "Hotel caps", "Destinations", "Expense rules", "Cost centres", "Exchange rates", "Reports", "Pilot readiness", "Notifications", "Audit trail", "Feedback", "Product reference"];
 const EXPECTED: Record<AccountKey, string[]> = {
   // The "employee" account is a director in the seed (USR-sipho): it sees its reporting line travelling.
   employee: work("Who is travelling"),
