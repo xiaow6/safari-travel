@@ -27,7 +27,20 @@ export type AdminUser = {
   deactivatedAt: string | null;
   hasPassword: boolean;
   pendingInvite: boolean;
+  /** Round 9 (O1): the person's own base city (IATA code), and the one that applies. */
+  baseCity?: string | null;
+  baseCityName?: string | null;
+  effectiveBaseCity?: string | null;
+  effectiveBaseCityName?: string | null;
+  effectiveBaseCitySource?: "person" | "organisation" | null;
 };
+
+/** "Johannesburg", "Johannesburg (organisation default)" or null. */
+export function baseCityText(user: Pick<AdminUser, "baseCity" | "baseCityName" | "effectiveBaseCity" | "effectiveBaseCityName" | "effectiveBaseCitySource">) {
+  const name = user.effectiveBaseCityName ?? user.baseCityName ?? user.effectiveBaseCity ?? user.baseCity ?? null;
+  if (!name) return null;
+  return user.effectiveBaseCitySource === "organisation" ? `${name} (organisation default)` : name;
+}
 
 export type UserPage = { users: AdminUser[]; page: number; pageSize: number; total: number };
 

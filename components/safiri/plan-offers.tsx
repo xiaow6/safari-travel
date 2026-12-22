@@ -8,7 +8,7 @@
  * evaluates them against the trip's traveller.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { BookingLeg } from "@/lib/db/schema";
 import { Chip, Icon, Rand, RunDot } from "./atoms";
 import { apiJson } from "./demo-context";
@@ -16,12 +16,14 @@ import { useAuth } from "./auth-context";
 import { PolicyChip, QuoteNote, RULE_NAMES, quoteState, type PolicyEvaluation } from "./policy-display";
 import { SimulatedBadge } from "./simulated";
 import { fmtZarDelta } from "./format";
+import { FlightFacts, stopsText } from "./flight-facts";
 
 type Fare = {
   offerId: string; carrier: string; flightCode: string; from: string; to: string; depTime: string; arrTime: string;
   departureDate: string; arrivalDate?: string; arrivalDayOffset?: number; departureAt?: string; arrivalAt?: string;
   departureTimeZone?: string; arrivalTimeZone?: string; classCabin: string; passengers: number; durationMinutes: number;
   totalForPaxZar: number; bbeeLevel?: number; quoteExpiresAt?: string; source?: string; policy?: PolicyEvaluation | null;
+  stops?: number; via?: string; layoverMinutes?: number; baggage?: unknown; fareRules?: unknown;
 };
 type Hotel = {
   offerId: string; name: string; area: string; city: string; rating: number; perNightZar: number; totalForStayZar: number;
@@ -48,6 +50,8 @@ function demoLeg(group: Group, offer: Fare | Hotel) {
         arrivalDate: f.arrivalDate, departureAt: f.departureAt, arrivalAt: f.arrivalAt, departureTimeZone: f.departureTimeZone,
         arrivalTimeZone: f.arrivalTimeZone, cabin: f.classCabin, class: f.classCabin, pax: f.passengers,
         durationMinutes: f.durationMinutes, arrivalDayOffset: f.arrivalDayOffset, bee: f.bbeeLevel, simulated: true,
+        ...(f.stops !== undefined ? { stops: f.stops } : {}), ...(f.via ? { via: f.via, layoverMinutes: f.layoverMinutes } : {}),
+        ...(f.baggage ? { baggage: f.baggage } : {}), ...(f.fareRules ? { fareRules: f.fareRules } : {}),
       },
     };
   }
@@ -67,7 +71,7 @@ const isCurrent = (group: Group, offer: Fare | Hotel) => {
   return group.current.vendor === (offer as Hotel).name;
 };
 
-export function PlanOffers({ trip, now, editable, onChosen, onCurrent }: {
+export function PlanOffers({ trip, now, editable, onChosen, onCurrent, focus = null, onFocus }: {
   trip: { id: string; destination?: string; travellerIds?: string[]; startDate?: string; endDate?: string; bookings: BookingLeg[] };
   now: number;
   editable: boolean;
@@ -75,6 +79,9 @@ export function PlanOffers({ trip, now, editable, onChosen, onCurrent }: {
   /** Policy results of the offers already in the cart, by cart leg. */
   onCurrent?: (found: Array<{ leg: BookingLeg; policy: PolicyEvaluation }>) => void;
   onChosen: (trip: unknown, picked: { offerId: string; kind: "flight" | "hotel"; vendor: string; amountZar: number; policy: PolicyEvaluation | null }) => void;
+  /** V5: the cart item (its index in trip.bookings) being swapped; only its options show. null = every part. */
+  focus?: number | null;
+  onFocus?: (index: number | null) => void;
 }) {
   const { sessionRequired } = useAuth();
   const [open, setOpen] = useState(false);
@@ -84,6 +91,12 @@ export function PlanOffers({ trip, now, editable, onChosen, onCurrent }: {
   const [message, setMessage] = useState<string | null>(null);
   const [sort, setSort] = useState<"price" | "time">("price");
   const [onlyInPolicy, setOnlyInPolicy] = useState(false);
+  const sectionRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (focus == null) return;
+    setOpen(true);
+    sectionRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [focus]);
 
   const legsKey = trip.bookings.map((b) => `${b.kind}:${b.offerId ?? b.vendor}:${b.amountZar}`).join("|");
 
@@ -151,13 +164,14 @@ export function PlanOffers({ trip, now, editable, onChosen, onCurrent }: {
   if (!trip.bookings.some((b) => b.kind === "flight" || b.kind === "hotel")) return null;
 
   return (
-    <section className="plan-offers" aria-labelledby="plan-offers-title">
+    <section ref={sectionRef} className="plan-offers" aria-labelledby="plan-offers-title" data-testid="plan-offers">
       <div className="plan-offers-head">
         <div>
-          <h3 id="plan-offers-title" className="section-label">Other options</h3>
+          <h3 id="plan-offers-title" className="section-label">{focus != null && open ? "Swap this item" : "Other options"}</h3>
           <p>Each option shows whether the cart it would make stays within travel policy, and how long its price is held.</p>
         </div>
-        <button type="button" className="btn btn--secondary" aria-expanded={open} aria-controls="plan-offers-body" onClick={() => setOpen((v) => !v)} style={{fontSize: 12}}>
+        {open && focus != null && <button type="button" className="btn btn--ghost" onClick={() => onFocus?.(null)} style={{fontSize: 12}}>Show every part</button>}
+        <button type="button" className="btn btn--secondary" aria-expanded={open} aria-controls="plan-offers-body" onClick={() => { setOpen((v) => !v); onFocus?.(null); }} style={{fontSize: 12}}>
           <Icon name={open ? "x" : "search"} size={12}/> {open ? "Hide options" : "Compare options"}
         </button>
       </div>
@@ -175,7 +189,7 @@ export function PlanOffers({ trip, now, editable, onChosen, onCurrent }: {
               <label className="plan-offers-toggle"><input type="checkbox" checked={onlyInPolicy} onChange={(e) => setOnlyInPolicy(e.target.checked)}/> Only options within policy</label>
             </div>
           )}
-          {groups?.map((group) => {
+          {groups?.filter((group) => focus == null || group.key.slice(1) === String(focus)).map((group) => {
             const price = (offer: Fare | Hotel) => group.kind === "flight" ? (offer as Fare).totalForPaxZar : (offer as Hotel).totalForStayZar;
             const shown = (group.offers as Array<Fare | Hotel>)
               .filter((offer) => !onlyInPolicy || isCurrent(group, offer) || !offer.policy || offer.policy.outcome === "within")
@@ -191,7 +205,7 @@ export function PlanOffers({ trip, now, editable, onChosen, onCurrent }: {
               <table className="plan-offers-table" aria-label={`Options: ${group.title}`}>
                 <thead>
                   {group.kind === "flight"
-                    ? <tr><th scope="col">Flight</th><th scope="col">Time</th><th scope="col">Duration</th><th scope="col" className="num">Price</th><th scope="col" className="num">Against your cart</th><th scope="col">Policy</th><th scope="col"><span className="sr-only">Choose</span></th></tr>
+                    ? <tr><th scope="col">Flight</th><th scope="col">Time</th><th scope="col">Duration · stops</th><th scope="col" className="num">Price</th><th scope="col" className="num">Against your cart</th><th scope="col">Policy</th><th scope="col"><span className="sr-only">Choose</span></th></tr>
                     : <tr><th scope="col">Hotel</th><th scope="col">Area</th><th scope="col">Rating · a night</th><th scope="col" className="num">Price</th><th scope="col" className="num">Against your cart</th><th scope="col">Policy</th><th scope="col"><span className="sr-only">Choose</span></th></tr>}
                 </thead>
                 <tbody>
@@ -204,9 +218,10 @@ export function PlanOffers({ trip, now, editable, onChosen, onCurrent }: {
                   return (
                     <tr key={offer.offerId} className={current ? "is-current" : undefined} aria-label={label}>
                       {group.kind === "flight" ? (() => { const f = offer as Fare; return (<>
-                        <th scope="row"><strong>{f.carrier}</strong> <span className="mono">{f.flightCode}</span><small>{CABIN[f.classCabin] ?? f.classCabin}</small></th>
+                        <th scope="row"><strong>{f.carrier}</strong> <span className="mono">{f.flightCode}</span><small>{CABIN[f.classCabin] ?? f.classCabin}</small>
+                          <FlightFacts source={{ baggage: f.baggage, fareRules: f.fareRules }} testId="offer-fare-facts"/></th>
                         <td className="tnum">{f.depTime} – {f.arrTime}{f.arrivalDayOffset ? ` (+${f.arrivalDayOffset} day)` : ""}</td>
-                        <td className="tnum">{hm(f.durationMinutes)}</td>
+                        <td className="tnum">{hm(f.durationMinutes)}{stopsText(f) && <small className="plan-offer-stops">{stopsText(f)}</small>}</td>
                       </>); })() : (() => { const h = offer as Hotel; return (<>
                         <th scope="row"><strong>{h.name}</strong></th>
                         <td>{h.area}</td>

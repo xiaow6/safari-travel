@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Avatar, Icon, Logo, ThemeToggle, useTheme } from "./atoms";
 import { useDemoConfig } from "./demo-context";
 import { orgInitials, roleLabel, useAuth } from "./auth-context";
@@ -52,15 +52,19 @@ export const Shell = ({
       items: [
         { heading: "People" },
         { id: "admin-users", icon: "users", label: "Users" },
+        { id: "admin-organisation", icon: "building", label: "Organisation" },
         { heading: "Policy" },
         { id: "admin-policy", icon: "workflow", label: "Approval policy" },
         { id: "admin-hotel-caps", icon: "hotel", label: "Hotel caps" },
         { id: "admin-destinations", icon: "globe", label: "Destinations" },
         { id: "admin-expense-rules", icon: "sliders", label: "Expense rules" },
-        { heading: "Reports" },
+        { heading: "Finance" },
+        { id: "admin-cost-centres", icon: "wallet", label: "Cost centres" },
+        { id: "admin-fx-rates", icon: "trending", label: "Exchange rates" },
         { id: "reports", icon: "chart", label: "Reports" },
-        { heading: "Settings" },
+        { heading: "System" },
         { id: "admin-notifications", icon: "mail", label: "Notifications" },
+        { id: "admin-audit", icon: "list", label: "Audit trail" },
       ],
     }] : []),
     ...(showReference && mayReference ? [{
@@ -72,6 +76,18 @@ export const Shell = ({
       ],
     }] : []),
   ];
+
+  // V3 safety net: the document never scrolls under the shell. If anything
+  // still moves it (an engine that scrolls a clipped viewport), put it back.
+  useEffect(() => {
+    const reset = () => {
+      const root = document.scrollingElement;
+      if (root && (root.scrollTop !== 0 || root.scrollLeft !== 0)) root.scrollTo(0, 0);
+    };
+    reset();
+    window.addEventListener("scroll", reset, { passive: true });
+    return () => window.removeEventListener("scroll", reset);
+  }, []);
 
   return (
     <div className="safiri-shell">

@@ -77,7 +77,7 @@ test("a city cap with a season holds a new over-cap request for a reason; earlie
     await expect(employee.getByRole("button", { name: `Open Cape Town ${earlier}` })).not.toContainText("Needs a policy reason");
     await employee.getByRole("button", { name: `Open Cape Town ${held}` }).click();
     await reason.fill("Conference week: every hotel near the venue is above the cap.");
-    await pane.getByRole("button", { name: "Confirm and submit for approval" }).click();
+    await pane.getByRole("button", { name: "Submit for approval" }).click();
     await expect.poll(async () => (await getTrip(employee, held)).stage).not.toBe("plan");
 
     // The approver sees the caps that applied to this request…

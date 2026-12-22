@@ -31,7 +31,7 @@ async function submit(page: Page) {
   const pane = humanPane(page);
   const reason = pane.getByLabel("Reason for going outside travel policy");
   if (await reason.count()) await reason.fill("Client meeting that cannot be held online.");
-  await pane.getByRole("button", { name: "Confirm and submit for approval" }).click();
+  await pane.getByRole("button", { name: "Submit for approval" }).click();
 }
 
 test("blocked, extra-approval and advisory destinations change new requests; an earlier request is unaffected", async ({ signInAs }) => {
@@ -63,7 +63,7 @@ test("blocked, extra-approval and advisory destinations change new requests; an 
     await expect(stop).toBeVisible();
     await expect(stop).toContainText("This trip cannot be submitted");
     await expect(stop).toContainText(BLOCK_NOTE);
-    await expect(humanPane(employee).getByRole("button", { name: "Confirm and submit for approval" })).toHaveCount(0);
+    await expect(humanPane(employee).getByRole("button", { name: "Submit for approval" })).toHaveCount(0);
     expect((await getTrip(employee, blocked)).stage).toBe("plan");
 
     // Extra approval: two-step, and the department head sees why.

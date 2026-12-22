@@ -59,7 +59,7 @@ const outcomeChip = (r: PolicyRuleResult) =>
 /** "Flight · FlySafair" for a cart leg, used to say which item a rule is about (U11). */
 export function legName(leg: { kind?: string; vendor?: string; metadata?: Record<string, unknown> } | undefined): string | null {
   if (!leg) return null;
-  const kind = leg.kind === "flight" ? "Flight" : leg.kind === "hotel" ? "Hotel" : leg.kind === "car" ? "Car" : "Item";
+  const kind = leg.kind === "flight" ? "Flight" : leg.kind === "hotel" ? "Hotel" : leg.kind === "car" ? "Car" : leg.kind === "ground" ? "Transfer" : "Item";
   return `${kind} · ${leg.vendor ?? ""}`.trim();
 }
 

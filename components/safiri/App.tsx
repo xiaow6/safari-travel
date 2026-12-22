@@ -1,5 +1,6 @@
 "use client";
 
+import { AdminAuditPage, AdminCostCentresPage, AdminFxRatesPage, AdminOrganisationPage } from "./admin-org";
 import { useEffect, useState } from "react";
 import { ThemeProvider } from "./atoms";
 import { Shell } from "./shell";
@@ -96,6 +97,10 @@ const Inner = () => {
       case "admin-expense-rules": return <AdminExpenseRulesPage/>;
       case "admin-hotel-caps": return <AdminHotelCapsPage/>;
       case "admin-destinations": return <AdminDestinationsPage/>;
+      case "admin-organisation": return <AdminOrganisationPage/>;
+      case "admin-cost-centres": return <AdminCostCentresPage/>;
+      case "admin-fx-rates": return <AdminFxRatesPage/>;
+      case "admin-audit": return <AdminAuditPage onOpenTrip={openLiveTrip}/>;
       case "expense-review": return <ExpenseReviewPage onOpenTrip={openLiveTrip}/>;
       case "profile":      return <MyProfilePage/>;
       case "blueprint":    return <Blueprint/>;
@@ -127,6 +132,7 @@ const Inner = () => {
 };
 
 const BACK_LABEL: Record<string, string> = {
+  "admin-audit": "Back to Audit trail",
   home: "Back to Home", hub: "Back to AI Hub", trips: "Back to My Trips", approvals: "Back to Approvals",
   expenses: "Back to Expenses", "expense-review": "Back to Expense review", "admin-notifications": "Back to Notifications", reports: "Back to Reports",
 };
