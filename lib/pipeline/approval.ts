@@ -28,6 +28,17 @@ export class ApprovalConflictError extends ApprovalRoutingError {
   }
 }
 
+/** The 409 body for a routing failure: code and message, plus the reason and the setting to change when it is known. */
+export function routingErrorBody(error: ApprovalRoutingError): Record<string, unknown> {
+  return {
+    error: error.message,
+    code: error.code,
+    ...(error instanceof ApprovalConflictError
+      ? { reason: error.reason, userMessage: error.userMessage, adminAction: error.adminAction, stage: error.stage }
+      : {}),
+  };
+}
+
 const personName = (user: User | undefined, fallback: string) => (user ? `${user.firstName} ${user.lastName}` : fallback);
 
 type Workflow = TripApprovalWorkflow;
