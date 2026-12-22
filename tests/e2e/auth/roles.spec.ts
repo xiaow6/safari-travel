@@ -1,4 +1,4 @@
-import { classifyAllBusiness, clickOp, currentStep, humanPane, rand, reviewerRow } from "../fixtures";
+import { classifyAllBusiness, clickOp, currentStep, expectBookingDone, humanPane, rand, reviewerRow } from "../fixtures";
 import { submitClaim } from "./receipt-helpers";
 import {
   DURBAN_PROMPT, approvalsRow, expect, fullName, getTrip, people, planTrip, signIn, startTile, test, expectBookedAsApprover } from "./auth-fixtures";
@@ -166,7 +166,7 @@ test.describe("finance", () => {
     await expectBookedAsApprover(managerPage);
 
     await employeePage.reload();
-    await clickOp(employeePage, "Mark as complete");
+    await expectBookingDone(employeePage);
     await clickOp(employeePage, "Reconcile expenses");
     await expect(employeePage).not.toHaveURL(new RegExp(`#trip/${bookingId}$`));
     const expenseId = decodeURIComponent(new URL(employeePage.url()).hash.replace(/^#trip\//, ""));

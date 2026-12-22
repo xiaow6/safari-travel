@@ -113,6 +113,10 @@ test("a fellow traveller's Home, My Trips and trip page show no rand amount, eve
   });
   expect(started.status()).toBe(200);
   const tripId = (await started.json()).trip.id as string;
+  // Since round 10 (R1) a request without a fixture cart waits for its owner's review.
+  await owner.goto(`/#trip/${tripId}`);
+  await owner.getByRole("main").getByRole("button", { name: "Submit for approval", exact: true }).click();
+  await expect(owner.getByRole("heading", { name: "Your request · waiting for approval" })).toBeVisible({ timeout: 30_000 });
   const manager = await signInAs("manager");
   await manager.goto(`/#trip/${tripId}`);
   await manager.getByTestId("approval-sheet").getByRole("button", { name: "Approve", exact: true }).click();

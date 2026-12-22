@@ -1,4 +1,4 @@
-import { clickOp, humanPane } from "../fixtures";
+import { clickOp, expectBookingDone, humanPane } from "../fixtures";
 import { DURBAN_PROMPT, expect, getTrip, people, planTrip, signIn, startTile, test, type TripView } from "./auth-fixtures";
 
 /**
@@ -102,7 +102,7 @@ test.describe("formerly known authorisation gaps (fixed, kept as regressions)", 
     const peerTrip = await startTile(peerPage, "Start self-service demo");
     await clickOp(peerPage, "Confirm my booking");
     await expect(peerPage.getByText("Your trip is ready.")).toBeVisible({ timeout: 30_000 });
-    await clickOp(peerPage, "Mark as complete");
+    await expectBookingDone(peerPage);
     await expect(humanPane(peerPage).getByText("Booking complete")).toBeVisible();
 
     await signIn(page, "employee");

@@ -1,5 +1,5 @@
 import { type Page } from "@playwright/test";
-import { approvalSheet, humanPane } from "../fixtures";
+import { approvalSheet, expectBookingDone, humanPane } from "../fixtures";
 import { approvalsRow, expect, startTile, tripIdFromUrl, expectBookedAsApprover } from "./auth-fixtures";
 import { submitClaim } from "./receipt-helpers";
 
@@ -15,7 +15,7 @@ export async function guidedClaimForReview(employee: Page, manager: Page): Promi
   await approvalSheet(manager).getByRole("button", { name: "Approve", exact: true }).click();
   await expectBookedAsApprover(manager);
   await employee.reload();
-  await humanPane(employee).getByRole("button", { name: "Mark as complete" }).click();
+  await expectBookingDone(employee);
   await humanPane(employee).getByRole("button", { name: "Reconcile expenses" }).click();
   await expect(employee).not.toHaveURL(new RegExp(`#trip/${bookingId}$`));
   const claimId = tripIdFromUrl(employee);
