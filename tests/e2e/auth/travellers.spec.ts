@@ -51,7 +51,7 @@ test("seats counted but not named block submission until they are named in Edit 
   await answer(owner, "Johannesburg");
   const main = owner.getByRole("main");
   await expect(main).toContainText("2 travellers are still to be named", { timeout: 30_000 });
-  await expect(main).toContainText("3 people · 2 to be named");
+  await expect(main).toContainText("3 · 2 to be named");
   await expect(submit(owner)).toBeDisabled();
 
   await main.getByRole("button", { name: "Edit brief" }).click();

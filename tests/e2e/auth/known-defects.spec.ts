@@ -386,7 +386,6 @@ test.describe("round 12 defects", () => {
     // page is reloaded (same after answering an ambiguous first name). Likely:
     // components/safiri/stage-views.tsx brief-travellers (~638) keeps the
     // travellers enriched by the last GET; action responses carry only ids.
-    test.fail();
     const owner = await signInAs("employee");
     await planTrip(owner, LAGOS_PROMPT, { submit: false });
     const main = owner.getByRole("main");
@@ -404,7 +403,6 @@ test.describe("round 12 defects", () => {
     // test e-mail links to /#admin-readiness, but the hash opens the AI Hub; the
     // administration menu has no readiness entry. Likely: components/safiri
     // (App.tsx route table and admin navigation) — being built by the UI session.
-    test.fail();
     const admin = await signInAs("admin");
     const api = await admin.request.get("/api/admin/pilot-readiness");
     expect(api.status()).toBe(200);

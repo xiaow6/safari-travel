@@ -141,6 +141,18 @@ export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }
     if (!cur || cur.id !== n.id) return next;
     return { ...n, travellers: n.travellers ?? (sameIds(n.travellerIds, cur.travellerIds) ? cur.travellers : undefined), ownerName: n.ownerName ?? cur.ownerName, approvalDue: n.approvalDue ?? (n.stage === cur.stage ? cur.approvalDue : undefined), approvalPreview: (n.stage ?? "plan") === "plan" ? (n.approvalPreview ?? cur.approvalPreview) : n.approvalPreview };
   });
+  // An action that changed who travels: read the trip again for the new names.
+  const travellerKey = trip ? `${trip.id}:${(trip.travellerIds ?? []).join()}` : "";
+  const namesMissing = Boolean(trip && (trip.travellerIds?.length ?? 0) > 0 && !trip.travellers);
+  useEffect(() => {
+    if (!namesMissing || !trip) return;
+    let live = true;
+    fetch(`/api/trips/${trip.id}`).then((r) => r.ok ? r.json() : null).then((body) => {
+      if (live && body?.trip?.travellers) setTrip((cur) => cur && cur.id === body.trip.id ? { ...cur, travellers: body.trip.travellers } : cur);
+    }).catch(() => {});
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [travellerKey, namesMissing]);
   // Set right after the signed-in person decides someone else's request (U10).
   const [decided, setDecided] = useState<DecisionMade | null>(null);
   const [stages, setStages] = useState<StageMap | null>(null);
