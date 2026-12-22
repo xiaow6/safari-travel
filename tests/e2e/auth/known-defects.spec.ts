@@ -219,25 +219,24 @@ test.describe("round 8 defects", () => {
   });
 
   test("a manager whose own request cannot be routed is told the real reason", async ({ signInAs, allowResourceError }) => {
-    // Low (misleading message). Repro (round 9: typed, the tiles are hidden
-    // from managers): an administrator sets Nigeria to "Extra approval"; Lerato
-    // (department head, and her manager Mandla is the CFO step) types a Lagos
-    // trip. The server refuses it (409 approval_routing_unresolved: "the
-    // department head … is its owner, and neither their manager nor the
-    // finance approver can decide instead"), but the Hub says "no approver is
-    // set up for it", sending her to an administrator about settings that are
-    // complete. Likely: components/safiri/demo-context.tsx (one sentence for
-    // every approval_routing_unresolved, ignoring the server's reason).
-    test.fail();
-    allowResourceError(/^\/api\/trips\/start$/, 409);
+    // Round 8 pin, fixed in round 11 (Y3). Repro: an administrator sets Nigeria
+    // to "Extra approval"; Lerato (department head; her manager Mandla is the
+    // CFO step) types a Lagos trip. Since round 10 the refusal comes when she
+    // submits it (409 approval_routing_unresolved on the advance call); the
+    // page now gives the server's reason instead of "no approver is set up".
+    allowResourceError(/^\/api\/trips\/TRIP-\d+\/advance$/, 409);
     await withDestinations(await signInAs("admin"), [{ code: "NG", level: "extra-approval", note: "Security review for Nigeria." }], async () => {
       const manager = await signInAs("manager");
-      await manager.getByRole("button", { name: "AI Hub", exact: true }).click();
-      await manager.getByRole("textbox", { name: "Describe your business trip" }).fill(LAGOS_PROMPT);
-      await manager.getByRole("button", { name: "Plan my trip" }).click();
-      const alert = manager.getByRole("alert").filter({ hasText: /\S/ }).first();
-      await expect(alert).toBeVisible();
-      await expect(alert).not.toContainText("no approver is set up", { timeout: 2_000 });
+      const id = await planTrip(manager, LAGOS_PROMPT, { submit: false });
+      const main = manager.getByRole("main");
+      const reason = main.getByLabel("Reason for going outside travel policy");
+      if (await reason.isVisible()) await reason.fill("Supplier audit that cannot be done remotely.");
+      await main.getByRole("button", { name: "Submit for approval", exact: true }).click();
+      const alert = manager.getByRole("alert").filter({ hasText: "You are the department head" }).first();
+      await expect(alert).toBeVisible({ timeout: 30_000 });
+      await expect(alert).toContainText("cannot decide your own request");
+      await expect(manager.getByText("no approver is set up")).toHaveCount(0);
+      expect((await getTrip(manager, id)).stage).toBe("plan");
     });
   });
 
@@ -252,21 +251,15 @@ test.describe("round 8 defects", () => {
     });
   });
 
-  test("the report's default period with sign-in is twelve months", async ({ signInAs }) => {
-    // Low (wrong period). Repro: finance opens Reports with sign-in required:
-    // the period is 2025-10 to 2026-12 — fifteen months — while "Last 12 months"
-    // is greyed out as if it were selected. The first month follows the business
-    // calendar, the last the real clock. Likely: components/safiri/reports.tsx
-    // (default period mixes the demo business month and new Date()).
-    test.fail();
+  test("the report's default period with sign-in is the financial year to date", async ({ signInAs }) => {
+    // Round 8 pin (fifteen months, mixing the demo month and the real clock),
+    // fixed in round 11 (Y5): the server's financial year to date on the
+    // business calendar, January to September 2026 under the demo calendar.
     const finance = await signInAs("finance");
     await finance.getByRole("button", { name: "Reports", exact: true }).click();
-    await expect(finance.getByLabel("First month")).toHaveValue(/^\d{4}-\d{2}$/);
-    await expect(finance.getByLabel("Last month")).toHaveValue(/^\d{4}-\d{2}$/);
-    const from = await finance.getByLabel("First month").inputValue();
-    const to = await finance.getByLabel("Last month").inputValue();
-    const months = (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5)) - Number(from.slice(5)) + 1;
-    expect(`${from}..${to}: ${months} months`).toBe(`${from}..${to}: 12 months`);
+    await expect(finance.getByLabel("First month")).toHaveValue("2026-01");
+    await expect(finance.getByLabel("Last month")).toHaveValue("2026-09");
+    await expect(finance.getByRole("button", { name: "Financial year to date" })).toBeVisible();
   });
 });
 
@@ -379,5 +372,45 @@ test.describe("round 10 defects", () => {
       const now = await (await admin.request.get("/api/admin/organisation")).json() as { organization: { updatedAt: string | null } };
       await admin.request.patch("/api/admin/organisation", { data: { updatedAt: now.organization.updatedAt, shortName: current.organization.shortName } });
     }
+  });
+});
+
+/*
+ * Defects found in round 12.
+ */
+test.describe("round 12 defects", () => {
+  test("a traveller added by an answer is listed by name at once", async ({ signInAs }) => {
+    // Low (stale list). Repro: Sipho plans a Lagos trip, selects Edit brief and
+    // answers "Add Nomvula Ramaphosa": the brief reads "Travellers · 2" and the
+    // cart is priced for two, but the list still names only Sipho until the
+    // page is reloaded (same after answering an ambiguous first name). Likely:
+    // components/safiri/stage-views.tsx brief-travellers (~638) keeps the
+    // travellers enriched by the last GET; action responses carry only ids.
+    test.fail();
+    const owner = await signInAs("employee");
+    await planTrip(owner, LAGOS_PROMPT, { submit: false });
+    const main = owner.getByRole("main");
+    await expect(main.getByRole("region", { name: "Your cart" })).toBeVisible({ timeout: 30_000 });
+    await main.getByRole("button", { name: "Edit brief" }).click();
+    await owner.getByRole("textbox", { name: "Your answer…" }).fill("Add Nomvula Ramaphosa");
+    await owner.getByRole("button", { name: "Send", exact: true }).click();
+    const list = owner.getByTestId("brief-travellers");
+    await expect(list).toContainText("Travellers · 2", { timeout: 30_000 });
+    await expect(list).toContainText("Nomvula Ramaphosa", { timeout: 3_000 });
+  });
+
+  test("the pilot readiness page opens at #admin-readiness", async ({ signInAs }) => {
+    // Missing page (round 12, O4). GET /api/admin/pilot-readiness answers and the
+    // test e-mail links to /#admin-readiness, but the hash opens the AI Hub; the
+    // administration menu has no readiness entry. Likely: components/safiri
+    // (App.tsx route table and admin navigation) — being built by the UI session.
+    test.fail();
+    const admin = await signInAs("admin");
+    const api = await admin.request.get("/api/admin/pilot-readiness");
+    expect(api.status()).toBe(200);
+    const checks = (await api.json()).checks as Array<{ title: string }>;
+    await admin.goto("/#admin-readiness");
+    await expect(admin.getByRole("heading", { level: 1, name: /readiness/i })).toBeVisible({ timeout: 5_000 });
+    for (const check of checks) await expect(admin.getByRole("main")).toContainText(check.title);
   });
 });
