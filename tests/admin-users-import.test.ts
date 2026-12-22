@@ -240,7 +240,7 @@ describe("export and setup links", () => {
     assert.match(response.headers.get("content-type")!, /^text\/csv/);
     assert.match(response.headers.get("content-disposition")!, /^attachment; filename="users-/);
     const text = await response.text();
-    assert.equal(text.split("\r\n")[0], HEADER);
+    assert.equal(text.split("\r\n")[0], `${HEADER},base city`, "base city is the last, optional column");
     assert.match(text, /\r\nsipho\.vanrooyen@sb\.co\.za,'=cmd,/);
     assert.doesNotMatch(text, /USR-other|taken@other/, "only this organisation");
     const roundTrip = await upload(text);

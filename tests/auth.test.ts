@@ -470,6 +470,12 @@ describe("SAFIRI_AUTH_MODE=required", () => {
     const expense = await startScenario("06");
     process.env.SAFIRI_AUTH_MODE = "required";
     const finance = await login("USR-finance");
+    // D4: a claim's receipts reach finance once the owner submits it.
+    const draft = await read(await expensesRoute.GET(request(undefined, { cookie: finance.cookie })));
+    assert.equal((draft.body.receipts as unknown[]).length, 0, "a draft claim's receipts are not finance's");
+    delete process.env.SAFIRI_AUTH_MODE;
+    assert.equal((await advance(expense.id, { opKey: "review-flags", actorId: expense.ownerId, expectedStage: "match" })).status, 200);
+    process.env.SAFIRI_AUTH_MODE = "required";
     const list = await read(await tripsRoute.GET(request(undefined, { cookie: finance.cookie })));
     assert.deepEqual((list.body.trips as Trip[]).map((trip) => trip.id), [expense.id]);
     assert.equal((await read(await tripRoute.GET(request(undefined, { cookie: finance.cookie }), params(booking.id)))).status, 404);

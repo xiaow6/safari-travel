@@ -1,7 +1,7 @@
 /**
  * GET /api/admin/users/export?status=all|active   (default all)
  *   The organisation's people as CSV in the import format (email, first name,
- *   last name, role, department, cost centre, manager email). Cells that look
+ *   last name, role, department, cost centre, manager email, base city). Cells that look
  *   like spreadsheet formulas are prefixed with an apostrophe.
  * Administrators only, SAFIRI_AUTH_MODE=required only. Audited.
  */

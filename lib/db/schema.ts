@@ -23,8 +23,17 @@ export type Role =
 
 export interface Organization {
   id: string;
+  /** Display name, as people of the organisation see it (lib/org/identity.ts). */
   name: string;
+  /** Home country. */
   country: "ZA" | "NG" | "KE" | "EG" | "MA";
+  /** Short name for tight places (header, e-mail subjects). Missing means the name is used. */
+  shortName?: string;
+  /** IATA city code a person's trips start from when they have no base city of their own. Missing means none. */
+  defaultBaseCity?: string;
+  /** Last save of name, short name, home country or default base city (lost-update guard). Missing on older records. */
+  identityUpdatedAt?: string;
+  identityUpdatedBy?: string;
   bbeeRating?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   /** Who decides booking approvals. Missing on records created before it existed. */
   approvalPolicy?: OrgApprovalPolicy;
@@ -42,6 +51,38 @@ export interface Organization {
   restrictedDestinations?: RestrictedDestinationPolicy;
   /** Whether traveller profiles must be complete before booking (lib/pipeline/readiness.ts). Missing means off. */
   profileRequirement?: ProfileRequirementPolicy;
+  /** Reference exchange rates kept by an administrator (lib/expenses/fx-rates.ts). Missing means none. */
+  referenceRates?: ReferenceRateTable;
+}
+
+/** Rand per one unit of a foreign currency on a date, as an administrator entered it. */
+export interface ReferenceRate {
+  currency: string;
+  /** YYYY-MM-DD the rate applies to. */
+  date: string;
+  zarPerUnit: number;
+  note?: string;
+  enteredBy: string;
+  enteredAt: string;
+}
+
+export interface ReferenceRateTable {
+  rates: ReferenceRate[];
+  updatedAt: string;
+  updatedBy: string;
+}
+
+/** How a foreign-currency receipt's rand amount was arrived at. */
+export interface ReceiptFx {
+  /** "table": computed from the reference rate; "typed": the person typed the rand amount. */
+  source: "table" | "typed";
+  /** Rand per unit used: the table's, or the typed amount divided by the original amount. */
+  rate: number;
+  /** Date of the table rate used; for a typed amount, the receipt date. */
+  rateDate: string;
+  /** The table's rate for that date, when it had one (beside a typed amount, for comparison). */
+  tableRate: number | null;
+  tableRateDate: string | null;
 }
 
 export interface ProfileRequirementPolicy {
@@ -183,6 +224,8 @@ export interface User {
   passportEnc?: string; // encrypted blob (mock)
   onBehalfGrants?: OnBehalfGrant[];
   department: string;
+  /** IATA city code the person usually travels from (e.g. "JNB"); set by an administrator. Missing means the organisation's default base city. */
+  baseCity?: string;
   salaryBand?: string;
   /** Set by an administrator: no sign-in, no new approvals; history is kept. */
   deactivatedAt?: string;
@@ -250,6 +293,11 @@ export interface CostCentre {
   budgetZarFy: number;
   spentZarFy: number;
   fiscalYear: number;
+  /** Display name beside the code (lib/org/cost-centres.ts). Missing on older records. */
+  name?: string;
+  /** Last change through the admin routes (lost-update guard). Missing on older records. */
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface PolicyRule {
@@ -712,6 +760,8 @@ export interface Receipt {
   allowance?: AllowanceDetails;
   /** Amount on the document in its own currency; amountZar is what the claim pays. */
   amountOriginal?: number;
+  /** Foreign currency only: where amountZar came from (lib/expenses/fx-rates.ts). Missing on ZAR receipts and older records. */
+  fx?: ReceiptFx;
   /** Attached receipt document (lib/expenses/storage.ts). */
   file?: ReceiptFileMeta;
   createdBy?: string;

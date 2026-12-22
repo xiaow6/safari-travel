@@ -156,8 +156,13 @@ const admin = {
 };
 const allowance = async (body: Record<string, unknown>, userId = OWNER) =>
   read(await allowancesRoute.POST(request(body, { cookie: await as(userId) })));
-const advance = async (tripId: string, opKey: string) =>
-  read(await advanceRoute.POST(request({ opKey, expectedStage: tripOf(tripId).stage }, { cookie: await as(FINANCE) }), params(tripId)));
+const advance = async (tripId: string, opKey: string, userId = FINANCE) =>
+  read(await advanceRoute.POST(request({ opKey, expectedStage: tripOf(tripId).stage }, { cookie: await as(userId) }), params(tripId)));
+/** D4: the owner submits the claim; only then does it reach finance. */
+async function submit(tripId: string) {
+  const result = await advance(tripId, "review-flags", OWNER);
+  assert.equal(result.status, 200, result.text);
+}
 
 async function addMeal(tripId: string, date: string, amount = 150) {
   const form = new FormData();
@@ -301,8 +306,9 @@ describe("allowance lines", () => {
     const queue = await read(await expensesRoute.GET(request(undefined, { cookie: await as(FINANCE), url: `http://safiri.test/api/expenses?tripId=${claim.id}` })));
     assert.equal(queue.status, 200, queue.text);
 
+    // D4: the owner submits; finance takes it from there.
     for (const opKey of ["review-flags", "flag-business", "post-gl", "finish-expense"]) {
-      const result = await advance(claim.id, opKey);
+      const result = await advance(claim.id, opKey, opKey === "review-flags" ? OWNER : FINANCE);
       assert.equal(result.status, 200, `${opKey}: ${result.text}`);
     }
     const done = tripOf(claim.id);
@@ -324,6 +330,7 @@ describe("allowance lines", () => {
     const hit = meal.item.hits.find((candidate: any) => candidate.ruleId === "per-diem-meals");
     assert.ok(hit, JSON.stringify(meal.item.hits));
     assert.match(hit.message, /per diem/i);
+    await submit(claim.id);
     const decided = await read(await reviewRoute.POST(request({ receiptId: meal.receipt.id, action: "reject", note: "Covered by the per diem." }, { cookie: await as(FINANCE) })));
     assert.equal(decided.status, 200, decided.text);
     assert.equal(receiptOf(meal.receipt.id).review?.state, "rejected");
@@ -334,15 +341,18 @@ describe("allowance lines", () => {
     const claim = await startClaim();
     assert.equal((await allowance({ tripId: claim.id, kind: "per-diem" })).status, 201);
     assert.equal((await allowance({ tripId: claim.id, kind: "mileage", date: "2026-09-08", distanceKm: 120, route: "Umhlanga → King Shaka airport", vehicle: "Own car" })).status, 201);
-    const queue = await read(await expensesRoute.GET(request(undefined, { cookie: await as(FINANCE), url: `http://safiri.test/api/expenses?tripId=${claim.id}` })));
+    const financeQueue = async () => read(await expensesRoute.GET(request(undefined, { cookie: await as(FINANCE), url: `http://safiri.test/api/expenses?tripId=${claim.id}` })));
+    assert.deepEqual((await financeQueue()).body.queue.counts, { pending: 0, awaitingEmployee: 0, autoApproved: 0, handled: 0 }, "a draft is not in finance's queue");
+    // assertClaimHasReceipts counts allowance lines: the owner may submit (leave match).
+    await submit(claim.id);
+    const queue = await financeQueue();
     assert.deepEqual(queue.body.queue.counts, { pending: 0, awaitingEmployee: 0, autoApproved: 2, handled: 0 });
     for (const item of queue.body.queue.groups.autoApproved) {
       assert.ok(item.allowance, "queue items say what kind of allowance they are");
       assert.equal(item.vatZar, 0);
       assert.equal(item.hasFile, false);
     }
-    // assertClaimHasReceipts counts allowance lines: the claim may leave match.
-    for (const opKey of ["review-flags", "flag-business", "post-gl", "finish-expense"]) {
+    for (const opKey of ["flag-business", "post-gl", "finish-expense"]) {
       const result = await advance(claim.id, opKey);
       assert.equal(result.status, 200, `${opKey}: ${result.text}`);
     }
@@ -364,6 +374,10 @@ describe("allowance lines", () => {
     const claim = await startClaim();
     const manager = await allowance({ tripId: claim.id, kind: "per-diem" }, MANAGER);
     assert.ok([403, 404].includes(manager.status), manager.text);
+    const draft = await allowance({ tripId: claim.id, kind: "per-diem" }, FINANCE);
+    assert.ok([403, 404].includes(draft.status), `finance cannot add to a draft: ${draft.text}`);
+    assert.equal((await allowance({ tripId: claim.id, kind: "mileage", date: "2026-09-08", distanceKm: 20, route: "Home → office", vehicle: "Own car" })).status, 201);
+    await submit(claim.id);
     assert.equal((await allowance({ tripId: claim.id, kind: "per-diem" }, FINANCE)).status, 201);
     assert.equal((await allowance({ tripId: claim.id, kind: "taxi" })).status, 400);
     assert.equal((await allowance({ tripId: "TRIP-nope", kind: "per-diem" })).status, 404);

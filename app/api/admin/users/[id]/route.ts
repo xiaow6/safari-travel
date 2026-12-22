@@ -1,7 +1,10 @@
 /**
  * GET   /api/admin/users/{id}
  * PATCH /api/admin/users/{id}  { role?, managerId? (id | null), department?,
- *       costCentreId?, tier?, firstName?, lastName? }
+ *       costCentreId?, tier?, firstName?, lastName?, baseCity? (IATA city code
+ *       or a known city name; null clears) }
+ * Users carry baseCity, baseCityName, effectiveBaseCity and
+ * effectiveBaseCitySource ("person" | "organisation" | null).
  * Same organisation only (other tenants' people answer 404). A change that
  * leaves the organisation without an active administrator is refused (409).
  */
@@ -9,9 +12,10 @@ import { ensureBooted } from "@/lib/server/bootstrap";
 import { db } from "@/lib/db/store";
 import type { User } from "@/lib/db/schema";
 import {
-  adminUserView, auditAdmin, badRequest, checkCostCentre, checkManager, checkRole, checkText, checkTier,
+  auditAdmin, badRequest, checkCostCentre, checkManager, checkRole, checkText, checkTier,
   conflict, findOrgUser, json, readObject, requireAdmin, unknownKey, userNotFound, wouldRemoveLastAdmin,
 } from "@/lib/auth/admin";
+import { adminUserRow as adminUserView, checkBaseCity } from "@/lib/org/identity";
 
 export const runtime = "nodejs";
 
@@ -26,7 +30,7 @@ export async function GET(req: Request, ctx: Params) {
   return user ? json({ user: adminUserView(user) }) : userNotFound();
 }
 
-const PATCH_KEYS = ["role", "managerId", "department", "costCentreId", "tier", "firstName", "lastName"] as const;
+const PATCH_KEYS = ["role", "managerId", "department", "costCentreId", "tier", "firstName", "lastName", "baseCity"] as const;
 
 export async function PATCH(req: Request, ctx: Params) {
   ensureBooted();
@@ -42,7 +46,7 @@ export async function PATCH(req: Request, ctx: Params) {
   return db.tx(() => {
     const user = findOrgUser(admin.orgId, id);
     if (!user) return userNotFound();
-    const next: Partial<Omit<User, "managerId">> & { managerId?: string | null } = {};
+    const next: Partial<Omit<User, "managerId" | "baseCity">> & { managerId?: string | null; baseCity?: string | null } = {};
     if (body.role !== undefined) {
       const role = checkRole(body.role);
       if ("error" in role) return badRequest(role.error, "role");
@@ -69,6 +73,11 @@ export async function PATCH(req: Request, ctx: Params) {
       if ("error" in manager) return badRequest(manager.error, "managerId");
       next.managerId = manager.value;
     }
+    if (body.baseCity !== undefined) {
+      const city = checkBaseCity(body.baseCity);
+      if ("error" in city) return badRequest(city.error, "baseCity");
+      next.baseCity = city.value;
+    }
     if (next.role !== undefined && next.role !== "admin" && wouldRemoveLastAdmin(user)) {
       return conflict("This change would leave the organisation without an active administrator.", "last_admin");
     }
@@ -80,7 +89,7 @@ export async function PATCH(req: Request, ctx: Params) {
     }
     if (Object.keys(changes).length === 0) return json({ user: adminUserView(user), changed: [] });
     for (const [field, change] of Object.entries(changes)) {
-      if (field === "managerId" && change.to === null) delete user.managerId;
+      if ((field === "managerId" || field === "baseCity") && change.to === null) delete user[field];
       else Object.assign(user, { [field]: change.to });
     }
     auditAdmin(admin, "admin:user:update", "user", user.id, { changes });

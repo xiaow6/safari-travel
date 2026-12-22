@@ -207,8 +207,9 @@ describe("a claim filled by manual entry runs to the posted journal", () => {
     for (const added of [taxi, hotel]) assert.equal(added.item.state, "auto-approved", JSON.stringify(added.item.hits));
     assert.equal(tripOf(claim.id).totalZar, 2530);
 
+    // D4: the owner submits; finance takes it from there.
     for (const opKey of ["review-flags", "flag-business", "post-gl", "finish-expense"]) {
-      const result = await advance(claim.id, opKey);
+      const result = await advance(claim.id, opKey, opKey === "review-flags" ? OWNER : FINANCE);
       assert.equal(result.status, 200, `${opKey}: ${result.text}`);
     }
     const done = tripOf(claim.id);
@@ -229,7 +230,7 @@ describe("a claim filled by manual entry runs to the posted journal", () => {
     const minibar = await add(claim.id, { vendor: "Hotel minibar", category: "meals", amount: 180, vatZar: 23.48 });
     assert.equal(minibar.item.state, "pending");
     assert.equal(minibar.item.suggestedAction, "reject");
-    assert.equal((await advance(claim.id, "review-flags")).status, 200);
+    assert.equal((await advance(claim.id, "review-flags", OWNER)).status, 200);
     const blocked = await advance(claim.id, "flag-business");
     assert.equal(blocked.status, 409);
     assert.match(blocked.body.error, /1 receipt still need a decision/);
@@ -250,7 +251,7 @@ describe("a claim with no receipts", () => {
     assert.equal((await remove(added.receipt.id)).status, 200);
     assert.deepEqual(receiptsOf(claim.id), []);
     assert.equal(tripOf(claim.id).totalZar, 0);
-    const blocked = await advance(claim.id, "review-flags");
+    const blocked = await advance(claim.id, "review-flags", OWNER);
     assert.equal(blocked.status, 409, blocked.text);
     assert.match(blocked.body.error, /this claim has no receipts/);
     assert.equal(tripOf(claim.id).stage, "match");
@@ -258,7 +259,7 @@ describe("a claim with no receipts", () => {
 
   it("an empty claim cannot leave match", async () => {
     const claim = await startClaim();
-    const blocked = await advance(claim.id, "review-flags");
+    const blocked = await advance(claim.id, "review-flags", OWNER);
     assert.equal(blocked.status, 409, blocked.text);
     assert.match(blocked.body.error, /this claim has no receipts/);
     assert.equal(tripOf(claim.id).stage, "match");
@@ -288,8 +289,13 @@ describe("queue upkeep", () => {
     const claim = await startClaim();
     const first = await add(claim.id, { vendor: "Uber · hotel → office", amount: 92, vatZar: 12 });
     const second = await add(claim.id, { vendor: "Uber · hotel → office", amount: 92, vatZar: 12 });
-    await read(await reviewRoute.POST(request({ receiptId: second.receipt.id, action: "request-info", message: "Two identical rides?" }, { cookie: await as(FINANCE) })));
-    await remove(first.receipt.id);
+    assert.equal((await advance(claim.id, "review-flags", OWNER)).status, 200, "D4: submitted before finance asks");
+    const asked = await read(await reviewRoute.POST(request({ receiptId: second.receipt.id, action: "request-info", message: "Two identical rides?" }, { cookie: await as(FINANCE) })));
+    assert.equal(asked.status, 200, asked.text);
+    assert.equal((await remove(first.receipt.id)).status, 409, "a submitted claim's receipts cannot be removed");
+    // A record from before submission existed (claim back in match): the recheck still leaves the question open.
+    tripOf(claim.id).stage = "match";
+    assert.equal((await remove(first.receipt.id)).status, 200);
     const after = store.db.state.receipts.find((receipt) => receipt.id === second.receipt.id)!;
     assert.equal(after.review?.state, "awaiting-employee");
     assert.deepEqual(after.review?.hits, []);
@@ -302,6 +308,8 @@ describe("queue upkeep", () => {
     const ownerUser = store.db.state.users.find((user) => user.id === OWNER)!;
     const ownerName = `${ownerUser.firstName} ${ownerUser.lastName}`;
     assert.equal(minibar.item.ownerName, ownerName);
+    assert.equal(minibar.item.claimSubmitted, false);
+    assert.equal((await advance(claim.id, "review-flags", OWNER)).status, 200);
     await read(await reviewRoute.POST(request({ receiptId: id, action: "request-info", message: "What was this?" }, { cookie: await as(FINANCE) })));
     await read(await respondRoute.POST(request({ receiptId: id, message: "Water for the meeting." }, { cookie: await as(OWNER) })));
     const decided = await read(await reviewRoute.POST(request({ receiptId: id, action: "approve" }, { cookie: await as(FINANCE) })));
@@ -329,7 +337,7 @@ describe("what the owner's manager sees of a claim", () => {
   it("the trip and export routes do not show a claim's receipts to the owner's manager", async () => {
     const claim = await startClaim();
     await add(claim.id, { vendor: "Hotel minibar", category: "meals", amount: 180, vatZar: 23.48 });
-    await advance(claim.id, "review-flags");
+    await advance(claim.id, "review-flags", OWNER);
     const trip = await read(await tripRoute.GET(request(undefined, { cookie: await as(MANAGER) }), params(claim.id)));
     assert.ok(trip.status === 404 || !/minibar/i.test(trip.text), "the claim's receipts are not visible through the trip");
     const exported = await read(await exportRoute.GET(request(undefined, { cookie: await as(MANAGER) }), params(claim.id)));

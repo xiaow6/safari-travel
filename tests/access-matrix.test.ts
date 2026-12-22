@@ -45,7 +45,7 @@ const routes: Record<string, Record<string, (req: Request, ctx?: unknown) => Pro
 const originalFetch = globalThis.fetch;
 let networkCalls = 0;
 let snapshot: DBState;
-const ids = {} as Record<Actor, string> & { trip: string; claim: string; receipt: string; awaitingReceipt: string; paidBooking: string; collectToken: string; notification: string; orgA: string; orgB: string };
+const ids = {} as Record<Actor, string> & { trip: string; claim: string; receipt: string; draft: string; draftReceipt: string; awaitingReceipt: string; paidBooking: string; collectToken: string; notification: string; orgA: string; orgB: string };
 const cookies = {} as Record<Actor, string | undefined>;
 const bodies: string[] = [];
 
@@ -110,6 +110,12 @@ const ROUTE_FILES = {
   usersImport: "../app/api/admin/users/import/route",
   usersExport: "../app/api/admin/users/export/route",
   setupLinks: "../app/api/admin/users/setup-links/route",
+  adminOrganisation: "../app/api/admin/organisation/route",
+  fxRates: "../app/api/admin/fx-rates/route",
+  fxRate: "../app/api/expenses/fx-rate/route",
+  costCentres: "../app/api/admin/cost-centres/route",
+  costCentre: "../app/api/admin/cost-centres/[id]/route",
+  adminAudit: "../app/api/admin/audit/route",
 } as const;
 
 /** A test-only data key (random per run); protected profile fields need one with real sign-in. */
@@ -162,6 +168,14 @@ before(async () => {
   assert.equal(group.stage, "approve", "the group trip waits at its approval gate");
   const claim = await startDemo("06");
   ids.claim = claim.id;
+  // D4: the claim reaches finance once the owner submits it (leaves match).
+  const submitted = await routes.advance.POST(post(`/api/trips/${claim.id}/advance`, { opKey: "review-flags", actorId: "USR-sipho", expectedStage: "match" }), params(claim.id));
+  assert.equal(submitted.status, 200, await submitted.clone().text());
+  // A second claim of the owner, still a draft: finance and admin must not see it.
+  const draft = await startDemo("06");
+  ids.draft = draft.id;
+  assert.equal(draft.stage, "match", "the second claim is still a draft");
+  ids.draftReceipt = store.db.state.receipts.find((item) => item.tripId === draft.id && item.status === "flag")!.id;
   // The receipt the rules flagged: it waits in finance's queue.
   const receipt = store.db.state.receipts.find((item) => item.tripId === claim.id && item.status === "flag");
   assert.ok(receipt, "the claim has a flagged receipt");
@@ -316,6 +330,8 @@ const ADMIN_A_RECORD = (status: Expect = 200) => row(403, { admin: status, bAdmi
 const OWNER_REQUESTS = row(404, { owner: 200, admin: 403 });
 const T = () => ids.trip;
 const C = () => ids.claim;
+/** The owner's cost centre (organisation A, in use). */
+const CC = () => snapshot.users.find((user) => user.id === ids.owner)!.costCentreId;
 
 const CASES: Case[] = [
   // Public or token-gated.
@@ -411,10 +427,25 @@ const CASES: Case[] = [
     expect: RECEIPT_READ(201),
   },
   { name: "GET /api/expenses/receipts/{id}", call: (c) => routes.receipt.GET(get(`/api/expenses/receipts/${ids.receipt}`, c), params(ids.receipt)), expect: RECEIPT_READ() },
-  { name: "PATCH /api/expenses/receipts/{id}", call: (c) => routes.receipt.PATCH(post(`/api/expenses/receipts/${ids.receipt}`, { description: "Team lunch" }, c, "PATCH"), params(ids.receipt)), expect: RECEIPT_READ() },
-  { name: "DELETE /api/expenses/receipts/{id}", call: (c) => routes.receipt.DELETE(post(`/api/expenses/receipts/${ids.receipt}`, {}, c, "DELETE"), params(ids.receipt)), expect: RECEIPT_READ() },
+  // The claim is submitted: its receipts can no longer be changed (409) by anyone who may see them.
+  { name: "PATCH /api/expenses/receipts/{id}", call: (c) => routes.receipt.PATCH(post(`/api/expenses/receipts/${ids.receipt}`, { description: "Team lunch" }, c, "PATCH"), params(ids.receipt)), expect: RECEIPT_READ(409) },
+  { name: "DELETE /api/expenses/receipts/{id}", call: (c) => routes.receipt.DELETE(post(`/api/expenses/receipts/${ids.receipt}`, {}, c, "DELETE"), params(ids.receipt)), expect: RECEIPT_READ(409) },
   // The fixture receipt has no document: those who may see the receipt are told so, everyone else that there is no receipt.
   { name: "GET /api/expenses/receipts/{id}/file", call: (c) => routes.receiptFile.GET(get(`/api/expenses/receipts/${ids.receipt}/file`, c), params(ids.receipt)), expect: RECEIPT_READ(404) },
+
+  // D4: a draft claim (not submitted) is the owner's alone; finance and admin see no receipt of it.
+  { name: "draft: GET /api/expenses/receipts/{id}", call: (c) => routes.receipt.GET(get(`/api/expenses/receipts/${ids.draftReceipt}`, c), params(ids.draftReceipt)), expect: row(404, { owner: 200 }) },
+  { name: "draft: PATCH /api/expenses/receipts/{id}", call: (c) => routes.receipt.PATCH(post(`/api/expenses/receipts/${ids.draftReceipt}`, { description: "Team lunch" }, c, "PATCH"), params(ids.draftReceipt)), expect: row(404, { owner: 200 }) },
+  { name: "draft: POST /api/expenses/review", call: (c) => routes.review.POST(post("/api/expenses/review", { receiptId: ids.draftReceipt, action: "approve" }, c)), expect: row(404, { owner: 403 }) },
+  { name: "draft: POST /api/expenses/resolve", call: (c) => routes.resolve.POST(post("/api/expenses/resolve", { receiptId: ids.draftReceipt, decision: "personal" }, c)), expect: row(404, { owner: 403 }) },
+  {
+    name: "draft: POST /api/expenses/receipts",
+    call: (c) => routes.receipts.POST(post("/api/expenses/receipts", {
+      tripId: ids.draft, vendor: "Bootlegger Coffee", date: snapshot.receipts.find((receipt) => receipt.id === ids.draftReceipt)!.date,
+      amount: 86, currency: "ZAR", category: "meals", vatZar: 11.22,
+    }, c)),
+    expect: row(404, { owner: 201, finance: 403, admin: 403 }),
+  },
 
   // Reports: finance and administrators, each on their own organisation.
   { name: "GET /api/reports/summary", call: (c) => routes.reports.GET(get("/api/reports/summary", c)), expect: row(403, { admin: 200, finance: 200, bAdmin: 200, bFinance: 200 }) },
@@ -472,6 +503,20 @@ const CASES: Case[] = [
   { name: "POST /api/admin/users/import (dry run)", call: (c) => routes.usersImport.POST(new Request("http://safiri.test/api/admin/users/import", { method: "POST", headers: { "content-type": "text/csv", ...(c ? { cookie: c } : {}) }, body: "email,first name,last name,role,department,cost centre,manager email\n" })), expect: ADMIN_OWN_ORG() },
   { name: "GET /api/admin/users/export", call: (c) => routes.usersExport.GET(get("/api/admin/users/export", c)), expect: ADMIN_OWN_ORG() },
   { name: "POST /api/admin/users/setup-links", call: (c) => routes.setupLinks.POST(post("/api/admin/users/setup-links", { userIds: [ids.owner] }, c)), expect: ADMIN_OWN_ORG(201, 200) },
+
+  // Round 9: organisation identity, reference rates, cost centres, audit trail.
+  { name: "GET /api/admin/organisation", call: (c) => routes.adminOrganisation.GET(get("/api/admin/organisation", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PATCH /api/admin/organisation", call: (c) => routes.adminOrganisation.PATCH(post("/api/admin/organisation", { updatedAt: null, shortName: "Matrix" }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
+  { name: "GET /api/admin/fx-rates", call: (c) => routes.fxRates.GET(get("/api/admin/fx-rates", c)), expect: ADMIN_OWN_ORG() },
+  { name: "PATCH /api/admin/fx-rates", call: (c) => routes.fxRates.PATCH(post("/api/admin/fx-rates", { updatedAt: null, set: [{ currency: "USD", date: "2026-09-07", zarPerUnit: 18.05 }] }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
+  { name: "GET /api/expenses/fx-rate", call: (c) => routes.fxRate.GET(get("/api/expenses/fx-rate?currency=USD&date=2026-09-08", c)), expect: SIGNED_IN },
+  { name: "GET /api/admin/cost-centres", call: (c) => routes.costCentres.GET(get("/api/admin/cost-centres", c)), expect: ADMIN_OWN_ORG() },
+  { name: "POST /api/admin/cost-centres", call: (c) => routes.costCentres.POST(post("/api/admin/cost-centres", { code: "MATRIX-1", budgetZarFy: 1000 }, c)), expect: ADMIN_OWN_ORG(201) },
+  { name: "GET /api/admin/cost-centres/{id}", call: (c) => routes.costCentre.GET(get(`/api/admin/cost-centres/${CC()}`, c), params(CC())), expect: ADMIN_A_RECORD() },
+  { name: "PATCH /api/admin/cost-centres/{id}", call: (c) => routes.costCentre.PATCH(post(`/api/admin/cost-centres/${CC()}`, { budgetZarFy: 5000 }, c, "PATCH"), params(CC())), expect: ADMIN_A_RECORD() },
+  // Still used by people and trips: refused, never removed.
+  { name: "DELETE /api/admin/cost-centres/{id}", call: (c) => routes.costCentre.DELETE(post(`/api/admin/cost-centres/${CC()}`, {}, c, "DELETE"), params(CC())), expect: ADMIN_A_RECORD(409) },
+  { name: "GET /api/admin/audit", call: (c) => routes.adminAudit.GET(get("/api/admin/audit", c)), expect: row(403, { admin: 200, finance: 200, bAdmin: 200, bFinance: 200 }) },
   { name: "GET /api/admin/expense-rules", call: (c) => routes.expenseRules.GET(get("/api/admin/expense-rules", c)), expect: ADMIN_OWN_ORG() },
   { name: "PATCH /api/admin/expense-rules", call: (c) => routes.expenseRules.PATCH(post("/api/admin/expense-rules", { rules: { "missing-receipt": { enabled: false } } }, c, "PATCH")), expect: ADMIN_OWN_ORG() },
   { name: "GET /api/admin/notifications", call: (c) => routes.notifications.GET(get("/api/admin/notifications", c)), expect: ADMIN_OWN_ORG() },

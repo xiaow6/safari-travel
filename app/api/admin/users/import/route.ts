@@ -3,7 +3,8 @@
  *   Body: the CSV itself (Content-Type text/csv), or multipart/form-data with
  *   the CSV in "file". At most 512 KiB and 2,000 rows.
  *   Columns: email, first name, last name, role, department, cost centre
- *   (id or code), manager email.
+ *   (id or code), manager email, and optionally base city (IATA city code
+ *   or a known city name; without the column base cities stay as they are).
  *   → 200 { mode, applied, summary: { rows, create, update, unchanged, error },
  *           rows: [{ line, email, action: create|update|unchanged|error, userId,
  *                    changes?, notes?, errors?: [{ field, reason }] }] }

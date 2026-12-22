@@ -20,8 +20,10 @@
  *     justifications, approval routes, simulated booking and payment come
  *     from the runner;
  *   - expense claims: POST /api/trips/start (pipeline expense) and
- *     /api/expenses/receipts, /review, /respond, signed in as the owner and
- *     as finance.
+ *     /api/expenses/receipts, submitted by the owner with
+ *     /api/trips/{id}/advance (review-flags), then /review, /respond, signed
+ *     in as the owner and as finance. The last claim stays an unsubmitted
+ *     draft, which finance does not see.
  * Two exceptions write records directly, because no route exists for them:
  * the extra cost centres (createOrg makes one) and the organisation's
  * `sampleData` marker. Both are written in a transaction with an audit entry.
@@ -623,6 +625,7 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
     let receiptCount = 0;
     let allowanceLines = 0;
     let claimIndex = 0;
+    let submittedClaims = 0;
     for (const { trip, kind } of forExpenses) {
       const claimDay = addDays(trip.endDate.slice(0, 10), 2);
       at(claimDay, "08:30");
@@ -671,7 +674,15 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
           }), "mileage").receipt.id);
           allowanceLines += 1;
         }
+        // D4: the last claim stays a draft the employee is still filling in; finance never sees it.
+        if (claimIndex === forExpenses.length - 1) return;
+        expectOk(await call(routes.advance.POST, {
+          cookie, id: claim.id, path: `/api/trips/${claim.id}/advance`,
+          body: { opKey: "review-flags", expectedStage: "match" },
+        }), "submit claim");
+        submittedClaims += 1;
       });
+      if (claimIndex === forExpenses.length - 1) { claimIndex += 1; continue; }
       // Finance works the queue: some items decided, some sent back, some left pending.
       at(addDays(claimDay, 1), "11:00");
       const flagged = receiptIds.filter((id) => db.state.receipts.find((rc) => rc.id === id)?.review?.state === "pending");
@@ -687,7 +698,7 @@ export async function seedSample(options: SeedSampleOptions): Promise<SeedSample
       });
       claimIndex += 1;
     }
-    log(`${forExpenses.length} expense claims with ${receiptCount} manual receipts and ${allowanceLines} allowance lines.`);
+    log(`${forExpenses.length} expense claims (${submittedClaims} submitted, ${forExpenses.length - submittedClaims} still a draft) with ${receiptCount} manual receipts and ${allowanceLines} allowance lines.`);
 
     /* Changes and cancellations, requested by the owner and decided by the approvers */
     const changes = await seedChanges(routes, options.endMonth, new Set(forExpenses.map((f) => f.trip.id)));

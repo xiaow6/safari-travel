@@ -6,8 +6,9 @@
 import { ensureBooted } from "@/lib/server/bootstrap";
 import { db } from "@/lib/db/store";
 import {
-  adminUserView, auditAdmin, badRequest, conflict, findOrgUser, json, readObject, requireAdmin, unknownKey, userNotFound,
+  auditAdmin, badRequest, conflict, findOrgUser, json, readObject, requireAdmin, unknownKey, userNotFound,
 } from "@/lib/auth/admin";
+import { adminUserRow as adminUserView } from "@/lib/org/identity";
 
 export const runtime = "nodejs";
 
