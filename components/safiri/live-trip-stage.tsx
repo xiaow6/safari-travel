@@ -170,7 +170,8 @@ export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }
           setError(sessionRequired ? "This trip doesn't exist, or it isn't shared with you." : "Trip not found.");
           return;
         }
-        setTrip(tj.trip);
+        // W4: the draft's route preview (who would decide) travels with the trip for the review page.
+        setTrip(tj.approvalPreview ? { ...tj.trip, approvalPreview: tj.approvalPreview } : tj.trip);
         if (sj?.stages) setStages(sj.stages);
       })
       .catch((e) => { if (!dead) setError(errorText(e)); });
@@ -187,7 +188,7 @@ export const LiveTripStage = ({ tripId, onBack, backLabel = "Back", onOpenTrip }
     const r = await fetch(`/api/trips/${tripId}`);
     if (!r.ok) return null;
     const body = await r.json().catch(() => null);
-    return body?.trip ?? null;
+    return body?.trip ? (body.approvalPreview ? { ...body.trip, approvalPreview: body.approvalPreview } : body.trip) : null;
   }, [tripId]);
   useLiveRefresh(() => {
     if (pendingRef.current || !tripRef.current) return;

@@ -369,8 +369,7 @@ test.describe("round 10 defects", () => {
     // short name ("used where space is short, such as the sidebar"): the
     // sidebar still shows the full name and no page shows the short one; the
     // client reads shortName (auth-context orgIdentityOf) but never renders it.
-    // Likely: components/safiri/shell.tsx:103.
-    test.fail();
+    // Likely: components/safiri/shell.tsx:103. Fixed in UI round 11: the sidebar shows the short name.
     const admin = await signInAs("admin");
     const current = await (await admin.request.get("/api/admin/organisation")).json() as { organization: { shortName: string | null; updatedAt: string | null } };
     expect((await admin.request.patch("/api/admin/organisation", { data: { updatedAt: current.organization.updatedAt, shortName: "SB pin" } })).status()).toBe(200);

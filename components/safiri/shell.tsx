@@ -1,5 +1,7 @@
 "use client";
 
+import { FeedbackButton, maySeeTravelling } from "./ops-pages";
+import { mayUseTravelDesk } from "./travel-desk";
 import { useEffect, useState, type ReactNode } from "react";
 import { Avatar, Icon, Logo, ThemeToggle, useTheme } from "./atoms";
 import { useDemoConfig } from "./demo-context";
@@ -41,6 +43,8 @@ export const Shell = ({
       items: [
         { id: "trips", icon: "plane", label: "My Trips" },
         { id: "approvals", icon: "shield", label: "Approvals" },
+        ...(sessionRequired && mayUseTravelDesk(user) ? [{ id: "travel-desk", icon: "luggage", label: "Travel desk" }] : []),
+        ...(sessionRequired && maySeeTravelling(user) ? [{ id: "travelling", icon: "globe", label: "Who is travelling" }] : []),
         { id: "expenses", icon: "receipt", label: "Expenses" },
         ...(!sessionRequired || user?.role === "finance" || user?.role === "admin" ? [{ id: "expense-review", icon: "flag", label: "Expense review" }] : []),
         // Administrators find Reports under Administration; finance and the demo here.
@@ -65,6 +69,7 @@ export const Shell = ({
         { heading: "System" },
         { id: "admin-notifications", icon: "mail", label: "Notifications" },
         { id: "admin-audit", icon: "list", label: "Audit trail" },
+        { id: "admin-feedback", icon: "mail", label: "Feedback" },
       ],
     }] : []),
     ...(showReference && mayReference ? [{
@@ -100,7 +105,8 @@ export const Shell = ({
           <div className="shell-workspace" data-testid="workspace-org">
             <div className="shell-workspace-mark" aria-hidden="true">{org ? orgInitials(org.name) : "D"}</div>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div className="shell-workspace-name" title={org?.name ?? "Demo workspace"}>{org?.name ?? "Demo workspace"}</div>
+              {/* The short name is "used where space is short, such as the sidebar" (Organisation page); the full name stays in the tooltip. */}
+              <div className="shell-workspace-name" title={org?.name ?? "Demo workspace"}>{org ? (org.shortName || org.name) : "Demo workspace"}</div>
               <div className="shell-workspace-sub">{org ? (/sample/i.test(org.name) ? "Sample data" : "Workspace") : "Example data"}</div>
             </div>
           </div>
@@ -148,6 +154,7 @@ export const Shell = ({
           </div>
         )}
 
+        <FeedbackButton/>
         <div className="shell-user">
           <Avatar name={displayName} size={28} />
           <div className="shell-user-name" data-testid="signed-in-user">

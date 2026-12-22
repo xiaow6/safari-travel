@@ -67,9 +67,10 @@ export function FlightFacts({ source, layout = "line", testId }: { source: Fligh
       </dl>
     );
   }
+  // The separator stays with the item before it (no-break space), so a wrapped line never starts with "·".
   return (
     <span className="flight-facts" data-testid={testId}>
-      {items.map((i) => <span key={i.key} className={`flight-fact flight-fact--${i.key}`} title={i.label}>{i.text}</span>)}
+      {items.map((i, n) => <span key={i.key} className={`flight-fact flight-fact--${i.key}`} title={i.label}>{i.text}{n < items.length - 1 ? "\u00a0·" : ""}</span>)}
     </span>
   );
 }

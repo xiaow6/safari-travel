@@ -33,6 +33,8 @@ export type AdminUser = {
   effectiveBaseCity?: string | null;
   effectiveBaseCityName?: string | null;
   effectiveBaseCitySource?: "person" | "organisation" | null;
+  /** Round 10 (G1): may issue tickets as the travel desk. */
+  travelDesk?: boolean;
 };
 
 /** "Johannesburg", "Johannesburg (organisation default)" or null. */

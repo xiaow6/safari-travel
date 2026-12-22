@@ -127,6 +127,33 @@ const approvalDueAt = (trip: any): string | null => {
 };
 const WITHDRAW_OP = /^withdraw/;
 
+/** W4: "today 16:00", "tomorrow 09:00", else "Wed 23 Dec, 16:00" (South African time). */
+const SA_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Johannesburg", year: "numeric", month: "2-digit", day: "2-digit" });
+const SA_TIME = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Johannesburg", hour: "2-digit", minute: "2-digit", hour12: false });
+const SA_DATE = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Johannesburg", weekday: "short", day: "numeric", month: "short" });
+export function dueText(iso: string, now: number): string {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return iso;
+  const day = SA_DAY.format(at);
+  const time = SA_TIME.format(at);
+  if (day === SA_DAY.format(now)) return `today ${time}`;
+  if (day === SA_DAY.format(now + 86_400_000)) return `tomorrow ${time}`;
+  if (day === SA_DAY.format(now - 86_400_000)) return `yesterday ${time}`;
+  return `${SA_DATE.format(at)}, ${time}`;
+}
+
+/** W4: who decides next, in words, for the review page. */
+function whoDecides(trip: any): string | null {
+  const resolved = trip.approvalWorkflow?.steps?.length ? trip.approvalWorkflow : (trip.approvalPreview && !trip.approvalPreview.error ? trip.approvalPreview : null);
+  if (!resolved) return null;
+  const steps = (resolved.steps ?? []).filter((st: any) => st.key === "approve" || st.key === "finance-approve");
+  if (!steps.length) return resolved.kind === "self" ? "Within your self-service allowance: you confirm it yourself, then Safiri books (simulated)." : null;
+  const who = (st: any) => `${st.actorName}${st.roleLabel ? `, ${/^manager$/i.test(st.roleLabel) ? "your manager" : st.roleLabel}` : ""}`;
+  return steps.length === 1
+    ? `Goes to ${who(steps[0])}, for approval. Nothing is booked until they approve.`
+    : `Goes to ${who(steps[0])}, then to ${who(steps[1])}. Nothing is booked until both approve.`;
+}
+
 /** The owner takes back a request still waiting for a decision (operation "withdraw"). */
 function WithdrawControl({ approver, onAdvance, pending, asTraveller }: { approver: string; onAdvance: (opKey: string, note?: string) => void; pending?: boolean; asTraveller?: boolean }) {
   const [asking, setAsking] = useState(false);
@@ -211,7 +238,7 @@ const PlanCart = ({ trip, legPolicies, now, editable, swapping, onSwap }: {
           <li key={i} className={`plan-cart-item${swapping === i ? " is-swapping" : ""}`}>
             <Chip>{LEG_KIND[b.kind] ?? b.kind}</Chip>
             <div className="plan-cart-what">
-              <strong>{name}</strong>
+              <strong>{b.vendor || name}</strong>
               {detail && <span className="plan-cart-detail">{detail}</span>}
               {b.kind === "flight" && <FlightFacts source={m} testId="cart-fare-facts"/>}
             </div>
@@ -435,6 +462,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
           <Field label="Start" value={fmtDay(needsClarification ? trip.brief?.understood?.startDate : trip.startDate, { weekday: true }) || "—"}/>
           <Field label="End" value={fmtDay(needsClarification ? trip.brief?.understood?.endDate : trip.endDate, { weekday: true }) || "—"}/>
           <Field label="Cost centre" value={trip.costCentreId} mono/>
+          {!needsClarification && <Field label="Purpose" value={trip.brief?.purpose || "Not stated"}/>}
         </div>
 
         {trip.brief?.arriveByLocal && (
@@ -465,7 +493,7 @@ const TripBriefView = ({ trip, operations, onAdvance, pending, policyGate, canRe
           <div>
             {needsClarification
               ? "Once you've answered Safiri's question above, the brief and the cart estimate will fill in."
-              : "The prepared request follows its selected approval route. Review the next decision before any simulated booking is made."}
+              : whoDecides(trip) ?? "The prepared request follows its selected approval route. Review the next decision before any simulated booking is made."}
           </div>
         </div>}
       </div>
@@ -567,8 +595,6 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
   const [noteError, setNoteError] = useState<string | null>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const { isCurrentUser, sessionRequired, user: me } = useAuth();
-  const [withdrawing, setWithdrawing] = useState(false);
-  const [withdrawNote, setWithdrawNote] = useState("");
   const now = useBusinessNow();
   const self = trip.stage === "self-confirm";
   const finance = trip.stage === "finance-approve";
@@ -672,7 +698,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
             </dd>
           </div>
           <div><dt>Requested by</dt><dd data-testid="requested-by">{ownerWaiting ? `${ownerName(trip, me)} (you)` : ownerName(trip, me)}</dd></div>
-          {dueAt && <div><dt>Decision due</dt><dd data-testid="approval-due">{fmtDate(dueAt)}<span className="approval-facts-sub">{quoteClock(dueAt)}</span></dd></div>}
+          {dueAt && <div><dt>Decision due</dt><dd data-testid="approval-due" className={trip.approvalDue?.overdue ? "is-over" : undefined}>{dueText(dueAt, now)}{trip.approvalDue?.overdue && <span className="approval-facts-sub">Overdue</span>}</dd></div>}
         </dl>
 
         {(trip.bookings ?? []).length > 0 && (
@@ -755,27 +781,14 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
             <span>
               Only they can make this decision.{" "}
               {atSubmission?.at ? `Sent ${fmtDate(eventDay(atSubmission.at))}. ` : ""}
-              {dueAt ? `Decision due ${fmtDate(dueAt)}, ${quoteClock(dueAt)}. ` : ""}
+              {dueAt ? `Decision due ${dueText(dueAt, now)}${trip.approvalDue?.overdue ? " (overdue)" : ""}. ` : ""}
               {dual && !finance ? "After this decision it goes to finance; booking starts once both approve." : "Once approved, Safiri books and pays (simulated) and your itinerary appears on this page."}
               {" "}You are told here and by e-mail either way.
             </span>
             {withdrawOp ? (
               <div className="owner-waiting-actions" data-testid="owner-withdraw">
-                {!withdrawing ? (
-                  <>
-                    <span>Changed your plans? Withdraw the request: {reviewer.actorName.split(" ")[0]} no longer needs to decide, and nothing is booked. You can plan it again from the AI Hub.</span>
-                    <button type="button" className="btn btn--secondary" disabled={pending} onClick={() => setWithdrawing(true)} data-testid={`op-${withdrawOp.key}`}>{withdrawOp.label || "Withdraw request"}</button>
-                  </>
-                ) : (
-                  <>
-                    <label htmlFor="withdraw-note" className="approval-block-label">Reason (optional; {reviewer.actorName.split(" ")[0]} sees it)</label>
-                    <textarea id="withdraw-note" className="input" rows={2} maxLength={500} value={withdrawNote} onChange={(e) => setWithdrawNote(e.target.value)}/>
-                    <span className="owner-withdraw-buttons">
-                      <button type="button" className="btn btn--secondary" style={{ color: "var(--rose)" }} disabled={pending} onClick={() => onAdvance(withdrawOp.key, withdrawNote.trim() || undefined)}>Withdraw request</button>
-                      <button type="button" className="btn btn--ghost" disabled={pending} onClick={() => { setWithdrawing(false); setWithdrawNote(""); }}>Keep it</button>
-                    </span>
-                  </>
-                )}
+                <span>Changed your plans? Withdraw the request: {reviewer.actorName.split(" ")[0]} no longer needs to decide, and nothing is booked.</span>
+                <WithdrawControl approver={reviewer.actorName} onAdvance={(key, note) => onAdvance(withdrawOp.key ?? key, note)} pending={pending}/>
               </div>
             ) : (
               <span className="owner-waiting-actions">
@@ -826,7 +839,7 @@ const ApprovalCardView = ({ trip, operations, onAdvance, pending, canAct = true,
               ))}
             </div>
             {/* Demo roles only: the traveller's own "withdraw", shown beside the approver's buttons. */}
-            {!sessionRequired && !self && reviewer && <WithdrawControl approver={reviewer.actorName} onAdvance={onAdvance} pending={pending} asTraveller/>}
+            {!sessionRequired && !self && reviewer && withdrawOp && <WithdrawControl approver={reviewer.actorName} onAdvance={(key, note) => onAdvance(withdrawOp.key ?? key, note)} pending={pending} asTraveller/>}
           </div>
         )}
       </div>

@@ -81,10 +81,12 @@ export function CitySelect({ value, onChange, id, emptyLabel = "Not set", ariaLa
 type OrgView = {
   id: string; name: string; shortName: string | null; displayShortName: string; country: string; countryName: string;
   defaultBaseCity: string | null; defaultBaseCityName: string | null; updatedAt: string | null; updatedBy: string | null;
+  financialYearStartMonth?: number; currentFinancialYear?: { year: number; label: string };
 };
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const ORG_COUNTRIES: Array<[string, string]> = [["ZA", "South Africa"], ["NG", "Nigeria"], ["KE", "Kenya"], ["EG", "Egypt"], ["MA", "Morocco"]];
-type OrgDraft = { name: string; shortName: string; country: string; defaultBaseCity: string };
-const orgDraft = (o: OrgView): OrgDraft => ({ name: o.name, shortName: o.shortName ?? "", country: o.country, defaultBaseCity: o.defaultBaseCity ?? "" });
+type OrgDraft = { name: string; shortName: string; country: string; defaultBaseCity: string; fyStart: number };
+const orgDraft = (o: OrgView): OrgDraft => ({ name: o.name, shortName: o.shortName ?? "", country: o.country, defaultBaseCity: o.defaultBaseCity ?? "", fyStart: o.financialYearStartMonth ?? 1 });
 
 export function AdminOrganisationPage() {
   const [view, setView] = useState<OrgView | null>(null);
@@ -119,6 +121,7 @@ export function AdminOrganisationPage() {
     if (draft.shortName.trim() !== base.shortName) body.shortName = draft.shortName.trim() || null;
     if (draft.country !== base.country) body.country = draft.country;
     if (draft.defaultBaseCity !== base.defaultBaseCity) body.defaultBaseCity = draft.defaultBaseCity || null;
+    if (draft.fyStart !== base.fyStart) body.financialYearStartMonth = draft.fyStart;
     setSaving(true); setResult(null); setChanged(null);
     try {
       const next = await send<{ organization: OrgView; changed: string[] }>("/api/admin/organisation", "PATCH", body);
@@ -168,6 +171,18 @@ export function AdminOrganisationPage() {
                 {fe("defaultBaseCity")}
               </label>
             </div>
+            <div className="admin-form-row">
+              <label className="admin-field"><span>Financial year starts in</span>
+                <select className="input" value={draft.fyStart} onChange={(e) => edit({ fyStart: Number(e.target.value) })} data-testid="financial-year-start">
+                  {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
+                </select>
+                <small className="admin-muted">
+                  {view?.currentFinancialYear && draft.fyStart === base?.fyStart ? `Current financial year: ${view.currentFinancialYear.label}. ` : ""}
+                  Cost-centre budgets and spend count over these twelve months. A year is named by the calendar year it ends in.
+                </small>
+                {fe("financialYearStartMonth")}
+              </label>
+            </div>
             {changed && <ChangedNote who={name(changed.updatedBy)} at={changed.updatedAt} onReload={() => { setView(changed); setDraft(orgDraft(changed)); setChanged(null); setResult(null); }}/>}
             <Result result={changed ? null : result} testId="organisation-result"/>
             <div className="admin-actions">
@@ -176,8 +191,181 @@ export function AdminOrganisationPage() {
             </div>
           </form>
         )}
+        {view && <ToleranceSection/>}
+        {view && <DigestSection/>}
+        {view && <SignInSection/>}
       </div></div>
     </div>
+  );
+}
+
+/* W1: how much more the travel desk may pay than approved before the approver decides. */
+type Tolerance = { percent: number; zar: number; updatedAt: string | null; updatedBy: string | null; isDefault: boolean };
+function ToleranceSection() {
+  const [t, setT] = useState<Tolerance | null>(null);
+  const [draft, setDraft] = useState({ percent: "", zar: "" });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const load = (v: Tolerance) => { setT(v); setDraft({ percent: String(v.percent), zar: String(v.zar) }); };
+  useEffect(() => {
+    let dead = false;
+    apiJson<{ tolerance: Tolerance }>("/api/admin/fulfilment-tolerance").then((j) => { if (!dead) load(j.tolerance); }).catch((e) => { if (!dead) setError(errorText(e, "The price tolerance could not be loaded.")); });
+    return () => { dead = true; };
+  }, []);
+  if (error) return <section className="card admin-card" aria-label="Price tolerance"><div role="alert" className="login-alert"><Icon name="alert" size={14}/><div>{error}</div></div></section>;
+  if (!t) return null;
+  const percent = Number(draft.percent.replace(",", "."));
+  const zar = Number(draft.zar.replace(/\s/g, "").replace(",", "."));
+  const problem = !Number.isFinite(percent) || percent < 0 || percent > 100 ? "Enter a percentage from 0 to 100."
+    : !Number.isFinite(zar) || zar < 0 || zar > 1_000_000 ? "Enter a rand amount from 0 to 1 000 000." : null;
+  const dirty = draft.percent !== String(t.percent) || draft.zar !== String(t.zar);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (problem || !dirty) return;
+    setBusy(true); setResult(null);
+    try {
+      const j = await send<{ tolerance: Tolerance }>("/api/admin/fulfilment-tolerance", "PATCH", { percent, zar, updatedAt: t.updatedAt });
+      load(j.tolerance);
+      setResult({ ok: true, message: "Saved. Prices recorded from now on are checked against it." });
+    } catch (err) {
+      if (err instanceof Changed && err.current) { load(err.current as Tolerance); setResult({ ok: false, message: "Someone else changed the tolerance meanwhile; their values are loaded. Change it again if needed." }); return; }
+      setResult({ ok: false, message: errorText(err, "The tolerance could not be saved.") });
+    } finally { setBusy(false); }
+  };
+  const example = Math.max(20_000 * (Number.isFinite(percent) ? percent : 0) / 100, 0);
+  return (
+    <form className="card admin-card admin-form" onSubmit={save} aria-label="Price tolerance for the travel desk" data-testid="fulfilment-tolerance" noValidate>
+      <h2 className="caps-title">Travel desk price tolerance</h2>
+      <p className="admin-intro">
+        When the travel desk pays more than was approved, the approver decides first if the increase is above either limit. Decreases are only recorded.
+        {t.isDefault && " These are the defaults."}
+      </p>
+      <div className="admin-form-row">
+        <label className="admin-field"><span>Percentage above the approved amount</span><input className="input mono" inputMode="decimal" value={draft.percent} onChange={(e) => { setDraft({ ...draft, percent: e.target.value }); setResult(null); }}/></label>
+        <label className="admin-field"><span>Or rand above it (R)</span><input className="input mono" inputMode="decimal" value={draft.zar} onChange={(e) => { setDraft({ ...draft, zar: e.target.value }); setResult(null); }}/></label>
+      </div>
+      {problem ? <div className="admin-field-error">{problem}</div>
+        : <p className="admin-muted">Example: on an approved R 20 000, an increase above {fmtZar(Math.min(example, zar))} needs a decision.</p>}
+      <Result result={result} testId="tolerance-result"/>
+      <div className="admin-actions"><button type="submit" className="btn btn--secondary" disabled={!dirty || busy || Boolean(problem)}>{busy ? <><RunDot color="currentColor"/> Saving…</> : "Save tolerance"}</button></div>
+    </form>
+  );
+}
+
+/* Round 11: single sign-on status and who may still use a password (GET/PATCH /api/admin/sign-in). */
+type SignIn = {
+  sso: { enabled: boolean; label: string | null; issuer: string | null; provider: string | null; allowedDomains: string[]; redirectUri: string | null; problem: string | null };
+  passwordSignIn: "allowed" | "administrators" | "off"; updatedAt: string | null; updatedBy: string | null;
+};
+const PASSWORD_CHOICES: Array<[SignIn["passwordSignIn"], string, string]> = [
+  ["allowed", "Everyone with a password", "Passwords and single sign-on both work."],
+  ["administrators", "Administrators only", "Everyone else signs in with single sign-on; administrators keep a password as a way in."],
+  ["off", "Nobody", "Single sign-on only. If it stops working, passwords work again so nobody is locked out."],
+];
+function SignInSection() {
+  const [v, setV] = useState<SignIn | null>(null);
+  const [choice, setChoice] = useState<SignIn["passwordSignIn"]>("allowed");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const load = (x: SignIn) => { setV(x); setChoice(x.passwordSignIn); };
+  useEffect(() => {
+    let dead = false;
+    apiJson<{ settings: SignIn }>("/api/admin/sign-in").then((j) => { if (!dead) load(j.settings); }).catch((e) => { if (!dead) setError(errorText(e, "The sign-in settings could not be loaded.")); });
+    return () => { dead = true; };
+  }, []);
+  if (error) return <section className="card admin-card" aria-label="Sign-in"><div role="alert" className="login-alert"><Icon name="alert" size={14}/><div>{error}</div></div></section>;
+  if (!v) return null;
+  const sso = v.sso;
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (choice === v.passwordSignIn) return;
+    setBusy(true); setResult(null);
+    try {
+      const j = await send<{ settings: SignIn }>("/api/admin/sign-in", "PATCH", { passwordSignIn: choice, updatedAt: v.updatedAt });
+      load(j.settings);
+      setResult({ ok: true, message: "Saved. It applies to the next sign-in; nobody already signed in is signed out." });
+    } catch (err) {
+      if (err instanceof Changed && err.current) { load(err.current as SignIn); setResult({ ok: false, message: "Someone else changed this meanwhile; their setting is loaded." }); return; }
+      setResult({ ok: false, message: err instanceof ApiError && err.code === "sso_not_configured" ? "Set up single sign-on first: passwords can only be restricted when it works." : errorText(err, "The sign-in setting could not be saved.") });
+    } finally { setBusy(false); }
+  };
+  return (
+    <form className="card admin-card admin-form" onSubmit={save} aria-label="Sign-in" data-testid="sign-in-settings" noValidate>
+      <h2 className="caps-title">Sign-in</h2>
+      <div className={`sso-status${sso.enabled ? " is-on" : ""}`} data-testid="sso-status">
+        <Icon name={sso.enabled ? "check" : "lock"} size={14}/>
+        <div>
+          {sso.enabled
+            ? <><strong>Single sign-on is on: “Sign in with {sso.label}”.</strong>
+                <span>{sso.provider ? `${sso.provider} · ` : ""}<span className="mono">{sso.issuer}</span></span>
+                {sso.allowedDomains.length > 0 && <span>Allowed e-mail domains: {sso.allowedDomains.join(", ")}. Only people who already have a Safiri account can sign in this way; none are created.</span>}
+                {sso.redirectUri && <span>Redirect address registered with the provider: <span className="mono">{sso.redirectUri}</span></span>}</>
+            : <><strong>Single sign-on is not set up.</strong>
+                <span>{sso.problem ? `${sso.problem} ` : ""}It is configured on the server (issuer, client ID, client secret and allowed domains), not on this page. Google Workspace and Microsoft Entra ID are supported.</span></>}
+        </div>
+      </div>
+      <fieldset className="sign-in-choices">
+        <legend>Who may sign in with a password</legend>
+        {PASSWORD_CHOICES.map(([key, label, help]) => (
+          <label key={key} className="policy-check">
+            <input type="radio" name="password-sign-in" value={key} checked={choice === key} disabled={key !== "allowed" && !sso.enabled} onChange={() => { setChoice(key); setResult(null); }}/>
+            <span><strong>{label}</strong> <span className="admin-muted">{help}</span></span>
+          </label>
+        ))}
+      </fieldset>
+      <Result result={result} testId="sign-in-result"/>
+      <div className="admin-actions"><button type="submit" className="btn btn--secondary" disabled={busy || choice === v.passwordSignIn}>{busy ? <><RunDot color="currentColor"/> Saving…</> : "Save sign-in setting"}</button></div>
+    </form>
+  );
+}
+
+/* W3 (G5): one e-mail a day to approvers with something waiting. */
+type Digest = { enabled: boolean; hour: number; timeZone: string; updatedAt: string | null; updatedBy: string | null };
+function DigestSection() {
+  const [d, setD] = useState<Digest | null>(null);
+  const [draft, setDraft] = useState({ enabled: false, hour: 7 });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const load = (v: Digest) => { setD(v); setDraft({ enabled: v.enabled, hour: v.hour }); };
+  useEffect(() => {
+    let dead = false;
+    apiJson<{ settings: Digest }>("/api/admin/approval-digest").then((j) => { if (!dead) load(j.settings); }).catch((e) => { if (!dead) setError(errorText(e, "The digest setting could not be loaded.")); });
+    return () => { dead = true; };
+  }, []);
+  if (error) return <section className="card admin-card" aria-label="Daily digest"><div role="alert" className="login-alert"><Icon name="alert" size={14}/><div>{error}</div></div></section>;
+  if (!d) return null;
+  const dirty = draft.enabled !== d.enabled || (draft.enabled && draft.hour !== d.hour);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!dirty) return;
+    setBusy(true); setResult(null);
+    try {
+      const j = await send<{ settings: Digest }>("/api/admin/approval-digest", "PATCH", { enabled: draft.enabled, ...(draft.enabled ? { hour: draft.hour } : {}), updatedAt: d.updatedAt });
+      load(j.settings);
+      setResult({ ok: true, message: j.settings.enabled ? `Saved. Approvers with something waiting get one e-mail a day at ${String(j.settings.hour).padStart(2, "0")}:00.` : "Saved. No daily digest is sent." });
+    } catch (err) {
+      if (err instanceof Changed && err.current) { load(err.current as Digest); setResult({ ok: false, message: "Someone else changed this meanwhile; their setting is loaded." }); return; }
+      setResult({ ok: false, message: errorText(err, "The digest setting could not be saved.") });
+    } finally { setBusy(false); }
+  };
+  return (
+    <form className="card admin-card admin-form" onSubmit={save} aria-label="Daily approval digest" data-testid="approval-digest" noValidate>
+      <h2 className="caps-title">Daily approval digest</h2>
+      <p className="admin-intro">One e-mail a day to each approver who has something waiting: approvals (how long they have waited, which are overdue) and travel desk prices for their decision. People with nothing waiting get nothing. It has no decision links.</p>
+      <label className="policy-check"><input type="checkbox" checked={draft.enabled} onChange={(e) => { setDraft({ ...draft, enabled: e.target.checked }); setResult(null); }}/><span>Send the daily digest</span></label>
+      {draft.enabled && (
+        <label className="admin-field" style={{ maxWidth: 240 }}><span>At (South African time)</span>
+          <select className="input" value={draft.hour} onChange={(e) => { setDraft({ ...draft, hour: Number(e.target.value) }); setResult(null); }}>
+            {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}
+          </select>
+        </label>
+      )}
+      <Result result={result} testId="digest-result"/>
+      <div className="admin-actions"><button type="submit" className="btn btn--secondary" disabled={!dirty || busy}>{busy ? <><RunDot color="currentColor"/> Saving…</> : "Save digest setting"}</button></div>
+    </form>
   );
 }
 
@@ -187,6 +375,7 @@ export function AdminOrganisationPage() {
 
 type CostCentre = {
   id: string; code: string; name: string | null; ownerId: string | null; ownerName: string | null; fiscalYear: number;
+  financialYear?: { from: string; to: string; startMonth: number; label: string }; spentTripCount?: number;
   budgetZarFy: number; spentZarFy: number; remainingZarFy: number; utilisation: number | null; people: number;
   inUse: { people: number; trips: number }; updatedAt: string | null; updatedBy: string | null;
 };
@@ -247,14 +436,14 @@ export function AdminCostCentresPage() {
         {list && (
           <>
             <p className="admin-intro">
-              Each person and trip is charged to a cost centre. The budget is for the financial year; spend comes from simulated bookings and cannot be edited here.
+              Each person and trip is charged to a cost centre. The budget is for the financial year{list[0]?.financialYear ? ` (${list[0].financialYear.label} for the current year)` : ""}; spend is the simulated payments of the trips charged to it in that year, the same figure as Reports, and cannot be edited here.
               Trips are checked against the remaining budget when they are submitted.
             </p>
             <Result result={result} testId="cost-centres-result"/>
             <section className="card admin-table" aria-label="Cost centres">
               <table className="admin-grid-table">
                 <thead><tr>
-                  <th scope="col">Code</th><th scope="col">Name</th><th scope="col">Owner</th><th scope="col">Year</th>
+                  <th scope="col">Code</th><th scope="col">Name</th><th scope="col">Owner</th><th scope="col">Financial year</th>
                   <th scope="col" className="num">Budget</th><th scope="col" className="num">Spent</th><th scope="col" className="num">Left</th>
                   <th scope="col">Used</th><th scope="col" className="num">People</th><th scope="col"><span className="sr-only">Actions</span></th>
                 </tr></thead>
@@ -264,11 +453,12 @@ export function AdminCostCentresPage() {
                     : (
                       <tr key={c.id}>
                         <th scope="row" className="mono">{c.code}</th>
-                        <td>{c.name || <span className="admin-muted">No name</span>}</td>
+                        {/* W5: no name → the code alone (empty cell), never "No name". */}
+                        <td>{c.name ?? ""}</td>
                         <td>{c.ownerName ?? <span className="admin-muted">No owner</span>}</td>
-                        <td className="tnum">{c.fiscalYear}</td>
+                        <td className="tnum"><span>FY {c.fiscalYear}</span>{c.financialYear && <small className="admin-cell-sub">{c.financialYear.label}</small>}</td>
                         <td className="num"><Rand amount={c.budgetZarFy}/></td>
-                        <td className="num"><Rand amount={c.spentZarFy}/></td>
+                        <td className="num"><Rand amount={c.spentZarFy}/>{c.spentTripCount != null && <small className="admin-cell-sub">{c.spentTripCount} trip{c.spentTripCount === 1 ? "" : "s"}</small>}</td>
                         <td className={`num${c.remainingZarFy < 0 ? " is-over" : ""}`}><Rand amount={c.remainingZarFy}/></td>
                         <td><BudgetBar share={c.utilisation}/></td>
                         <td className="num tnum">{c.people}</td>
@@ -351,7 +541,7 @@ function CostCentreForm({ centre, year, onCancel, onSaved }: { centre?: CostCent
         <label className="admin-field"><span>Code</span><input className="input mono" value={draft.code} maxLength={40} onChange={(e) => edit({ code: e.target.value.toUpperCase() })} aria-invalid={Boolean(p("code"))}/>{p("code") && <div className="admin-field-error">{p("code")}</div>}</label>
         <label className="admin-field"><span>Name (optional)</span><input className="input" value={draft.name} maxLength={120} onChange={(e) => edit({ name: e.target.value })}/></label>
         <label className="admin-field"><span>Budget for the year (R)</span><input className="input mono" inputMode="decimal" value={draft.budget} onChange={(e) => edit({ budget: e.target.value })} aria-invalid={Boolean(p("budget", "budgetZarFy"))}/>{p("budget", "budgetZarFy") && <div className="admin-field-error">{p("budget", "budgetZarFy")}</div>}</label>
-        <label className="admin-field"><span>Financial year</span><input className="input mono" inputMode="numeric" value={draft.fiscalYear} maxLength={4} onChange={(e) => edit({ fiscalYear: e.target.value })} aria-invalid={Boolean(p("fiscalYear"))}/>{p("fiscalYear") && <div className="admin-field-error">{p("fiscalYear")}</div>}</label>
+        <label className="admin-field"><span>Financial year (the year it ends in)</span><input className="input mono" inputMode="numeric" value={draft.fiscalYear} maxLength={4} onChange={(e) => edit({ fiscalYear: e.target.value })} aria-invalid={Boolean(p("fiscalYear"))}/>{p("fiscalYear") && <div className="admin-field-error">{p("fiscalYear")}</div>}</label>
       </div>
       <PersonPicker label="Owner (optional)" value={draft.ownerId} person={lookup(draft.ownerId)} allowClear clearLabel="No owner" onChange={(u) => edit({ ownerId: u?.id ?? null })}/>
       {message && <div className="login-alert" role="alert"><Icon name="alert" size={14}/><div>{message}</div></div>}

@@ -10,17 +10,22 @@ import { expect, test } from "./auth-fixtures";
  */
 
 const WORK = ["Home", "AI Hub", "My Trips", "Approvals", "Expenses"];
+// Round 11: "Travel desk" (administrators and the travel desk permission) and
+// "Who is travelling" (administrators, finance, managers and above) sit after Approvals.
+const work = (...after: string[]) => ["Home", "AI Hub", "My Trips", "Approvals", ...after, "Expenses"];
+const ADMIN = [...work("Travel desk", "Who is travelling"), "Expense review", "Users", "Organisation", "Approval policy", "Hotel caps", "Destinations", "Expense rules", "Cost centres", "Exchange rates", "Reports", "Notifications", "Audit trail", "Feedback", "Product reference"];
 const EXPECTED: Record<AccountKey, string[]> = {
-  employee: [...WORK],
-  manager: [...WORK],
-  cfo: [...WORK],
+  // The "employee" account is a director in the seed (USR-sipho): it sees its reporting line travelling.
+  employee: work("Who is travelling"),
+  manager: work("Who is travelling"),
+  cfo: work("Who is travelling"),
   peer: [...WORK],
   assistant: [...WORK],
   lockout: [...WORK],
   companion: [...WORK],
-  finance: [...WORK, "Expense review", "Reports"],
-  freshAdmin: [...WORK, "Expense review", "Users", "Organisation", "Approval policy", "Hotel caps", "Destinations", "Expense rules", "Cost centres", "Exchange rates", "Reports", "Notifications", "Audit trail", "Product reference"],
-  admin: [...WORK, "Expense review", "Users", "Organisation", "Approval policy", "Hotel caps", "Destinations", "Expense rules", "Cost centres", "Exchange rates", "Reports", "Notifications", "Audit trail", "Product reference"],
+  finance: [...work("Who is travelling"), "Expense review", "Reports"],
+  freshAdmin: ADMIN,
+  admin: ADMIN,
 };
 const REFERENCE = ["Product blueprint", "Onboarding", "Budget"];
 
